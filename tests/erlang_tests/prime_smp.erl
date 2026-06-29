@@ -28,38 +28,52 @@ start() ->
             1 ->
                 ok;
             N when is_integer(N) ->
-                benchmark_smp(N)
+                Limit = calibrate_limit(2000),
+                ok = benchmark_smp(N, fun() -> measure_time(Limit) end, 0),
+                ok = benchmark_smp(N, fun() -> measure_time_with_caller(Limit) end, 0)
         end,
     0.
 
-benchmark_smp(Cores) ->
-    benchmark_smp(Cores, 0).
-
-benchmark_smp(_Cores, Attempts) when
+benchmark_smp(_Cores, _Measure, Attempts) when
     Attempts > 10
 ->
     failed;
-benchmark_smp(Cores, Attempts) ->
+benchmark_smp(Cores, Measure, Attempts) ->
     erlang:system_flag(schedulers_online, Cores),
-    SMP = measure_time(),
+    SMP = Measure(),
     erlang:system_flag(schedulers_online, 1),
-    SingleCore = measure_time(),
+    SingleCore = Measure(),
     if
         SingleCore > SMP + (SMP div 2) ->
             ok;
         true ->
             erlang:display({SingleCore, SMP, Attempts}),
-            benchmark_smp(Cores, Attempts + 1)
+            benchmark_smp(Cores, Measure, Attempts + 1)
     end.
 
-measure_time() ->
+% Grow the workload until one worker runs for at least 50ms: with JIT the
+% original limit finishes in a few milliseconds, where scheduler switching
+% and timer granularity noise drown the SMP-vs-single-core comparison on
+% busy CI runners.
+calibrate_limit(Limit) ->
+    Start = erlang:system_time(microsecond),
+    _ = calculate_list(1, Limit),
+    Elapsed = erlang:system_time(microsecond) - Start,
+    if
+        Elapsed >= 50000 orelse Limit >= 64000 ->
+            Limit;
+        true ->
+            calibrate_limit(Limit * 2)
+    end.
+
+measure_time(Limit) ->
     {Pid1, Ref1} = spawn_opt(?MODULE, calculate_primes, [], [monitor]),
     {Pid2, Ref2} = spawn_opt(?MODULE, calculate_primes, [], [monitor]),
     {Pid3, Ref3} = spawn_opt(?MODULE, calculate_primes, [], [monitor]),
     Start = erlang:system_time(microsecond),
-    Pid1 ! {self(), start},
-    Pid2 ! {self(), start},
-    Pid3 ! {self(), start},
+    Pid1 ! {self(), start, Limit},
+    Pid2 ! {self(), start, Limit},
+    Pid3 ! {self(), start, Limit},
     receive
         {'DOWN', Ref1, process, Pid1, normal} -> ok
     end,
@@ -68,6 +82,19 @@ measure_time() ->
     end,
     receive
         {'DOWN', Ref3, process, Pid3, normal} -> ok
+    end,
+    End = erlang:system_time(microsecond),
+    End - Start.
+
+% The caller is one of the two workers and never waits before the other one is
+% done: the scheduler it runs on cannot be the one that runs the other worker.
+measure_time_with_caller(Limit) ->
+    Start = erlang:system_time(microsecond),
+    {Pid, Ref} = spawn_opt(?MODULE, calculate_primes, [], [monitor]),
+    Pid ! {self(), start, Limit},
+    _ = calculate_list(1, Limit),
+    receive
+        {'DOWN', Ref, process, Pid, normal} -> ok
     end,
     End = erlang:system_time(microsecond),
     End - Start.
@@ -87,9 +114,8 @@ test_prime(Num, I) ->
 
 calculate_primes() ->
     receive
-        {_Parent, start} -> ok
-    end,
-    calculate_list(1, 2000).
+        {_Parent, start, Limit} -> calculate_list(1, Limit)
+    end.
 
 calculate_list(First, Last) when First < 2 ->
     calculate_list(First + 1, Last);
