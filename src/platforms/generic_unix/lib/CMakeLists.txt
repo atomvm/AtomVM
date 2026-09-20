@@ -60,6 +60,16 @@ set(
 
 add_library(libAtomVM${PLATFORM_LIB_SUFFIX} ${SOURCE_FILES} ${HEADER_FILES})
 target_compile_features(libAtomVM${PLATFORM_LIB_SUFFIX} PUBLIC c_std_11)
+
+# Server-side TLS uses the certificate and key parsing of mbedTLS.  It is
+# enabled by default on generic_unix, and disabled by default on the embedded
+# platforms, where it costs flash and memory.
+option(SERVER_TLS_ENABLE "Enable server-side TLS (certificate/key management)" ON)
+
+if (SERVER_TLS_ENABLE)
+    target_compile_definitions(libAtomVM${PLATFORM_LIB_SUFFIX} PUBLIC ATOMVM_SERVER_TLS)
+endif()
+
 if(CMAKE_COMPILER_IS_GNUCC)
     target_compile_options(libAtomVM${PLATFORM_LIB_SUFFIX} PUBLIC -Wall -pedantic -Wextra -ggdb)
 endif()

@@ -43,6 +43,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added the `espnow` module on ESP32 (opt-in with `CONFIG_AVM_ENABLE_ESPNOW=y`): ESP-NOW frames to
   a peer or broadcast, on the WiFi radio owned by the `network` driver, so ESP-NOW keeps working
   across `network:start/1` and `network:stop/0`
+- Added server-side TLS to the `ssl` module: `ssl:listen/2`, `ssl:transport_accept/1,2` and
+  `ssl:handshake/1,2,3`, with the OTP options `certfile`, `keyfile`, `password`, `cacertfile`,
+  `cacerts`, `cert`, `key`, `verify` and `fail_if_no_peer_cert`, and the `ssl:x509_crt_parse/1` and
+  `ssl:pk_parse_key/2` extensions that parse certificates and keys from a PEM or DER binary (AtomVM
+  has no `public_key` module). Enabled by default on generic_unix; on ESP32 and RP2040, build with
+  `SERVER_TLS_ENABLE=ON`
 
 ### Changed
 - With BSD sockets (generic_unix, ESP32), `socket:connect/2` returns the reason a connect failed,

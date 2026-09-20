@@ -24,12 +24,36 @@
 
 -include("etest.hrl").
 
+%% The TLS server tests use the self-signed certificate and key of
+%% tests/certs/, which the tests that parse them read here: from the AVM with
+%% atomvm:read_priv/2 on AtomVM, and with file:read_file/1 from the copy that
+%% CMake places under test_ssl/priv/certs/ in the build directory on the BEAM.
+%% Tests of the AtomVM extensions of the ssl module, which OTP does not have,
+%% and of behaviours where AtomVM reports its own error terms only run on
+%% AtomVM.
+read_cert_bin() ->
+    read_test_file("certs/server.pem").
+
+read_key_bin() ->
+    read_test_file("certs/server_key.pem").
+
+read_test_file(Path) ->
+    case erlang:system_info(machine) of
+        "BEAM" ->
+            file:read_file("test_ssl/priv/" ++ Path);
+        _ ->
+            case atomvm:read_priv(test_ssl, Path) of
+                undefined -> {error, not_found};
+                Bin -> {ok, Bin}
+            end
+    end.
+
 test() ->
     case is_ssl_available() of
         true ->
             test_ssl();
         false ->
-            io:format("Warning: skipping test_ssl as ssl is not available\n"),
+            io:format("Warning: skipping test_ssl as ssl is not available~n"),
             ok
     end.
 
@@ -56,6 +80,7 @@ test_ssl() ->
     ok = test_peer_close_during_handshake(),
     ok = test_send_recv(),
     ok = test_send_recv_zero(),
+    ok = test_server_tls(),
     ok = ssl:stop(),
     ok.
 
@@ -181,3 +206,371 @@ test_send_recv_zero() ->
     {ok, <<"HTTP/1.1 200 OK", _/binary>>} = ssl:recv(SSLSocket, 0),
     ok = ssl:close(SSLSocket),
     ok.
+%%-----------------------------------------------------------------------------
+%% TLS server tests
+%%-----------------------------------------------------------------------------
+
+%% CMake packs the files of tests/certs/ into the test AVM as
+%% test_ssl/priv/certs/ on AtomVM, and copies them to test_ssl/priv/certs/ in
+%% the build directory, where the BEAM run finds them: both machines resolve
+%% these paths to the same files.
+-define(CERT_FILE, "test_ssl/priv/certs/server.pem").
+-define(KEY_FILE, "test_ssl/priv/certs/server_key.pem").
+-define(ENCRYPTED_KEY_FILE, "test_ssl/priv/certs/server_key_encrypted.pem").
+-define(KEY_PASSWORD, <<"secret">>).
+
+test_server_tls() ->
+    case is_server_tls_available() of
+        true ->
+            ok = test_server_listen_close(),
+            ok = test_server_certfile_listen(),
+            ok = test_server_cacerts_listen(),
+            ok = test_server_handshake_options(),
+            ok = test_server_verify_peer(),
+            ok = test_server_encrypted_key(),
+            ok = test_server_wrong_password(),
+            ok = test_server_missing_file(),
+            ok = test_server_cert_without_key(),
+            ok = test_server_no_stale_certificate(),
+            ok = test_server_handshake_timeout(),
+            ok = test_server_peer_close_during_handshake(),
+            ok = test_server_transport_accept_timeout(),
+            ok = test_server_bad_option(),
+            ok = test_x509_crt_parse_binary(),
+            ok = test_pk_parse_key_binary(),
+            ok;
+        false ->
+            io:format(
+                "Warning: skipping the TLS server tests as server-side TLS is not available~n"
+            ),
+            ok
+    end.
+
+% Server-side TLS is disabled by default on the embedded platforms.
+is_server_tls_available() ->
+    case erlang:system_info(machine) of
+        "BEAM" ->
+            true;
+        _ ->
+            try
+                ssl:nif_x509_crt_init(),
+                true
+            catch
+                error:undef ->
+                    false
+            end
+    end.
+
+%% Certificate and key for the server, as OTP options.  On the BEAM, the
+%% standard OTP options are used with the copied certificate files; on
+%% AtomVM, the certificates are parsed with the ssl module extensions and
+%% passed as opaque resources through the cert/key options.
+server_options() ->
+    case erlang:system_info(machine) of
+        "BEAM" ->
+            [
+                {certfile, ?CERT_FILE},
+                {keyfile, ?KEY_FILE},
+                {active, false},
+                {binary, true}
+            ];
+        _ ->
+            {ok, CertBin} = read_cert_bin(),
+            {ok, KeyBin} = read_key_bin(),
+            {ok, Cert} = ssl:x509_crt_parse(CertBin),
+            {ok, Key} = ssl:pk_parse_key(KeyBin, <<>>),
+            [{cert, Cert}, {key, Key}, {active, false}, {binary, true}]
+    end.
+
+test_server_listen_close() ->
+    {ok, ListenSocket} = ssl:listen(18443, server_options()),
+    ok = ssl:close(ListenSocket),
+    ok.
+
+%% Exercise the certfile and keyfile options, which read the files on
+%% AtomVM with atomvm:read_priv/2 for priv/ paths and atomvm:posix_open/2 +
+%% atomvm:posix_read/2 for any other path.  File names may be strings or
+%% binaries.
+test_server_certfile_listen() ->
+    CertAndKey = fun
+        (string) -> [{certfile, ?CERT_FILE}, {keyfile, ?KEY_FILE}];
+        (binary) -> [{certfile, list_to_binary(?CERT_FILE)}, {keyfile, list_to_binary(?KEY_FILE)}]
+    end,
+    lists:foreach(
+        fun(Type) ->
+            {ok, ListenSocket} = ssl:listen(18444, [{verify, verify_none} | CertAndKey(Type)]),
+            ok = ssl:close(ListenSocket)
+        end,
+        [string, binary]
+    ),
+    ok.
+
+%% Exercise the cacerts option, which configures the CA chain used to verify
+%% client certificates.  The self-signed server certificate is used as the
+%% trust anchor.  The cacerts value is a resource of the AtomVM extension
+%% ssl:x509_crt_parse/1, so this test only runs on AtomVM.
+test_server_cacerts_listen() ->
+    case erlang:system_info(machine) of
+        "BEAM" ->
+            ok;
+        _ ->
+            {ok, CertBin} = read_cert_bin(),
+            {ok, CA} = ssl:x509_crt_parse(CertBin),
+            {ok, ListenSocket} = ssl:listen(
+                18445,
+                server_options() ++
+                    [
+                        {cacerts, CA},
+                        {verify, verify_peer}
+                    ]
+            ),
+            ok = ssl:close(ListenSocket),
+            ok
+    end.
+
+%% The options of handshake/3 are merged with those of listen/2 for the
+%% connection they are given for only: the listening socket keeps its own
+%% configuration, so the options do not carry over to the next connection.
+test_server_handshake_options() ->
+    Port = 18446,
+    {ok, ListenSocket} = ssl:listen(Port, server_options()),
+    % With these options the client has to present a certificate, and the
+    % client of these tests never does: the handshake fails.
+    {error, _} = server_handshake(ListenSocket, Port, [
+        {verify, verify_peer},
+        {cacertfile, ?CERT_FILE},
+        {fail_if_no_peer_cert, true}
+    ]),
+    discard_client_result(),
+    {ok, ServerSocket} = server_handshake(ListenSocket, Port, []),
+    ok = ssl:send(ServerSocket, <<"ping">>),
+    {ok, <<"pong">>} = ssl:recv(ServerSocket, 4),
+    ok = assert_client_result(),
+    ok = ssl:close(ServerSocket),
+    ok = ssl:close(ListenSocket),
+    ok.
+
+%% With {verify, verify_peer}, a client that presents no certificate is
+%% rejected unless {fail_if_no_peer_cert, false} is given: fail_if_no_peer_cert
+%% defaults to true, as it does since OTP 26.  Like OTP, {verify, verify_peer}
+%% also needs the certificates to trust.
+test_server_verify_peer() ->
+    VerifyPeer = [{cacertfile, ?CERT_FILE}, {verify, verify_peer}],
+    {error, {options, incompatible, [{verify, verify_peer}, {cacerts, undefined}]}} = ssl:listen(
+        18447,
+        server_options() ++
+            [
+                {verify, verify_peer}
+            ]
+    ),
+    {ok, ListenSocket1} = ssl:listen(18451, server_options() ++ VerifyPeer),
+    {error, _} = server_handshake(ListenSocket1, 18451, []),
+    discard_client_result(),
+    ok = ssl:close(ListenSocket1),
+    {ok, ListenSocket2} = ssl:listen(
+        18452,
+        server_options() ++ VerifyPeer ++
+            [
+                {fail_if_no_peer_cert, false}
+            ]
+    ),
+    {ok, ServerSocket} = server_handshake(ListenSocket2, 18452, []),
+    ok = ssl:send(ServerSocket, <<"ping">>),
+    {ok, <<"pong">>} = ssl:recv(ServerSocket, 4),
+    ok = assert_client_result(),
+    ok = ssl:close(ServerSocket),
+    ok = ssl:close(ListenSocket2),
+    ok.
+
+%% The password of an encrypted key may be given before or after the keyfile
+%% option: the order of the options of listen/2 does not matter.
+test_server_encrypted_key() ->
+    CertAndEncryptedKey = [{certfile, ?CERT_FILE}, {keyfile, ?ENCRYPTED_KEY_FILE}],
+    {ok, ListenSocket1} = ssl:listen(18453, [{password, ?KEY_PASSWORD} | CertAndEncryptedKey]),
+    ok = ssl:close(ListenSocket1),
+    {ok, ListenSocket2} = ssl:listen(18454, CertAndEncryptedKey ++ [{password, ?KEY_PASSWORD}]),
+    ok = ssl:close(ListenSocket2),
+    ok.
+
+%% A wrong password is reported for the keyfile option.  This test only runs
+%% on AtomVM, as OTP 26 and 27 only read the key at the first handshake.
+test_server_wrong_password() ->
+    case erlang:system_info(machine) of
+        "BEAM" ->
+            ok;
+        _ ->
+            {error, {options, {keyfile, {?ENCRYPTED_KEY_FILE, _}}}} = ssl:listen(18455, [
+                {password, <<"wrong">>},
+                {certfile, ?CERT_FILE},
+                {keyfile, ?ENCRYPTED_KEY_FILE}
+            ]),
+            ok
+    end.
+
+%% A file that cannot be read is reported for the option that names it, with
+%% the term of OTP.  This test only runs on AtomVM, as OTP 26 and 27 only read
+%% the files at the first handshake.
+test_server_missing_file() ->
+    case erlang:system_info(machine) of
+        "BEAM" ->
+            ok;
+        _ ->
+            Missing = "test_ssl/priv/certs/noSuchFile.pem",
+            {error, {options, {certfile, {Missing, enoent}}}} = ssl:listen(18456, [
+                {certfile, Missing},
+                {keyfile, ?KEY_FILE}
+            ]),
+            ok
+    end.
+
+%% A certificate given without its key is rejected, instead of being ignored
+%% and making every handshake fail.  This test only runs on AtomVM, as OTP
+%% reports the error with a different term.
+test_server_cert_without_key() ->
+    case erlang:system_info(machine) of
+        "BEAM" ->
+            ok;
+        _ ->
+            {error, {options, {keyfile, undefined}}} = ssl:listen(18457, [{certfile, ?CERT_FILE}]),
+            ok
+    end.
+
+%% A listen/2 that fails leaves nothing behind: a later listen/2 in the same
+%% process does not reuse the certificate of the one that failed.  Like OTP,
+%% a key without a certificate is accepted, but no handshake can succeed on
+%% such a listener.  This test only runs on AtomVM.
+test_server_no_stale_certificate() ->
+    case erlang:system_info(machine) of
+        "BEAM" ->
+            ok;
+        _ ->
+            {error, _} = ssl:listen(18458, [
+                {certfile, ?CERT_FILE},
+                {keyfile, "test_ssl/priv/certs/noSuchFile.pem"}
+            ]),
+            {ok, ListenSocket} = ssl:listen(18458, [{keyfile, ?KEY_FILE}]),
+            {error, _} = server_handshake(ListenSocket, 18458, []),
+            discard_client_result(),
+            ok = ssl:close(ListenSocket),
+            ok
+    end.
+
+%% A client that connects with plain TCP but never speaks TLS makes the
+%% server-side handshake run into its timeout.
+test_server_handshake_timeout() ->
+    Port = 18448,
+    {ok, ListenSocket} = ssl:listen(Port, server_options()),
+    spawn(fun() -> plain_tcp_client(Port) end),
+    {ok, HsSocket} = ssl:transport_accept(ListenSocket, 5000),
+    {error, timeout} = ssl:handshake(HsSocket, 200),
+    ok = ssl:close(ListenSocket),
+    ok.
+
+%% A client closing the TCP connection during the server-side handshake ends
+%% it with {error, closed}, matching OTP, instead of a raw mbedTLS error.
+test_server_peer_close_during_handshake() ->
+    Port = 18459,
+    {ok, ListenSocket} = ssl:listen(Port, server_options()),
+    spawn(fun() ->
+        {ok, Sock} = gen_tcp:connect({127, 0, 0, 1}, Port, [{active, false}]),
+        ok = gen_tcp:close(Sock)
+    end),
+    {ok, HsSocket} = ssl:transport_accept(ListenSocket, 5000),
+    {error, closed} = ssl:handshake(HsSocket, 5000),
+    ok = ssl:close(ListenSocket),
+    ok.
+
+test_server_transport_accept_timeout() ->
+    {ok, ListenSocket} = ssl:listen(18449, server_options()),
+    {error, timeout} = ssl:transport_accept(ListenSocket, 100),
+    ok = ssl:close(ListenSocket),
+    ok.
+
+%% Options that AtomVM does not support are rejected with
+%% {error, {options, Option}}, as the OTP ssl module does.  The BEAM build of
+%% the suite is skipped because OTP supports more options.
+test_server_bad_option() ->
+    case erlang:system_info(machine) of
+        "BEAM" ->
+            ok;
+        _ ->
+            {error, {options, {unsupported_option, value}}} = ssl:listen(18450, [
+                {unsupported_option, value}
+            ]),
+            ok
+    end.
+
+test_x509_crt_parse_binary() ->
+    case erlang:system_info(machine) of
+        "BEAM" ->
+            ok;
+        _ ->
+            {ok, CertBin} = read_cert_bin(),
+            {ok, _Cert} = ssl:x509_crt_parse(CertBin),
+            ok
+    end.
+
+test_pk_parse_key_binary() ->
+    case erlang:system_info(machine) of
+        "BEAM" ->
+            ok;
+        _ ->
+            {ok, KeyBin} = read_key_bin(),
+            {ok, _Key} = ssl:pk_parse_key(KeyBin, <<>>),
+            ok
+    end.
+
+%% @private Accept the connection of a TLS client that presents no
+%% certificate, and shake hands with it with Options.
+server_handshake(ListenSocket, Port, Options) ->
+    Parent = self(),
+    spawn(fun() -> loopback_client(Parent, Port, verify_none) end),
+    {ok, HsSocket} = ssl:transport_accept(ListenSocket, 5000),
+    ssl:handshake(HsSocket, Options, 5000).
+
+%% @private Forget the result of the client of a handshake that failed.
+discard_client_result() ->
+    receive
+        {client_result, _Result} -> ok
+    after 5000 ->
+        ok
+    end.
+
+%% @private Simple TLS client used by the loopback server tests.  It
+%% connects to localhost, exchanges a ping/pong with the server and reports
+%% its result to the parent process.
+loopback_client(Parent, Port, Verify) ->
+    Result =
+        try
+            {ok, ClientSocket} = ssl:connect(
+                {127, 0, 0, 1},
+                Port,
+                [{verify, Verify}, {active, false}, {binary, true}]
+            ),
+            {ok, <<"ping">>} = ssl:recv(ClientSocket, 4),
+            ok = ssl:send(ClientSocket, <<"pong">>),
+            ok = ssl:close(ClientSocket),
+            ok
+        catch
+            Class:Reason:Stacktrace ->
+                {error, {Class, Reason, Stacktrace}}
+        end,
+    Parent ! {client_result, Result}.
+
+%% @private Connect a plain TCP client that stays silent, used to make the
+%% server-side handshake time out.
+plain_tcp_client(Port) ->
+    {ok, Sock} = socket:open(inet, stream, tcp),
+    ok = socket:connect(Sock, #{family => inet, addr => {127, 0, 0, 1}, port => Port}),
+    timer:sleep(1000),
+    ok = socket:close(Sock).
+
+assert_client_result() ->
+    receive
+        {client_result, ok} ->
+            ok;
+        {client_result, Other} ->
+            erlang:error({client_failed, Other})
+    after 5000 ->
+        erlang:error(client_timeout)
+    end.

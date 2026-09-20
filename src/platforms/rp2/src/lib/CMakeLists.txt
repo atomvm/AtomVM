@@ -59,6 +59,19 @@ if(CMAKE_COMPILER_IS_GNUCC)
     target_compile_options(libAtomVM${PLATFORM_LIB_SUFFIX} PRIVATE -Wall -pedantic -Wextra)
 endif()
 
+# Server-side TLS uses the certificate and key parsing of mbedTLS.  It is
+# disabled by default to save flash and memory.
+option(SERVER_TLS_ENABLE "Enable server-side TLS (certificate/key management)" OFF)
+
+if (SERVER_TLS_ENABLE)
+    target_compile_definitions(libAtomVM${PLATFORM_LIB_SUFFIX} PUBLIC ATOMVM_SERVER_TLS)
+    if (TARGET pico_mbedtls_headers)
+        # The ssl module reads PEM-encoded certificates and keys: enable their
+        # parsing, which the mbedTLS configuration of this platform leaves out.
+        target_compile_definitions(pico_mbedtls_headers INTERFACE MBEDTLS_BASE64_C MBEDTLS_PEM_PARSE_C)
+    endif()
+endif()
+
 target_link_libraries(libAtomVM${PLATFORM_LIB_SUFFIX} PUBLIC libAtomVM)
 target_compile_definitions(libAtomVM${PLATFORM_LIB_SUFFIX} PUBLIC ATOMVM_HAS_MBEDTLS)
 target_link_libraries(

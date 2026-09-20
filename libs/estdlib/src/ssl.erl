@@ -26,7 +26,15 @@
     connect/3,
     close/1,
     send/2,
-    recv/2
+    recv/2,
+    listen/2,
+    transport_accept/1,
+    transport_accept/2,
+    handshake/1,
+    handshake/2,
+    handshake/3,
+    x509_crt_parse/1,
+    pk_parse_key/2
 ]).
 
 -behaviour(gen_server).
@@ -42,6 +50,8 @@
     nif_close_notify/1,
     nif_conf_authmode/2,
     nif_conf_rng/2,
+    nif_conf_ca_chain/2,
+    nif_conf_own_cert/3,
     nif_config_defaults/3,
     nif_config_init/0,
     nif_ctr_drbg_init/0,
@@ -49,11 +59,15 @@
     nif_entropy_init/0,
     nif_handshake_step/1,
     nif_init/0,
+    nif_pk_init/0,
+    nif_pk_parse_key/3,
     nif_read/2,
     nif_set_bio/2,
     nif_set_hostname/2,
     nif_setup/2,
-    nif_write/2
+    nif_write/2,
+    nif_x509_crt_init/0,
+    nif_x509_crt_parse/2
 ]).
 
 % Resources
@@ -61,15 +75,37 @@
 -type ctrdrbg() :: binary().
 -type sslcontext() :: binary().
 -type sslconfig() :: binary().
+-type x509cert() :: binary().
+-type pkcontext() :: binary().
+-type password() :: iodata().
 
--opaque sslsocket() :: {sslcontext(), socket:socket()}.
+%% File names, as the file:filename() and file:filename_all() types of OTP
+%% (AtomVM's file module does not define those types).
+-type filename() :: string() | binary().
+-type filename_all() :: filename() | unicode:chardata().
+
+%% An opaque socket.  A connected TLS socket is a {sslcontext(), socket()}
+%% tuple.  The two other shapes are internal to the server API:
+%%   - {listen, sslconfig(), [tls_server_option()], socket()} is a listening
+%%     socket from listen/2,
+%%   - {handshake, sslconfig(), [tls_server_option()], socket()} is an
+%%     accepted socket that has not yet completed the TLS handshake (as
+%%     returned by transport_accept/1,2).
+%% The options given to listen/2 travel with both, as handshake/3 merges its
+%% own options with them.
+-opaque sslsocket() ::
+    {sslcontext(), socket:socket()}
+    | {listen, sslconfig(), [tls_server_option()], socket:socket()}
+    | {handshake, sslconfig(), [tls_server_option()], socket:socket()}.
 
 -export_type([
     sslsocket/0,
     host/0,
     hostname/0,
     socket_option/0,
-    tls_client_option/0
+    tls_client_option/0,
+    tls_server_option/0,
+    verify_type/0
 ]).
 
 -type host() :: hostname() | ip_address().
@@ -80,6 +116,41 @@
 -type tls_client_option() :: client_option() | socket_option().
 -type client_option() ::
     {server_name_indication, sni()} | {verify, verify_none}.
+
+%% TLS server options, as documented in the OTP ssl module.  Only a subset
+%% of the OTP options is supported by AtomVM:
+%%   - the certificate options (certfile, keyfile, password, cert, key),
+%%   - the client certificate options (cacerts, cacertfile, verify,
+%%     fail_if_no_peer_cert),
+%%   - the socket options {active, false} and {binary, true}.
+%% Unsupported options make listen/2 and handshake/3 return
+%% {error, {options, Option}}.
+-type tls_server_option() :: server_option() | common_option() | server_socket_option().
+
+%% The only socket options of listen/2.  TLS sockets are always passive and
+%% binary, so they are accepted as no-ops.
+-type server_socket_option() :: {active, false} | {binary, true}.
+
+%% Options that can only be specified for a TLS/DTLS server.
+-type server_option() ::
+    {cacerts, CACerts :: x509cert()}
+    | {cacertfile, CACertFile :: filename()}
+    | {verify, Verify :: verify_none | verify_peer}
+    | {fail_if_no_peer_cert, FailNoPeerCert :: boolean()}.
+
+%% Options common to both a TLS client and server, restricted to the
+%% certificate related ones supported by AtomVM.  The certificate and key
+%% values are the opaque resources returned by x509_crt_parse/1 and
+%% pk_parse_key/2 (a deviation from OTP, which uses DER-encoded values,
+%% mandated by the lack of a public_key module on AtomVM).
+-type common_option() ::
+    {certfile, CertPem :: filename()}
+    | {keyfile, KeyPem :: filename()}
+    | {password, KeyPemPasswd :: password()}
+    | {cert, Cert :: x509cert()}
+    | {key, Key :: pkcontext()}.
+
+-type verify_type() :: verify_none | verify_peer.
 
 -type sni() :: hostname() | disabled.
 -type reason() :: any().
@@ -180,9 +251,15 @@ connect(Socket, TLSOptions) ->
     handshake_loop(SSLContext, Socket).
 
 handshake_loop(SSLContext, Socket) ->
+    handshake_loop(SSLContext, Socket, infinity).
+
+%% @private Perform the TLS handshake until it completes or fails.
+%% Timeout is a non-negative integer (milliseconds) or infinity.  When a
+%% timeout expires the socket is closed and {error, timeout} is returned.
+handshake_loop(SSLContext, Socket, Timeout) ->
     case ?MODULE:nif_handshake_step(SSLContext) of
         ok ->
-            handshake_loop(SSLContext, Socket);
+            handshake_loop(SSLContext, Socket, Timeout);
         done ->
             {ok, {SSLContext, Socket}};
         want_read ->
@@ -191,19 +268,22 @@ handshake_loop(SSLContext, Socket) ->
                 ok ->
                     receive
                         {'$socket', Socket, select, Ref} ->
-                            handshake_loop(SSLContext, Socket);
+                            handshake_loop(SSLContext, Socket, Timeout);
                         {'$socket', Socket, abort, {Ref, closed}} ->
                             ok = socket:close(Socket),
                             {error, closed}
+                    after Timeout ->
+                        ok = socket:close(Socket),
+                        {error, timeout}
                     end;
                 {error, _Reason} = Error ->
                     socket:close(Socket),
                     Error
             end;
         want_write ->
-            case wait_write(Socket) of
+            case wait_write(Socket, Timeout) of
                 ok ->
-                    handshake_loop(SSLContext, Socket);
+                    handshake_loop(SSLContext, Socket, Timeout);
                 {error, _Reason} = Error ->
                     socket:close(Socket),
                     Error
@@ -237,6 +317,12 @@ process_options(SSLContext, SSLConfig, [{active, false} | Tail]) ->
     process_options(SSLContext, SSLConfig, Tail).
 
 -spec close(sslsocket()) -> ok.
+close({listen, _SSLConfig, _ListenOptions, ListenSocket}) ->
+    ok = socket:close(ListenSocket),
+    ok;
+close({handshake, _SSLConfig, _ListenOptions, AcceptSocket}) ->
+    ok = socket:close(AcceptSocket),
+    ok;
 close({SSLContext, Socket}) ->
     _ = close_notify_loop(SSLContext, Socket),
     ok = socket:close(Socket),
@@ -354,8 +440,15 @@ recv0({SSLContext, Socket} = SSLSocket, Length, Remaining, Acc) ->
             Error
     end.
 
-%% @private
+%% @private Wait until the socket is writable, however long it takes.
+-spec wait_write(Socket :: socket:socket()) -> ok | {error, reason()}.
 wait_write(Socket) ->
+    wait_write(Socket, infinity).
+
+%% @private Wait until the socket is writable.  Timeout bounds the wait, as
+%% in the receive after a select on readability.
+-spec wait_write(Socket :: socket:socket(), Timeout :: timeout()) -> ok | {error, reason()}.
+wait_write(Socket, Timeout) ->
     Ref = erlang:make_ref(),
     case socket:nif_select_write(Socket, Ref) of
         ok ->
@@ -364,7 +457,495 @@ wait_write(Socket) ->
                     ok;
                 {'$socket', Socket, abort, {Ref, Reason}} ->
                     {error, Reason}
+            after Timeout ->
+                {error, timeout}
             end;
+        {error, _Reason} = Error ->
+            Error
+    end.
+
+%%-----------------------------------------------------------------------------
+%% Server-Side TLS Functions
+%%
+%% The server API matches the OTP ssl module (a subset of it): listen/2
+%% creates a listening socket, transport_accept/1,2 accepts a TCP connection
+%% and handshake/1,2,3 performs the TLS handshake on it.  All three functions
+%% accept and return the opaque sslsocket() type.
+%%-----------------------------------------------------------------------------
+
+%% Server options once collected, as built by server_options/1: the
+%% certificate, the key and the CA chain are either the parsed resources, or
+%% the file that still has to be read.
+-record(server_options, {
+    cert = undefined :: x509cert() | {certfile, filename()} | undefined,
+    key = undefined :: pkcontext() | {keyfile, filename()} | undefined,
+    cacerts = undefined :: x509cert() | {cacertfile, filename()} | undefined,
+    password = <<>> :: binary(),
+    verify = undefined :: verify_type() | undefined,
+    fail_if_no_peer_cert = true :: boolean()
+}).
+
+%% @equiv listen(Port, Options)
+%% @doc Creates an SSL listen socket (see the OTP ssl:listen/2 documentation).
+%%
+%% The supported options are a subset of the OTP ones: certfile, keyfile and
+%% password to load the certificate and the key of the server, cert and key
+%% to pass them already parsed (see x509_crt_parse/1 and pk_parse_key/2), and
+%% cacertfile, cacerts, verify and fail_if_no_peer_cert for the certificates
+%% of the clients.  The certificate of a client is not requested unless
+%% {verify, verify_peer} is given.
+%%
+%% Like OTP, an empty option list is rejected with {error, nooptions}, and an
+%% unsupported option with {error, {options, Option}}.
+-spec listen(Port, Options) -> {ok, ListenSocket} | {error, Reason} when
+    Port :: inet:port_number(),
+    Options :: [tls_server_option()],
+    ListenSocket :: sslsocket(),
+    Reason :: {options, any()} | reason().
+listen(_Port, []) ->
+    {error, nooptions};
+listen(Port, Options) when is_integer(Port), is_list(Options) ->
+    %% Parse the options before opening the socket, so that a bad option is
+    %% reported without binding the port.
+    case server_options(Options) of
+        {ok, ServerOptions} ->
+            case socket:open(inet, stream, tcp) of
+                {ok, ListenSocket} ->
+                    listen0(Port, Options, ServerOptions, ListenSocket);
+                {error, Reason} ->
+                    {error, Reason}
+            end;
+        {error, _Reason} = Error ->
+            Error
+    end.
+
+%% @private
+listen0(Port, Options, ServerOptions, ListenSocket) ->
+    case socket:bind(ListenSocket, #{family => inet, addr => {0, 0, 0, 0}, port => Port}) of
+        ok ->
+            case socket:listen(ListenSocket) of
+                ok ->
+                    case server_config(ServerOptions) of
+                        {ok, SSLConfig} ->
+                            {ok, {listen, SSLConfig, Options, ListenSocket}};
+                        {error, _Reason} = Error ->
+                            close_socket(ListenSocket),
+                            Error
+                    end;
+                {error, Reason} ->
+                    close_socket(ListenSocket),
+                    {error, Reason}
+            end;
+        {error, Reason} ->
+            close_socket(ListenSocket),
+            {error, Reason}
+    end.
+
+%% @equiv transport_accept(ListenSocket, infinity)
+%% @doc Accepts an incoming connection on a listening SSL socket.  The
+%% returned socket must be passed to handshake/1,2,3 to complete the TLS
+%% handshake (see the OTP ssl:transport_accept/1,2 documentation).
+-spec transport_accept(ListenSocket) -> {ok, SslSocket} | {error, Reason} when
+    ListenSocket :: sslsocket(),
+    SslSocket :: sslsocket(),
+    Reason :: reason().
+transport_accept({listen, SSLConfig, ListenOptions, ListenSocket}) ->
+    transport_accept({listen, SSLConfig, ListenOptions, ListenSocket}, infinity).
+
+%% @doc Accepts an incoming connection on a listening SSL socket, waiting at
+%% most Timeout milliseconds (see the OTP ssl:transport_accept/2
+%% documentation).
+-spec transport_accept(ListenSocket, Timeout) -> {ok, SslSocket} | {error, Reason} when
+    ListenSocket :: sslsocket(),
+    Timeout :: timeout(),
+    SslSocket :: sslsocket(),
+    Reason :: reason().
+transport_accept({listen, SSLConfig, ListenOptions, ListenSocket}, Timeout) ->
+    case socket:accept(ListenSocket, Timeout) of
+        {ok, AcceptSocket} ->
+            {ok, {handshake, SSLConfig, ListenOptions, AcceptSocket}};
+        {error, _Reason} = Error ->
+            Error
+    end.
+
+%% @equiv handshake(HsSocket, infinity)
+%% @doc Performs the TLS server-side handshake (see the OTP
+%% ssl:handshake/1,2,3 documentation).
+-spec handshake(HsSocket) -> {ok, SslSocket} | {error, Reason} when
+    HsSocket :: sslsocket(),
+    SslSocket :: sslsocket(),
+    Reason :: reason().
+handshake(HsSocket) ->
+    handshake(HsSocket, infinity).
+
+%% @doc Performs the TLS server-side handshake.  If the second argument is a
+%% timeout value, the call is equivalent to handshake(HsSocket, [], Timeout);
+%% otherwise it is a list of options, merged with the options given to
+%% listen/2 for this connection only, and the call is equivalent to
+%% handshake(HsSocket, Options, infinity).
+-spec handshake(HsSocket, OptionsOrTimeout) -> {ok, SslSocket} | {error, Reason} when
+    HsSocket :: sslsocket(),
+    OptionsOrTimeout :: timeout() | [tls_server_option()],
+    SslSocket :: sslsocket(),
+    Reason :: reason().
+handshake(HsSocket, Timeout) when is_integer(Timeout); Timeout =:= infinity ->
+    handshake(HsSocket, [], Timeout);
+handshake(HsSocket, Options) when is_list(Options) ->
+    handshake(HsSocket, Options, infinity).
+
+%% @doc Performs the TLS server-side handshake, waiting at most Timeout
+%% milliseconds whenever the handshake has to wait for the network (see the
+%% OTP ssl:handshake/3 documentation).  Options are merged with the options
+%% given to listen/2 and override them, for this connection only: the
+%% listening socket keeps its own configuration, so other connections
+%% accepted from it are not affected.  The configuration of the connection is
+%% built again from the merged options, which reads and parses the
+%% certificate and key files again when Options is not empty; prefer
+%% handshake/1,2 when every connection shares the configuration of the
+%% listening socket.
+-spec handshake(HsSocket, Options, Timeout) -> {ok, SslSocket} | {error, Reason} when
+    HsSocket :: sslsocket(),
+    Options :: [tls_server_option()],
+    Timeout :: timeout(),
+    SslSocket :: sslsocket(),
+    Reason :: reason().
+handshake({handshake, SSLConfig, _ListenOptions, AcceptSocket}, [], Timeout) ->
+    handshake0(SSLConfig, AcceptSocket, Timeout);
+handshake({handshake, _SSLConfig, ListenOptions, AcceptSocket}, Options, Timeout) when
+    is_list(Options)
+->
+    case server_options(ListenOptions ++ Options) of
+        {ok, ServerOptions} ->
+            case server_config(ServerOptions) of
+                {ok, SSLConfig} ->
+                    handshake0(SSLConfig, AcceptSocket, Timeout);
+                {error, _Reason} = Error ->
+                    close_socket(AcceptSocket),
+                    Error
+            end;
+        {error, _Reason} = Error ->
+            close_socket(AcceptSocket),
+            Error
+    end.
+
+%% @private Perform the handshake with the configuration SSLConfig.
+handshake0(SSLConfig, AcceptSocket, Timeout) ->
+    SSLContext = ?MODULE:nif_init(),
+    ok = ?MODULE:nif_set_bio(SSLContext, AcceptSocket),
+    ok = ?MODULE:nif_setup(SSLContext, SSLConfig),
+    handshake_loop(SSLContext, AcceptSocket, Timeout).
+
+%% @doc Parse an X.509 certificate, or a chain of certificates, from a PEM or
+%% DER binary.  Returns an opaque certificate that can be passed to listen/2
+%% with the {cert, Cert} and {cacerts, CACerts} options.
+%%
+%% This function is an AtomVM extension of the ssl module: OTP parses
+%% certificates with its public_key module, which AtomVM does not provide.
+%% When the certificate is stored in a file, the certfile and cacertfile
+%% options of listen/2 read and parse it directly.
+-spec x509_crt_parse(Data :: binary()) -> {ok, x509cert()} | {error, reason()}.
+x509_crt_parse(Data) when is_binary(Data) ->
+    Cert = ?MODULE:nif_x509_crt_init(),
+    case ?MODULE:nif_x509_crt_parse(Cert, Data) of
+        ok ->
+            {ok, Cert};
+        {error, _Reason} = Error ->
+            Error
+    end.
+
+%% @doc Parse a private key from a PEM or DER binary.  Password is the
+%% password of an encrypted key, and an empty iodata() when the key is not
+%% encrypted.  Returns an opaque key that can be passed to listen/2 with the
+%% {key, Key} option.
+%%
+%% This function is an AtomVM extension of the ssl module, like
+%% x509_crt_parse/1.
+-spec pk_parse_key(Data :: binary(), Password :: iodata()) -> {ok, pkcontext()} | {error, reason()}.
+pk_parse_key(Data, Password) when is_binary(Data) ->
+    Key = ?MODULE:nif_pk_init(),
+    case ?MODULE:nif_pk_parse_key(Key, Data, iolist_to_binary(Password)) of
+        ok ->
+            {ok, Key};
+        {error, _Reason} = Error ->
+            Error
+    end.
+
+%% @private Collect the server options, then read the files they name and
+%% check them together.  Nothing is applied to an mbedTLS configuration
+%% before all of them are known to be usable, so an invalid option list
+%% leaves no configuration half-changed.  An option overrides an earlier one
+%% with the same key, and the order of the options does not otherwise
+%% matter.
+-spec server_options(Options :: [tls_server_option()]) ->
+    {ok, #server_options{}} | {error, reason()}.
+server_options(Options) ->
+    server_options(Options, #server_options{}).
+
+server_options([], ServerOptions) ->
+    load_server_options(ServerOptions);
+%% The files are read once every option has been seen, so that the password
+%% of the key is known wherever it is given in the list.
+server_options([{certfile, CertFile} | Tail], ServerOptions) ->
+    server_options(Tail, ServerOptions#server_options{cert = {certfile, CertFile}});
+server_options([{keyfile, KeyFile} | Tail], ServerOptions) ->
+    server_options(Tail, ServerOptions#server_options{key = {keyfile, KeyFile}});
+server_options([{cacertfile, CAFile} | Tail], ServerOptions) ->
+    server_options(Tail, ServerOptions#server_options{cacerts = {cacertfile, CAFile}});
+%% The cert, key and cacerts values are the resources of x509_crt_parse/1 and
+%% pk_parse_key/2; the NIFs that apply them check that they are.
+server_options([{cert, Cert} | Tail], ServerOptions) ->
+    server_options(Tail, ServerOptions#server_options{cert = Cert});
+server_options([{key, Key} | Tail], ServerOptions) ->
+    server_options(Tail, ServerOptions#server_options{key = Key});
+server_options([{password, Password} | Tail], ServerOptions) when
+    is_list(Password); is_binary(Password)
+->
+    server_options(Tail, ServerOptions#server_options{password = iolist_to_binary(Password)});
+server_options([{cacerts, CACerts} | Tail], ServerOptions) ->
+    server_options(Tail, ServerOptions#server_options{cacerts = CACerts});
+server_options([{verify, Verify} | Tail], ServerOptions) when
+    Verify =:= verify_none; Verify =:= verify_peer
+->
+    server_options(Tail, ServerOptions#server_options{verify = Verify});
+server_options([{fail_if_no_peer_cert, FailIfNoPeerCert} | Tail], ServerOptions) when
+    is_boolean(FailIfNoPeerCert)
+->
+    server_options(Tail, ServerOptions#server_options{fail_if_no_peer_cert = FailIfNoPeerCert});
+%% The socket is passive and binary in any case: these are no-ops.
+server_options([{active, false} | Tail], ServerOptions) ->
+    server_options(Tail, ServerOptions);
+server_options([{binary, true} | Tail], ServerOptions) ->
+    server_options(Tail, ServerOptions);
+server_options([Option | _Tail], _ServerOptions) ->
+    %% Like the OTP ssl module, stop at the first unsupported option.
+    {error, {options, Option}}.
+
+%% @private
+load_server_options(
+    #server_options{cert = Cert, key = Key, cacerts = CACerts, password = Password} = ServerOptions
+) ->
+    case load_cert(Cert) of
+        {ok, LoadedCert} ->
+            case load_key(Key, Password) of
+                {ok, LoadedKey} ->
+                    case load_cert(CACerts) of
+                        {ok, LoadedCACerts} ->
+                            validate_server_options(ServerOptions#server_options{
+                                cert = LoadedCert, key = LoadedKey, cacerts = LoadedCACerts
+                            });
+                        {error, _Reason} = Error ->
+                            Error
+                    end;
+                {error, _Reason} = Error ->
+                    Error
+            end;
+        {error, _Reason} = Error ->
+            Error
+    end.
+
+%% @private
+load_cert(undefined) ->
+    {ok, undefined};
+load_cert({Option, File}) when Option =:= certfile; Option =:= cacertfile ->
+    file_result(Option, File, read_cert(File));
+load_cert(Cert) ->
+    {ok, Cert}.
+
+%% @private
+load_key(undefined, _Password) ->
+    {ok, undefined};
+load_key({keyfile, File}, Password) ->
+    file_result(keyfile, File, read_key(File, Password));
+load_key(Key, _Password) ->
+    {ok, Key}.
+
+%% @private Report an error of the file named by Option for that option.
+file_result(Option, File, {ok, Value}) ->
+    {ok, Value};
+file_result(Option, File, {error, Reason}) ->
+    {error, {options, {Option, {File, Reason}}}}.
+
+%% @private Like OTP, verify_peer needs the certificates that verify those of
+%% the clients, and a certificate needs its private key.
+validate_server_options(
+    #server_options{cert = Cert, key = Key, verify = Verify, cacerts = CACerts} = ServerOptions
+) ->
+    if
+        Verify =:= verify_peer andalso CACerts =:= undefined ->
+            {error, {options, incompatible, [{verify, verify_peer}, {cacerts, undefined}]}};
+        Cert =/= undefined andalso Key =:= undefined ->
+            {error, {options, {keyfile, undefined}}};
+        true ->
+            {ok, ServerOptions}
+    end.
+
+%% @private
+read_cert(File) ->
+    case read_file(File) of
+        {ok, CertBin} ->
+            x509_crt_parse(CertBin);
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+%% @private
+read_key(File, Password) ->
+    case read_file(File) of
+        {ok, KeyBin} ->
+            pk_parse_key(KeyBin, Password);
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+%% @private Create the mbedTLS configuration described by parsed server
+%% options.  As the options are already validated, the configuration is only
+%% created when they can be applied.
+-spec server_config(ServerOptions :: #server_options{}) -> {ok, sslconfig()} | {error, reason()}.
+server_config(#server_options{
+    verify = Verify,
+    fail_if_no_peer_cert = FailIfNoPeerCert,
+    cacerts = CACerts,
+    cert = Cert,
+    key = Key
+}) ->
+    SSLConfig = ?MODULE:nif_config_init(),
+    ok = ?MODULE:nif_config_defaults(SSLConfig, server, stream),
+    Steps = [
+        fun
+            () when Verify =:= undefined ->
+                %% mbedTLS asks no certificate by default.
+                ok;
+            () ->
+                ?MODULE:nif_conf_authmode(SSLConfig, verification_mode(Verify, FailIfNoPeerCert))
+        end,
+        fun
+            () when CACerts =:= undefined ->
+                ok;
+            () ->
+                ?MODULE:nif_conf_ca_chain(SSLConfig, CACerts)
+        end,
+        fun
+            () when Cert =:= undefined; Key =:= undefined ->
+                ok;
+            () ->
+                ?MODULE:nif_conf_own_cert(SSLConfig, Cert, Key)
+        end
+    ],
+    case apply_config_steps(Steps) of
+        ok ->
+            CtrDrbg = gen_server:call(?MODULE, get_ctr_drbg),
+            ok = ?MODULE:nif_conf_rng(SSLConfig, CtrDrbg),
+            {ok, SSLConfig};
+        {error, _Reason} = Error ->
+            Error
+    end.
+
+%% @private
+apply_config_steps([]) ->
+    ok;
+apply_config_steps([Step | Rest]) ->
+    case Step() of
+        ok ->
+            apply_config_steps(Rest);
+        {error, _Reason} = Error ->
+            Error
+    end.
+
+%% @private Map the OTP verification options to an mbedTLS authmode.  With
+%% verify_peer, the certificate of a client is verified whenever the client
+%% presents one; it is required unless {fail_if_no_peer_cert, false} is
+%% given.  fail_if_no_peer_cert defaults to true, as in OTP.
+-spec verification_mode(Verify :: verify_type(), FailIfNoPeerCert :: boolean()) ->
+    none | optional | required.
+verification_mode(verify_none, _FailIfNoPeerCert) ->
+    none;
+verification_mode(verify_peer, true) ->
+    required;
+verification_mode(verify_peer, false) ->
+    optional.
+
+%% @private Close a socket on an error path, where the error to report is the
+%% one that caused the failure.
+close_socket(Socket) ->
+    _ = socket:close(Socket),
+    ok.
+
+%% @doc Read the contents of a file, on any platform.
+%%
+%% Relative paths of the form `"<app>/priv/<rest>"' name a file of a packed
+%% AVM file (as stored by packbeam) and are read with atomvm:read_priv/2.
+%% Any other path names a file of the file system, read with
+%% atomvm:posix_open/2 and atomvm:posix_read/2
+-spec read_file(Path :: filename_all()) -> {ok, binary()} | {error, reason()}.
+read_file(Path) when is_binary(Path) ->
+    read_file(binary_to_list(Path));
+read_file(Path) when is_list(Path) ->
+    case priv_path(Path) of
+        {App, Rest} ->
+            try atomvm:read_priv(App, Rest) of
+                undefined -> read_posix_file(Path);
+                Bin -> {ok, Bin}
+            catch
+                error:badarg -> read_posix_file(Path)
+            end;
+        error ->
+            read_posix_file(Path)
+    end.
+
+%% @private Split a relative path of the form "<app>/priv/<rest>" into
+%% {App, Rest}, or return error for any other path, which then names a file
+%% of the file system.  packbeam stores the files of an application as
+%% "<app>/priv/<rest>" and never puts a path separator in the application
+%% name, so a path that has one before "/priv/", like an absolute path,
+%% is not a packed resource.
+priv_path(Path) ->
+    Sep = "/priv/",
+    case string:find(Path, Sep) of
+        nomatch ->
+            error;
+        FromSep ->
+            App = lists:sublist(Path, length(Path) - length(FromSep)),
+            case App =:= "" orelse lists:member($/, App) of
+                true ->
+                    error;
+                false ->
+                    {list_to_atom(App), lists:nthtail(length(Sep), FromSep)}
+            end
+    end.
+
+%% @private Read a file from the file system with atomvm:posix_open/2 and
+%% atomvm:posix_read/2.
+-spec read_posix_file(Path :: filename()) -> {ok, binary()} | {error, reason()}.
+read_posix_file(Path) ->
+    case posix_open(Path) of
+        {ok, Fd} ->
+            try
+                read_posix_file_loop(Fd, [])
+            after
+                atomvm:posix_close(Fd)
+            end;
+        {error, _Reason} = Error ->
+            Error
+    end.
+
+%% @private Open a file for reading.  The posix NIFs are not available on
+%% every platform.
+posix_open(Path) ->
+    try atomvm:posix_open(Path, [o_rdonly]) of
+        Result ->
+            Result
+    catch
+        error:undef ->
+            {error, enotsup}
+    end.
+
+%% @private
+read_posix_file_loop(Fd, Acc) ->
+    case atomvm:posix_read(Fd, 4096) of
+        {ok, Data} ->
+            read_posix_file_loop(Fd, [Data | Acc]);
+        eof ->
+            {ok, iolist_to_binary(lists:reverse(Acc))};
         {error, _Reason} = Error ->
             Error
     end.
@@ -452,4 +1033,36 @@ nif_read(_Context, _Length) ->
 -spec nif_write(Context :: sslcontext(), Len :: non_neg_integer()) ->
     {ok, binary()} | want_read | want_write | closed | {error, reason()}.
 nif_write(_Context, _Binary) ->
+    erlang:nif_error(undefined).
+
+%% @private
+-spec nif_x509_crt_init() -> x509cert().
+nif_x509_crt_init() ->
+    erlang:nif_error(undefined).
+
+%% @private
+-spec nif_x509_crt_parse(Cert :: x509cert(), Data :: binary()) -> ok | {error, reason()}.
+nif_x509_crt_parse(_Cert, _Data) ->
+    erlang:nif_error(undefined).
+
+%% @private
+-spec nif_pk_init() -> pkcontext().
+nif_pk_init() ->
+    erlang:nif_error(undefined).
+
+%% @private
+-spec nif_pk_parse_key(Key :: pkcontext(), Data :: binary(), Password :: binary()) ->
+    ok | {error, reason()}.
+nif_pk_parse_key(_Key, _Data, _Password) ->
+    erlang:nif_error(undefined).
+
+%% @private
+-spec nif_conf_own_cert(Config :: sslconfig(), Cert :: x509cert(), Key :: pkcontext()) ->
+    ok | {error, reason()}.
+nif_conf_own_cert(_Config, _Cert, _Key) ->
+    erlang:nif_error(undefined).
+
+%% @private
+-spec nif_conf_ca_chain(Config :: sslconfig(), CACerts :: x509cert()) -> ok | {error, reason()}.
+nif_conf_ca_chain(_Config, _CACerts) ->
     erlang:nif_error(undefined).

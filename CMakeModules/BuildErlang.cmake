@@ -536,10 +536,25 @@ macro(pack_test test_avm_name)
         VERBATIM
     )
 
+    # Optional extra normal files to include in the AVM.  The paths are
+    # passed to packbeam as-is, so relative paths (resolved against the
+    # build directory of this CMakeLists) determine the names of the entries
+    # in the AVM file, as expected by atomvm:read_priv/2.  Absolute paths are
+    # used for the build dependencies.
+    set(pack_test_${test_avm_name}_extra_files_deps "")
+    foreach(_pack_test_extra_file IN LISTS pack_test_${test_avm_name}_extra_files)
+        if(NOT IS_ABSOLUTE "${_pack_test_extra_file}")
+            list(APPEND pack_test_${test_avm_name}_extra_files_deps
+                "${CMAKE_CURRENT_BINARY_DIR}/${_pack_test_extra_file}")
+        else()
+            list(APPEND pack_test_${test_avm_name}_extra_files_deps "${_pack_test_extra_file}")
+        endif()
+    endforeach()
+
     add_custom_command(
         OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${test_avm_name}.avm
-        DEPENDS ${pack_test_${test_avm_name}_archive_targets} ${pack_test_${test_avm_name}_archives} PackBEAM tests.beam
-        COMMAND ${CMAKE_BINARY_DIR}/tools/packbeam/packbeam create ${INCLUDE_LINES} ${CMAKE_CURRENT_BINARY_DIR}/${test_avm_name}.avm ${CMAKE_CURRENT_BINARY_DIR}/tests.beam ${pack_test_${test_avm_name}_archives}
+        DEPENDS ${pack_test_${test_avm_name}_archive_targets} ${pack_test_${test_avm_name}_archives} PackBEAM tests.beam ${pack_test_${test_avm_name}_extra_files_deps}
+        COMMAND ${CMAKE_BINARY_DIR}/tools/packbeam/packbeam create ${INCLUDE_LINES} ${CMAKE_CURRENT_BINARY_DIR}/${test_avm_name}.avm ${CMAKE_CURRENT_BINARY_DIR}/tests.beam ${pack_test_${test_avm_name}_archives} ${pack_test_${test_avm_name}_extra_files}
         COMMENT "Packing runnable ${test_avm_name}.avm"
         VERBATIM
     )
