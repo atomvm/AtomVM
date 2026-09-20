@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ssl:pk_parse_key/2` extensions that parse certificates and keys from a PEM or DER binary (AtomVM
   has no `public_key` module). Enabled by default on generic_unix; on ESP32 and RP2040, build with
   `SERVER_TLS_ENABLE=ON`
+- Added `{reuseaddr, Boolean}` and `{nodelay, Boolean}` listen options (both defaulting to `false`,
+  matching OTP) to `ssl:listen/2`, and the `{tcp, nodelay}` option to `socket:setopt/3` and
+  `socket:getopt/2`
 
 ### Changed
 - With BSD sockets (generic_unix, ESP32), `socket:connect/2` returns the reason a connect failed,

@@ -731,6 +731,8 @@ AtomVM does not have.
 | `cacerts` | `x509cert()` | CA certificates parsed with `ssl:x509_crt_parse/1` |
 | `verify` | `verify_none \| verify_peer` | With `verify_peer`, the certificate of the client is requested and verified against `cacertfile` or `cacerts`, which is then required |
 | `fail_if_no_peer_cert` | `boolean()` | With `verify_peer`, whether a client that presents no certificate is rejected. Defaults to `true`, as in OTP |
+| `reuseaddr` | `boolean()` | Allow rebinding the port while prior connections are in `TIME_WAIT` (`SO_REUSEADDR`). Defaults to `false`, as in OTP |
+| `nodelay` | `boolean()` | Send small amounts of data immediately, disabling Nagle's algorithm (`TCP_NODELAY`) on each accepted connection. Defaults to `false`, as in OTP |
 
 `verify` defaults to `verify_none`: the certificate of the client is not requested. An
 unsupported option makes `ssl:listen/2` and `ssl:handshake/3` return `{error, {options, Option}}`.

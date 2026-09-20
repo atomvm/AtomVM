@@ -46,6 +46,7 @@
 #if OTP_SOCKET_BSD
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -260,6 +261,7 @@ static const char *const invalid_option_atom = ATOM_STR("\xE", "invalid_option")
 static const char *const invalid_value_atom = ATOM_STR("\xD", "invalid_value");
 static const char *const linger_atom = ATOM_STR("\x6", "linger");
 static const char *const loopback_atom = ATOM_STR("\x8", "loopback");
+static const char *const nodelay_atom = ATOM_STR("\x7", "nodelay");
 static const char *const onoff_atom = ATOM_STR("\x5", "onoff");
 static const char *const port_atom = ATOM_STR("\x4", "port");
 static const char *const rcvbuf_atom = ATOM_STR("\x6", "rcvbuf");
@@ -293,12 +295,14 @@ enum otp_socket_setopt_level
 {
     OtpSocketInvalidSetoptLevel = 0,
     OtpSocketSetoptLevelSocket,
+    OtpSocketSetoptLevelTCP,
     OtpSocketSetoptLevelOTP,
     OtpSocketSetoptLevelIP
 };
 
 static const AtomStringIntPair otp_socket_setopt_level_table[] = {
     { ATOM_STR("\x6", "socket"), OtpSocketSetoptLevelSocket },
+    { ATOM_STR("\x3", "tcp"), OtpSocketSetoptLevelTCP },
     { ATOM_STR("\x3", "otp"), OtpSocketSetoptLevelOTP },
     { ATOM_STR("\x2", "ip"), OtpSocketSetoptLevelIP },
     SELECT_INT_DEFAULT(OtpSocketInvalidSetoptLevel)
@@ -1727,6 +1731,63 @@ static term nif_socket_getopt(Context *ctx, int argc, term argv[])
                 RAISE_ERROR(BADARG_ATOM);
             }
         }
+        case OtpSocketSetoptLevelTCP: {
+            term opt = term_get_tuple_element(level_tuple, 1);
+            if (globalcontext_is_term_equal_to_atom_string(global, opt, nodelay_atom)) {
+                // socket:getopt(Socket, {tcp, nodelay}) -> {ok, boolean()}
+                bool nodelay;
+#if OTP_SOCKET_BSD
+                int option_value;
+                socklen_t option_len = sizeof(option_value);
+                int res = getsockopt(rsrc_obj->fd, IPPROTO_TCP, TCP_NODELAY, &option_value, &option_len);
+                if (UNLIKELY(res != 0)) {
+                    SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                    return make_errno_tuple(ctx);
+                } else {
+                    nodelay = option_value != 0;
+                }
+#elif OTP_SOCKET_LWIP
+                bool gone = false;
+                bool invalid = false;
+                LWIP_BEGIN();
+                if (rsrc_obj->socket_state & SocketStateTCP) {
+                    // The pcb can be gone since the check above (tcp_err_cb).
+                    if (rsrc_obj->tcp_pcb != NULL) {
+                        nodelay = tcp_nagle_disabled(rsrc_obj->tcp_pcb);
+                    } else {
+                        gone = true;
+                    }
+                } else {
+                    // TCP level options do not apply to UDP sockets, like
+                    // the lwIP sockets API, which rejects them.
+                    invalid = true;
+                }
+                LWIP_END();
+                if (UNLIKELY(gone || invalid)) {
+                    SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                    if (gone) {
+                        return make_error_tuple(CLOSED_ATOM, ctx);
+                    } else {
+                        return make_error_tuple(globalcontext_make_atom(global, invalid_option_atom), ctx);
+                    }
+                }
+#endif
+                if (UNLIKELY(memory_ensure_free_with_roots(ctx, TUPLE_SIZE(2), 1, argv, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
+                    AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.", __FILE__, __LINE__);
+                    SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                    RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+                }
+                term result = term_alloc_tuple(2, &ctx->heap);
+                term_put_tuple_element(result, 0, OK_ATOM);
+                term_put_tuple_element(result, 1, nodelay ? TRUE_ATOM : FALSE_ATOM);
+                SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                return result;
+            } else {
+                TRACE("socket:getopt: Unsupported tcp option\n");
+                SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                RAISE_ERROR(BADARG_ATOM);
+            }
+        }
         default: {
             AVM_LOGE(TAG, "socket:getopt: Unsupported level");
             SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
@@ -1828,14 +1889,59 @@ static term nif_socket_setopt(Context *ctx, int argc, term argv[])
                 return OK_ATOM;
 #endif
                 // TODO add more as needed
-                // int flag = 1;
-                // int res = setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (char *) &flag, sizeof(int));
-                // if (UNLIKELY(res != 0)) {
-                //     AVM_LOGW(TAG, "Failed to set TCP_NODELAY.");
-                // }
             } else {
                 SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
                 RAISE_ERROR(BADARG_ATOM);
+            }
+
+            case OtpSocketSetoptLevelTCP: {
+                term opt = term_get_tuple_element(level_tuple, 1);
+                if (globalcontext_is_term_equal_to_atom_string(global, opt, nodelay_atom)) {
+                    // socket:setopt(Socket, {tcp, nodelay}, Boolean)
+                    if (UNLIKELY(value != TRUE_ATOM && value != FALSE_ATOM)) {
+                        TRACE("socket:setopt: tcp nodelay value must be a boolean\n");
+                        SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                        return make_error_tuple(globalcontext_make_atom(global, invalid_value_atom), ctx);
+                    }
+                    int option_value = (value == TRUE_ATOM);
+#if OTP_SOCKET_BSD
+                    int res = setsockopt(rsrc_obj->fd, IPPROTO_TCP, TCP_NODELAY, &option_value, sizeof(int));
+                    SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                    if (UNLIKELY(res != 0)) {
+                        return make_errno_tuple(ctx);
+                    } else {
+                        return OK_ATOM;
+                    }
+#elif OTP_SOCKET_LWIP
+                    bool ok = true;
+                    LWIP_BEGIN();
+                    if (rsrc_obj->socket_state & SocketStateTCP) {
+                        // The pcb can be gone since the check above (tcp_err_cb).
+                        if (rsrc_obj->tcp_pcb != NULL) {
+                            if (option_value) {
+                                tcp_nagle_disable(rsrc_obj->tcp_pcb);
+                            } else {
+                                tcp_nagle_enable(rsrc_obj->tcp_pcb);
+                            }
+                        }
+                    } else {
+                        // TCP level options do not apply to UDP sockets, like
+                        // the lwIP sockets API, which rejects them with EINVAL.
+                        ok = false;
+                    }
+                    LWIP_END();
+                    SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                    if (UNLIKELY(!ok)) {
+                        return make_error_tuple(globalcontext_make_atom(global, invalid_option_atom), ctx);
+                    } else {
+                        return OK_ATOM;
+                    }
+#endif
+                } else {
+                    TRACE("socket:setopt: Unsupported tcp option");
+                    SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                    return make_error_tuple(globalcontext_make_atom(global, invalid_option_atom), ctx);
+                }
             }
 
             case OtpSocketSetoptLevelOTP: {

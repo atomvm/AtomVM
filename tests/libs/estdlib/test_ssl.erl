@@ -235,7 +235,10 @@ test_server_tls() ->
             ok = test_server_handshake_timeout(),
             ok = test_server_peer_close_during_handshake(),
             ok = test_server_transport_accept_timeout(),
+            ok = test_server_nodelay(),
+            ok = test_server_reuseaddr_time_wait(),
             ok = test_server_bad_option(),
+            ok = test_server_bad_socket_options(),
             ok = test_x509_crt_parse_binary(),
             ok = test_pk_parse_key_binary(),
             ok;
@@ -272,14 +275,23 @@ server_options() ->
                 {certfile, ?CERT_FILE},
                 {keyfile, ?KEY_FILE},
                 {active, false},
-                {binary, true}
+                {binary, true},
+                {reuseaddr, true},
+                {nodelay, true}
             ];
         _ ->
             {ok, CertBin} = read_cert_bin(),
             {ok, KeyBin} = read_key_bin(),
             {ok, Cert} = ssl:x509_crt_parse(CertBin),
             {ok, Key} = ssl:pk_parse_key(KeyBin, <<>>),
-            [{cert, Cert}, {key, Key}, {active, false}, {binary, true}]
+            [
+                {cert, Cert},
+                {key, Key},
+                {active, false},
+                {binary, true},
+                {reuseaddr, true},
+                {nodelay, true}
+            ]
     end.
 
 test_server_listen_close() ->
@@ -438,7 +450,10 @@ test_server_cert_without_key() ->
 %% A listen/2 that fails leaves nothing behind: a later listen/2 in the same
 %% process does not reuse the certificate of the one that failed.  Like OTP,
 %% a key without a certificate is accepted, but no handshake can succeed on
-%% such a listener.  This test only runs on AtomVM.
+%% such a listener.  This test only runs on AtomVM.  The listener is given
+%% {reuseaddr, true}, so that the port of its connection, which the failed
+%% handshake leaves in teardown state, can be bound again when the suite is
+%% run again.
 test_server_no_stale_certificate() ->
     case erlang:system_info(machine) of
         "BEAM" ->
@@ -448,7 +463,7 @@ test_server_no_stale_certificate() ->
                 {certfile, ?CERT_FILE},
                 {keyfile, "test_ssl/priv/certs/noSuchFile.pem"}
             ]),
-            {ok, ListenSocket} = ssl:listen(18458, [{keyfile, ?KEY_FILE}]),
+            {ok, ListenSocket} = ssl:listen(18458, [{keyfile, ?KEY_FILE}, {reuseaddr, true}]),
             {error, _} = server_handshake(ListenSocket, 18458, []),
             discard_client_result(),
             ok = ssl:close(ListenSocket),
@@ -486,6 +501,74 @@ test_server_transport_accept_timeout() ->
     ok = ssl:close(ListenSocket),
     ok.
 
+%% Both {nodelay, false} and {nodelay, true} are accepted, and connections
+%% accepted from the listening socket exchange data as usual.
+test_server_nodelay() ->
+    {ok, ListenSocket1} = ssl:listen(18461, server_options() ++ [{nodelay, false}]),
+    {ok, ServerSocket1} = server_handshake(ListenSocket1, 18461, []),
+    ok = ssl:send(ServerSocket1, <<"ping">>),
+    {ok, <<"pong">>} = ssl:recv(ServerSocket1, 4),
+    ok = assert_client_result(),
+    ok = ssl:close(ServerSocket1),
+    ok = ssl:close(ListenSocket1),
+    {ok, ListenSocket2} = ssl:listen(18462, server_options() ++ [{nodelay, true}]),
+    {ok, ServerSocket2} = server_handshake(ListenSocket2, 18462, []),
+    ok = ssl:send(ServerSocket2, <<"ping">>),
+    {ok, <<"pong">>} = ssl:recv(ServerSocket2, 4),
+    ok = assert_client_result(),
+    ok = ssl:close(ServerSocket2),
+    ok = ssl:close(ListenSocket2),
+    ok.
+
+%% {reuseaddr, Boolean} lets a listening socket rebind its port while a prior
+%% connection of that port is still being torn down (FIN_WAIT, TIME_WAIT),
+%% and defaults to false, as in OTP: a listening socket without it cannot be
+%% bound again on the port of the connection below, while one with it can.
+%% As when a server restarts with the same options, the connection is given
+%% SO_REUSEADDR as well, since the OS only allows rebinding when both the
+%% connection and the new listening socket carry the option.  BSD sockets
+%% report bind failures with the POSIX errno, lwIP with a raw error code.
+test_server_reuseaddr_time_wait() ->
+    Port = 18463,
+    time_wait_connection(Port),
+    {error, Reason} = ssl:listen(Port, lists:keydelete(reuseaddr, 1, server_options())),
+    true = Reason =:= eaddrinuse orelse is_integer(Reason),
+    {ok, ListenSocket} = ssl:listen(Port, server_options()),
+    ok = ssl:close(ListenSocket),
+    ok.
+
+%% @private Open a TCP connection on Port with the socket module, and close
+%% it from the server side first: the server sends the first FIN and the
+%% client, which closes after receiving it, completes the teardown.  The
+%% connection and the listening socket are given SO_REUSEADDR, which the
+%% test then relies on to rebind the port while the connection lingers.
+time_wait_connection(Port) ->
+    Parent = self(),
+    {ok, ListenSocket} = socket:open(inet, stream, tcp),
+    ok = socket:setopt(ListenSocket, {socket, reuseaddr}, true),
+    ok = socket:bind(ListenSocket, #{family => inet, addr => loopback, port => Port}),
+    ok = socket:listen(ListenSocket),
+    %% The listener is up before the client connects to it.
+    Client =
+        spawn(fun() ->
+            {ok, Socket} = socket:open(inet, stream, tcp),
+            ok = socket:connect(Socket, #{family => inet, addr => loopback, port => Port}),
+            {error, closed} = socket:recv(Socket, 0, 5000),
+            ok = socket:close(Socket),
+            Parent ! time_wait_client_closed
+        end),
+    {ok, AcceptSocket} = socket:accept(ListenSocket, 5000),
+    ok = socket:setopt(AcceptSocket, {socket, reuseaddr}, true),
+    ok = socket:close(AcceptSocket),
+    ok = socket:close(ListenSocket),
+    receive
+        time_wait_client_closed -> ok
+    after 5000 ->
+        exit(Client, kill),
+        error({timeout, waiting_for, time_wait_client_closed})
+    end,
+    ok.
+
 %% Options that AtomVM does not support are rejected with
 %% {error, {options, Option}}, as the OTP ssl module does.  The BEAM build of
 %% the suite is skipped because OTP supports more options.
@@ -496,6 +579,24 @@ test_server_bad_option() ->
         _ ->
             {error, {options, {unsupported_option, value}}} = ssl:listen(18450, [
                 {unsupported_option, value}
+            ]),
+            ok
+    end.
+
+%% Socket options with values that are not booleans are rejected with
+%% {error, {options, Option}}, and reported without binding the port.  The
+%% BEAM build of the suite is skipped because OTP ssl:listen/2 raises badarg
+%% for invalid option values instead of returning an error.
+test_server_bad_socket_options() ->
+    case erlang:system_info(machine) of
+        "BEAM" ->
+            ok;
+        _ ->
+            {error, {options, {reuseaddr, not_a_boolean}}} = ssl:listen(18460, [
+                {reuseaddr, not_a_boolean}
+            ]),
+            {error, {options, {nodelay, not_a_boolean}}} = ssl:listen(18460, [
+                {nodelay, not_a_boolean}
             ]),
             ok
     end.

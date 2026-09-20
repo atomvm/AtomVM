@@ -152,14 +152,22 @@
 %%   - the certificate options (certfile, keyfile, password, cert, key),
 %%   - the client certificate options (cacerts, cacertfile, verify,
 %%     fail_if_no_peer_cert),
-%%   - the socket options {active, false} and {binary, true}.
+%%   - the socket options {active, false}, {binary, true}, {reuseaddr,
+%%     Boolean} and {nodelay, Boolean}.
 %% Unsupported options make listen/2 and handshake/3 return
 %% {error, {options, Option}}.
 -type tls_server_option() :: server_option() | common_option() | server_socket_option().
 
-%% The only socket options of listen/2.  TLS sockets are always passive and
-%% binary, so they are accepted as no-ops.
--type server_socket_option() :: {active, false} | {binary, true}.
+%% The socket options of listen/2.  TLS sockets are always passive and
+%% binary, so {active, false} and {binary, true} are accepted as no-ops.
+%% {reuseaddr, Boolean} controls SO_REUSEADDR before bind (default false,
+%% matching OTP) and {nodelay, Boolean} disables Nagle's algorithm
+%% (TCP_NODELAY) on each accepted socket (default false, matching OTP).
+-type server_socket_option() ::
+    {active, false}
+    | {binary, true}
+    | {reuseaddr, boolean()}
+    | {nodelay, boolean()}.
 
 %% Options that can only be specified for a TLS/DTLS server.
 -type server_option() ::
@@ -523,7 +531,8 @@ wait_write(Socket, Timeout) ->
     cacerts = undefined :: x509cert() | {cacertfile, filename()} | undefined,
     password = <<>> :: binary(),
     verify = undefined :: verify_type() | undefined,
-    fail_if_no_peer_cert = true :: boolean()
+    fail_if_no_peer_cert = true :: boolean(),
+    reuseaddr = false :: boolean()
 }).
 
 %% @equiv listen(Port, Options)
@@ -540,7 +549,11 @@ wait_write(Socket, Timeout) ->
 %% to pass them already parsed (see x509_crt_parse/1 and pk_parse_key/2), and
 %% cacertfile, cacerts, verify and fail_if_no_peer_cert for the certificates
 %% of the clients.  The certificate of a client is not requested unless
-%% {verify, verify_peer} is given.
+%% {verify, verify_peer} is given.  The {reuseaddr, Boolean} and
+%% {nodelay, Boolean} socket options are supported as well (both default to
+%% false): reuseaddr lets the listening socket rebind its port while prior
+%% connections are in TIME_WAIT and nodelay disables Nagle's algorithm on
+%% each accepted socket.
 %%
 %% Like OTP, an empty option list is rejected with {error, nooptions}, and an
 %% unsupported option with {error, {options, Option}}.
@@ -567,7 +580,17 @@ listen(Port, Options) when is_integer(Port), is_list(Options) ->
     end.
 
 %% @private
-listen0(Port, Options, ServerOptions, ListenSocket) ->
+listen0(Port, Options, #server_options{reuseaddr = ReuseAddr} = ServerOptions, ListenSocket) ->
+    case socket:setopt(ListenSocket, {socket, reuseaddr}, ReuseAddr) of
+        ok ->
+            listen_bind(Port, Options, ServerOptions, ListenSocket);
+        {error, _Reason} = Error ->
+            close_socket(ListenSocket),
+            Error
+    end.
+
+%% @private
+listen_bind(Port, Options, ServerOptions, ListenSocket) ->
     case socket:bind(ListenSocket, #{family => inet, addr => {0, 0, 0, 0}, port => Port}) of
         ok ->
             case socket:listen(ListenSocket) of
@@ -610,10 +633,32 @@ transport_accept({listen, SSLConfig, ListenOptions, ListenSocket}) ->
 transport_accept({listen, SSLConfig, ListenOptions, ListenSocket}, Timeout) ->
     case socket:accept(ListenSocket, Timeout) of
         {ok, AcceptSocket} ->
-            {ok, {handshake, SSLConfig, ListenOptions, AcceptSocket}};
+            %% {nodelay, Boolean} applies to each accepted socket, as the
+            %% listening socket never sends data and lwIP refuses
+            %% TCP_NODELAY on it: BSD sockets would merely inherit it on
+            %% accept.
+            case socket:setopt(AcceptSocket, {tcp, nodelay}, nodelay_option(ListenOptions)) of
+                ok ->
+                    {ok, {handshake, SSLConfig, ListenOptions, AcceptSocket}};
+                {error, _Reason} = Error ->
+                    close_socket(AcceptSocket),
+                    Error
+            end;
         {error, _Reason} = Error ->
             Error
     end.
+
+%% @private The {nodelay, Boolean} value of the options given to listen/2,
+%% false by default.  As in server_options/1, the last occurrence wins.
+nodelay_option(ListenOptions) ->
+    lists:foldl(
+        fun
+            ({nodelay, NoDelay}, _NoDelay) -> NoDelay;
+            (_Option, NoDelay) -> NoDelay
+        end,
+        false,
+        ListenOptions
+    ).
 
 %% @equiv handshake(HsSocket, infinity)
 %% @doc Performs the TLS server-side handshake (see the OTP
@@ -758,6 +803,13 @@ server_options([{fail_if_no_peer_cert, FailIfNoPeerCert} | Tail], ServerOptions)
     is_boolean(FailIfNoPeerCert)
 ->
     server_options(Tail, ServerOptions#server_options{fail_if_no_peer_cert = FailIfNoPeerCert});
+server_options([{reuseaddr, ReuseAddr} | Tail], ServerOptions) when is_boolean(ReuseAddr) ->
+    server_options(Tail, ServerOptions#server_options{reuseaddr = ReuseAddr});
+%% {nodelay, Boolean} is only validated here: it is applied to each accepted
+%% socket by transport_accept/2, which reads it from the options given to
+%% listen/2, as the configuration they travel with is unavailable there.
+server_options([{nodelay, NoDelay} | Tail], ServerOptions) when is_boolean(NoDelay) ->
+    server_options(Tail, ServerOptions);
 %% The socket is passive and binary in any case: these are no-ops.
 server_options([{active, false} | Tail], ServerOptions) ->
     server_options(Tail, ServerOptions);

@@ -31,6 +31,8 @@ test() ->
     ok = test_recv_nowait(),
     ok = test_accept_nowait(),
     ok = test_setopt_getopt(),
+    ok = test_nodelay(),
+    ok = test_nodelay_udp(),
     ok = test_close_accepted_socket_while_selecting(),
     ok = test_send_empty(),
     ok = test_connect_refused(),
@@ -537,10 +539,46 @@ test_setopt_getopt() ->
     {ok, Socket} = socket:open(inet, stream, tcp),
     {ok, stream} = socket:getopt(Socket, {socket, type}),
     ok = socket:setopt(Socket, {socket, reuseaddr}, true),
+    ok = socket:setopt(Socket, {tcp, nodelay}, true),
+    %% TCP level options are only defined for TCP sockets, and nodelay only
+    %% accepts a boolean.
+    {error, _} = socket:setopt(Socket, {tcp, badopt}, true),
+    {error, _} = socket:setopt(Socket, {tcp, nodelay}, not_a_boolean),
     ok = socket:close(Socket),
     {error, closed} = socket:getopt(Socket, {socket, type}),
     {error, closed} = socket:setopt(Socket, {socket, reuseaddr}, true),
+    {error, closed} = socket:setopt(Socket, {tcp, nodelay}, true),
     ok.
+
+%% TCP_NODELAY defaults to off, can be turned on and off again, and a socket
+%% with it enabled exchanges data as usual.
+test_nodelay() ->
+    etest:flush_msg_queue(),
+
+    {ListenSocket, Port} = start_echo_server(0),
+
+    {ok, Socket} = socket:open(inet, stream, tcp),
+    {ok, false} = socket:getopt(Socket, {tcp, nodelay}),
+    ok = socket:setopt(Socket, {tcp, nodelay}, true),
+    {ok, true} = socket:getopt(Socket, {tcp, nodelay}),
+    ok = socket:setopt(Socket, {tcp, nodelay}, false),
+    {ok, false} = socket:getopt(Socket, {tcp, nodelay}),
+    ok = socket:setopt(Socket, {tcp, nodelay}, true),
+
+    ok = try_connect(Socket, Port, 10),
+    {ok, true} = socket:getopt(Socket, {tcp, nodelay}),
+    ok = socket:send(Socket, <<"echo:nd">>),
+    {ok, <<"echo:nd">>} = socket:recv(Socket, ?PACKET_SIZE, 5000),
+
+    ok = close_client_socket(Socket),
+    ok = close_listen_socket(ListenSocket).
+
+%% TCP level options do not apply to UDP sockets.
+test_nodelay_udp() ->
+    {ok, Socket} = socket:open(inet, dgram, udp),
+    {error, _} = socket:setopt(Socket, {tcp, nodelay}, true),
+    {error, _} = socket:getopt(Socket, {tcp, nodelay}),
+    ok = socket:close(Socket).
 
 %%
 %% connect tests
