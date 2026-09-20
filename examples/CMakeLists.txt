@@ -22,6 +22,7 @@ project(libs)
 
 add_subdirectory(erlang)
 add_subdirectory(emscripten)
+add_subdirectory(ssl_server)
 
 find_package(Elixir)
 find_package(Gleam)

@@ -18,6 +18,36 @@
 % SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
 %
 
+%%-----------------------------------------------------------------------------
+%% @doc A partial implementation of the Erlang/OTP ssl module, using mbedTLS.
+%%
+%% This module provides a subset of the Erlang/OTP ssl API: TLS clients
+%% (connect/3), TLS servers (listen/2, transport_accept/1,2 and
+%% handshake/1,2,3), and the x509_crt_parse/1 and pk_parse_key/2 extensions
+%% (which exist because AtomVM has no public_key module).
+%%
+%% <em><b>Socket mode limitation.</b></em> TLS sockets are always passive.
+%% Active mode is not supported:
+%% <ul>
+%%     <li>{active, true} is never accepted: ssl:connect/3 requires
+%%     {active, false}, and ssl:listen/2 rejects {active, true} with
+%%     {error, {options, {active, true}}} (the {active, false} and
+%%     {binary, true} options are accepted as no-ops, as TLS sockets on
+%%     AtomVM are always passive and binary).</li>
+%%     <li>No messages are ever delivered: there are no {ssl, Socket, Data},
+%%     {ssl_closed, Socket} or {ssl_error, Socket, Reason} messages.</li>
+%%     <li>Data is read synchronously with ssl:recv/2, which returns
+%%     {ok, Binary} or {error, Reason}.</li>
+%% </ul>
+%%
+%% This is an architectural constraint: the mbedTLS context is bound directly
+%% to the underlying socket with synchronous send/recv callbacks, and AtomVM
+%% has no per-connection process (unlike OTP's ssl_connection process) to
+%% translate socket events into TLS events. In active mode, raw encrypted
+%% bytes would be delivered to the process mailbox as {tcp, ...} messages
+%% instead of reaching the mbedTLS read path.
+%% @end
+%%-----------------------------------------------------------------------------
 -module(ssl).
 
 -export([
@@ -196,6 +226,11 @@ handle_info(_Msg, State) ->
 terminate(_Reason, _State) ->
     ok.
 
+%% @doc Connects to a TLS server and performs the TLS handshake.
+%%
+%% The socket is passive: the {active, false} option is required (see the
+%% module documentation for the socket mode limitation). Data is received
+%% with recv/2.
 -spec connect(Host :: host(), Port :: inet:port_number(), TLSOptions :: [tls_client_option()]) ->
     {ok, sslsocket()} | {error, reason()}.
 connect(Hostname, Port, TLSOptions) when
@@ -398,7 +433,13 @@ send({SSLContext, Socket} = SSLSocket, Binary) ->
             Error
     end.
 
--spec recv(Socket :: sslsocket(), Length :: non_neg_integer()) -> ok | {error, reason()}.
+%% @doc Receives TLS application data (see the OTP ssl:recv/2 documentation).
+%%
+%% TLS sockets are passive: data is received synchronously with this
+%% function as a binary. No {ssl, Socket, Data} messages are ever delivered
+%% (see the module documentation for the socket mode limitation).
+-spec recv(Socket :: sslsocket(), Length :: non_neg_integer()) ->
+    {ok, binary()} | {error, reason()}.
 recv(SSLSocket, Length) ->
     recv0(SSLSocket, Length, Length, []).
 
@@ -487,6 +528,12 @@ wait_write(Socket, Timeout) ->
 
 %% @equiv listen(Port, Options)
 %% @doc Creates an SSL listen socket (see the OTP ssl:listen/2 documentation).
+%%
+%% TLS sockets are always passive: {active, true} is rejected with
+%% {error, {options, {active, true}}}, while {active, false} and
+%% {binary, true} are accepted as no-ops (see the module documentation for
+%% the socket mode limitation). Accepted and handshaken sockets are read
+%% with recv/2.
 %%
 %% The supported options are a subset of the OTP ones: certfile, keyfile and
 %% password to load the certificate and the key of the server, cert and key

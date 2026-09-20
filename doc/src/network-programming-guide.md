@@ -656,11 +656,11 @@ receive either the final scan result or `{error, scan_canceled}`.
 ## TLS connections
 
 AtomVM provides a minimal subset of the OTP [`ssl`](./apidocs/erlang/estdlib/ssl.md)
-API for TLS client connections. On WiFi devices, establish network connectivity
-before opening a TLS connection. Start the SSL service with `ssl:start/0`, then use
-`ssl:connect/3`, `ssl:send/2`, `ssl:recv/2`, and `ssl:close/1`. Connections currently
-require `{active, false}`, and the supported certificate verification option is
-`{verify, verify_none}`.
+API, for TLS client and server connections. On WiFi devices, establish network connectivity
+before opening a TLS connection. Start the SSL service with `ssl:start/0`. For a client
+connection, use `ssl:connect/3`, `ssl:send/2`, `ssl:recv/2`, and `ssl:close/1`. Connections
+currently require `{active, false}`, and the certificate verification option supported for a
+client is `{verify, verify_none}`.
 
 ```{warning}
 `verify_none` disables server certificate verification. The connection is encrypted,
@@ -679,3 +679,123 @@ verification mode. See the build instructions for
 [Generic UNIX](./build-instructions.md#enabling-tls-13-on-generic-unix) and
 [ESP32](./build-instructions.md#enabling-tls-13-on-esp32), including the ESP32 stack
 size settings.
+
+### TLS servers
+
+The server API is a subset of the OTP one: listen on a port with `ssl:listen/2`, accept an
+incoming TCP connection with `ssl:transport_accept/1,2` and perform the TLS handshake on it
+with `ssl:handshake/1,2,3`:
+
+```erlang
+ok = ssl:start(),
+{ok, ListenSocket} = ssl:listen(8443, [
+    {certfile, "myapp/priv/certs/server.pem"},
+    {keyfile, "myapp/priv/certs/server_key.pem"}
+]),
+{ok, HsSocket} = ssl:transport_accept(ListenSocket),
+{ok, SSLSocket} = ssl:handshake(HsSocket),
+ok = ssl:send(SSLSocket, <<"Hello TLS!\n">>),
+ok = ssl:close(SSLSocket).
+```
+
+The files named by the `certfile`, `keyfile` and `cacertfile` options are read by the `ssl`
+module. A relative path of the form `<app>/priv/<file>`, the name packbeam gives to the files
+of an application (e.g. `"myapp/priv/certs/server.pem"`), is read from the AVM file with
+`atomvm:read_priv/2`. Any other path names a file of the file system, which only the platforms
+that have one can read.
+
+Instead of files, the certificate, the key and the CA certificates can be parsed by the
+application and passed as opaque terms with the `cert`, `key` and `cacerts` options. The
+functions that parse them, `ssl:x509_crt_parse/1` and `ssl:pk_parse_key/2`, are an extension of
+the OTP `ssl` module: OTP parses certificates and keys with its `public_key` module, which
+AtomVM does not have.
+
+```erlang
+{ok, Cert} = ssl:x509_crt_parse(CertBin),
+{ok, Key} = ssl:pk_parse_key(KeyBin, <<>>),
+{ok, ListenSocket} = ssl:listen(8443, [{cert, Cert}, {key, Key}]).
+```
+
+### Server options
+
+`ssl:listen/2` supports the following subset of the OTP server options:
+
+| Option | Type | Description |
+|--------|------|-------------|
+| `certfile` | `string() \| binary()` | File with the certificate of the server, PEM or DER encoded |
+| `keyfile` | `string() \| binary()` | File with the private key of the server, PEM or DER encoded |
+| `password` | `iodata()` | Password of an encrypted key file |
+| `cert` | `x509cert()` | Certificate parsed with `ssl:x509_crt_parse/1` |
+| `key` | `pkcontext()` | Key parsed with `ssl:pk_parse_key/2` |
+| `cacertfile` | `string() \| binary()` | File with the CA certificates that client certificates are verified against |
+| `cacerts` | `x509cert()` | CA certificates parsed with `ssl:x509_crt_parse/1` |
+| `verify` | `verify_none \| verify_peer` | With `verify_peer`, the certificate of the client is requested and verified against `cacertfile` or `cacerts`, which is then required |
+| `fail_if_no_peer_cert` | `boolean()` | With `verify_peer`, whether a client that presents no certificate is rejected. Defaults to `true`, as in OTP |
+
+`verify` defaults to `verify_none`: the certificate of the client is not requested. An
+unsupported option makes `ssl:listen/2` and `ssl:handshake/3` return `{error, {options, Option}}`.
+
+### Socket mode: passive only
+
+Unlike OTP, AtomVM TLS sockets are **always passive**. Active mode is not supported:
+
+- `{active, true}` is never accepted: `ssl:connect/3` requires `{active, false}`, and
+  `ssl:listen/2` rejects `{active, true}` with `{error, {options, {active, true}}}`. Both
+  `{active, false}` and `{binary, true}` are accepted as no-ops because TLS sockets on AtomVM
+  are always passive and return binaries.
+- No socket messages are delivered: there are no `{ssl, Socket, Data}`, `{ssl_closed, Socket}`
+  or `{ssl_error, Socket, Reason}` messages.
+- Application data is read synchronously with `ssl:recv/2`, which returns `{ok, Binary}` or
+  `{error, Reason}`.
+
+This is an architectural constraint: the mbedTLS context is bound directly to the underlying
+socket with synchronous send/recv callbacks, and AtomVM has no per-connection process (unlike
+OTP's `ssl_connection` process) to translate socket events into TLS events. In active mode,
+raw encrypted bytes would be delivered to the process mailbox as `{tcp, ...}` messages instead
+of reaching the mbedTLS read path.
+
+In practice:
+
+- Read data with `ssl:recv/2`, not with an active-mode `receive` loop.
+- Clients must pass `{active, false}` to `ssl:connect/3` (and to `ahttp_client:connect/4`
+  when using HTTPS, which otherwise defaults to `{active, true}`).
+- Servers read accepted and handshaken sockets with `ssl:recv/2`.
+
+```{seealso}
+For the OTP `ssl` module documentation, see
+[Erlang/OTP `ssl`](https://www.erlang.org/doc/apps/ssl/ssl.html).
+```
+
+### Building with server-side TLS
+
+Server-side TLS is enabled by default on generic_unix. To leave it out:
+
+```bash
+cmake -DSERVER_TLS_ENABLE=OFF -B build -S .
+```
+
+On ESP32 and RP2040 it is disabled by default, and enabled with the same CMake option:
+
+```bash
+# ESP32
+idf.py -DSERVER_TLS_ENABLE=ON build
+
+# RP2040 and RP2350, from the build directory of src/platforms/rp2
+cmake .. -G Ninja -DPICO_BOARD=pico_w -DSERVER_TLS_ENABLE=ON
+```
+
+Without `SERVER_TLS_ENABLE`, the server-side NIFs are omitted and calling the server functions
+in `ssl` raises `undef`.
+
+```{note}
+Server-side TLS adds code to the AtomVM image and needs memory for the certificate and the key
+of the server. Enable it on an embedded platform only when the device serves TLS.
+```
+
+### Example
+
+The [`ssl_server`](../examples/ssl_server) example is a TLS server that greets each client.
+
+```{seealso}
+For more details on the `ssl` module API, see the [SSL API documentation](./apidocs/erlang/estdlib/ssl.md).
+```
