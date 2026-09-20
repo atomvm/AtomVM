@@ -208,6 +208,9 @@ handshake_loop(SSLContext, Socket) ->
                     socket:close(Socket),
                     Error
             end;
+        closed ->
+            socket:close(Socket),
+            {error, closed};
         {error, _Reason} = Error ->
             socket:close(Socket),
             Error
@@ -266,6 +269,9 @@ close_notify_loop(SSLContext, Socket) ->
                     socket:close(Socket),
                     Error
             end;
+        closed ->
+            socket:close(Socket),
+            {error, closed};
         {error, _Reason} = Error ->
             socket:close(Socket),
             Error
@@ -300,6 +306,8 @@ send({SSLContext, Socket} = SSLSocket, Binary) ->
                 {error, _Reason} = Error ->
                     Error
             end;
+        closed ->
+            {error, closed};
         {error, _Reason} = Error ->
             Error
     end.
@@ -339,6 +347,9 @@ recv0({SSLContext, Socket} = SSLSocket, Length, Remaining, Acc) ->
                 {error, _Reason} = Error ->
                     Error
             end;
+        closed ->
+            % The peer sent a close_notify or closed the connection
+            {error, closed};
         {error, _Reason} = Error ->
             Error
     end.
@@ -421,23 +432,24 @@ nif_set_hostname(_Context, _Hostname) ->
 
 %% @private
 -spec nif_handshake_step(Context :: sslcontext()) ->
-    ok | done | want_read | want_write | {error, reason()}.
+    ok | done | want_read | want_write | closed | {error, reason()}.
 nif_handshake_step(_Context) ->
     erlang:nif_error(undefined).
 
 %% @private
--spec nif_close_notify(Context :: sslcontext()) -> ok | want_read | want_write | {error, reason()}.
+-spec nif_close_notify(Context :: sslcontext()) ->
+    ok | want_read | want_write | closed | {error, reason()}.
 nif_close_notify(_Context) ->
     erlang:nif_error(undefined).
 
 %% @private
 -spec nif_read(Context :: sslcontext(), Length :: non_neg_integer()) ->
-    {ok, binary()} | want_read | want_write | {error, reason()}.
+    {ok, binary()} | want_read | want_write | closed | {error, reason()}.
 nif_read(_Context, _Length) ->
     erlang:nif_error(undefined).
 
 %% @private
 -spec nif_write(Context :: sslcontext(), Len :: non_neg_integer()) ->
-    {ok, binary()} | want_read | want_write | {error, reason()}.
+    {ok, binary()} | want_read | want_write | closed | {error, reason()}.
 nif_write(_Context, _Binary) ->
     erlang:nif_error(undefined).

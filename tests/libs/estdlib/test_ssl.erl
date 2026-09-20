@@ -53,6 +53,7 @@ test_ssl() ->
     ok = test_negotiated_tls_version(),
     ok = test_connect_close(),
     ok = test_connect_error(),
+    ok = test_peer_close_during_handshake(),
     ok = test_send_recv(),
     ok = test_send_recv_zero(),
     ok = ssl:stop(),
@@ -143,6 +144,18 @@ test_connect_close() ->
 
 test_connect_error() ->
     {error, _Error} = ssl:connect("test.atomvm.org", 80, [{verify, verify_none}, {active, false}]),
+    ok.
+
+%% A peer that closes the TCP connection during the handshake is reported as
+%% {error, closed}, matching OTP, instead of a raw mbedTLS error.
+test_peer_close_during_handshake() ->
+    {ok, ListenSocket} = gen_tcp:listen(18459, [{active, false}, {reuseaddr, true}]),
+    spawn(fun() ->
+        {ok, Sock} = gen_tcp:accept(ListenSocket),
+        ok = gen_tcp:close(Sock)
+    end),
+    {error, closed} = ssl:connect({127, 0, 0, 1}, 18459, [{verify, verify_none}, {active, false}]),
+    ok = gen_tcp:close(ListenSocket),
     ok.
 
 test_send_recv() ->

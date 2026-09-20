@@ -34,6 +34,7 @@
 #include <term.h>
 #include <term_typedef.h>
 
+#include <errno.h>
 #include <string.h>
 
 #include <mbedtls/ctr_drbg.h>
@@ -202,6 +203,15 @@ int mbedtls_ssl_recv_cb(void *ctx, unsigned char *buf, size_t len)
     ssize_t res = socket_recv((struct SocketResource *) ctx, buf, len, 0, NULL, NULL);
     if (res == SocketWouldBlock) {
         return MBEDTLS_ERR_SSL_WANT_READ;
+    }
+    if (res == SocketOtherError) {
+#if OTP_SOCKET_BSD
+        if (errno == ECONNRESET) {
+            // The peer reset the connection: report it as a closed
+            // connection, like a clean EOF.
+            return MBEDTLS_ERR_SSL_CONN_EOF;
+        }
+#endif
     }
     return res;
 }
@@ -561,6 +571,17 @@ static term make_err_result(int err, Context *ctx)
             return globalcontext_make_atom(ctx->global, ATOM_STR("\x9", "want_read"));
         case MBEDTLS_ERR_SSL_WANT_WRITE:
             return globalcontext_make_atom(ctx->global, ATOM_STR("\xA", "want_write"));
+        case MBEDTLS_ERR_SSL_CONN_EOF:
+            // The peer closed the TCP connection without a close_notify;
+            // report it as 'closed', like a clean close.
+            return globalcontext_make_atom(ctx->global, ATOM_STR("\x6", "closed"));
+#ifdef MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY
+        case MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY:
+            // mbedTLS 3.6+ reports a clean close (close_notify received)
+            // with this error code; report it as 'closed' so ssl:recv/2
+            // ends instead of surfacing a raw mbedTLS error.
+            return globalcontext_make_atom(ctx->global, ATOM_STR("\x6", "closed"));
+#endif
 #if MBEDTLS_VERSION_NUMBER >= 0x020B0000
         case MBEDTLS_ERR_SSL_ASYNC_IN_PROGRESS:
             return globalcontext_make_atom(ctx->global, ATOM_STR("\x11", "async_in_progress"));
@@ -695,6 +716,13 @@ static term nif_ssl_read(Context *ctx, int argc, term argv[])
     uint8_t *buffer = (uint8_t *) term_binary_data(data);
 
     int res = mbedtls_ssl_read(&context_rsrc->context, buffer, len);
+
+    if (res == 0) {
+        // mbedTLS reports a clean close (close_notify received) as 0 bytes.
+        // Surface it as 'closed' so ssl:recv/2 ends instead of looping on an
+        // empty binary.
+        return globalcontext_make_atom(ctx->global, ATOM_STR("\x6", "closed"));
+    }
 
     if (res == len) {
         return port_create_tuple2(ctx, OK_ATOM, data);
