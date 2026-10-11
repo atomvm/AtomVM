@@ -20,7 +20,7 @@
 
 -module(inet).
 
--export([port/1, close/1, sockname/1, peername/1, getaddr/2]).
+-export([port/1, close/1, sockname/1, peername/1, getaddr/2, setopts/2, getopts/2]).
 -export([ntoa/1, parse_address/1, parse_ipv4_address/1, parse_ipv4strict_address/1]).
 
 -include("inet-priv.hrl").
@@ -87,6 +87,62 @@ sockname({Moniker, Socket, Module}) when
     {ok, {ip_address(), port_number()}} | {error, Reason :: term()}.
 peername({?GEN_TCP_MONIKER, Socket, Module}) ->
     Module:peername(Socket).
+
+%%-----------------------------------------------------------------------------
+%% @param   Socket the TCP socket
+%% @param   Options the options to set
+%% @returns ok | {error, Reason}
+%% @doc     Set TCP options. Currently only `{nodelay, boolean()}' is supported.
+%%          Disabling Nagle's algorithm affects outgoing data on this socket only.
+%%          Listener settings are explicitly applied to subsequently accepted sockets.
+%%          Invalid values, unsupported options and UDP sockets return `{error, einval}'.
+%% @end
+%%-----------------------------------------------------------------------------
+-spec setopts(socket(), [{nodelay, boolean()}]) -> ok | {error, term()}.
+setopts({?GEN_TCP_MONIKER, _Socket, _Module} = Wrapped, Options) when is_list(Options) ->
+    case validate_setopts(Options) of
+        ok -> apply_setopts(Wrapped, Options);
+        Error -> Error
+    end;
+setopts(_Socket, _Options) ->
+    {error, einval}.
+
+validate_setopts([]) ->
+    ok;
+validate_setopts([{nodelay, Value} | Rest]) when is_boolean(Value) ->
+    validate_setopts(Rest);
+validate_setopts(_Options) ->
+    {error, einval}.
+
+apply_setopts(_Wrapped, []) ->
+    ok;
+apply_setopts({?GEN_TCP_MONIKER, Socket, Module} = Wrapped, [{nodelay, Value} | Rest]) ->
+    case Module:setopt(Socket, nodelay, Value) of
+        ok -> apply_setopts(Wrapped, Rest);
+        Error -> Error
+    end.
+
+%%-----------------------------------------------------------------------------
+%% @param   Socket the TCP socket
+%% @param   Options the options to read
+%% @returns {ok, Values} | {error, Reason}
+%% @doc     Read TCP options. Currently only `nodelay' is supported.
+%%          Connected sockets report native TCP state, not just the requested setting.
+%% @end
+%%-----------------------------------------------------------------------------
+-spec getopts(socket(), [nodelay]) -> {ok, [{nodelay, boolean()}]} | {error, term()}.
+getopts(Socket, Options) ->
+    getopts(Socket, Options, []).
+
+getopts({?GEN_TCP_MONIKER, _Socket, _Module}, [], Acc) ->
+    {ok, lists:reverse(Acc)};
+getopts({?GEN_TCP_MONIKER, Socket, Module} = Wrapped, [nodelay | Rest], Acc) ->
+    case Module:getopt(Socket, nodelay) of
+        {ok, Value} -> getopts(Wrapped, Rest, [{nodelay, Value} | Acc]);
+        Error -> Error
+    end;
+getopts(_Socket, _Options, _Acc) ->
+    {error, einval}.
 
 %%-----------------------------------------------------------------------------
 %% @param   Name the name to resolve
