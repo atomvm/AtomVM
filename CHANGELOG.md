@@ -80,6 +80,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{inet_backend, socket}`) blocking the scheduler
   with BSD sockets (ESP32, generic_unix) while the peer did not answer: the connect is now
   non-blocking, and only the calling process waits
+- Fixed RTEMS ESP32 startup regulator initialization, sleep clock/PLL/bias retention
+  and chip-specific cache transitions, including SRAM-safe SMP parking and timeout
+  polling; corrected P4 GPIO wake configuration and enabled GPIO0-GPIO15 wakeup
 - Fixed RTEMS ESP32-H2 startup voltage/PLL initialization and light-sleep recovery,
   including an application/BSP ABI mismatch that corrupted scheduler state
 - Fixed RTEMS ESP32-H2 GPIO wakeup masks to use physical GPIO7-GPIO14
