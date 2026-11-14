@@ -59,6 +59,13 @@ were using the `0x210000` offset.
   received during the handshake as a reset). Code matching `{error, closed}` after a connect must
   be updated. `{error, closed}` is still returned when the socket is closed by another process
   while the connect is in progress.
+- Native records (OTP 29+) require packbeam to preserve the new `Recs` BEAM chunk. Use
+  `atomvm_packbeam` 0.8.3 or newer
+- Native-record binaries (`RECORD_EXT`) currently decode only if the receiving AtomVM
+  instance already has the defining module loaded with a matching `Recs` definition.
+  Unlike OTP 29, AtomVM does not yet reconstruct a record definition from the binary
+  alone, so cross-node and offline interchange of native records is limited. The on-wire
+  format itself is byte-compatible with OTP 29.
 
 ## v0.6.4 -> v0.6.5
 
