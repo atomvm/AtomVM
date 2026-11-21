@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added the `espnow` module on ESP32 (opt-in with `CONFIG_AVM_ENABLE_ESPNOW=y`): ESP-NOW frames to
   a peer or broadcast, on the WiFi radio owned by the `network` driver, so ESP-NOW keeps working
   across `network:start/1` and `network:stop/0`
+- Added `{reuseaddr, Boolean}` option support to `gen_tcp:listen/2` with `{inet_backend, socket}`
 
 ### Changed
 - With BSD sockets (generic_unix, ESP32), `socket:connect/2` returns the reason a connect failed,
@@ -75,6 +76,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{error, eaddrnotavail}`, as on OTP.  The socket NIFs previously returned the raw errno
   (`{error, 98}`) and the generic_unix inet backend returned a `{error, {bind, 98}}` wrapper for
   every bind failure; the esp32 inet backend already reported `eaddrinuse`
+- The inet backend no longer sets `SO_REUSEADDR` unconditionally on listening sockets: it is now
+  opt-in with the `{reuseaddr, true}` `gen_tcp:listen/2` option, matching OTP. The esp32 inet
+  backend, which did not set it at all, gains the same opt-in support on builds with ESP-IDF 5.4
+  or newer; on older ESP-IDF, whose lwIP has no synchronous tcp/ip callback to set the pcb flag
+  before bind, the option is rejected with `{error, badarg}`
 
 ### Removed
 - Removed support for BEAM files compiled by OTP 26 with the `no_init_yregs`, `no_make_fun3`,
