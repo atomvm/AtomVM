@@ -70,6 +70,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stored configuration (for example in a crash report of that process) no longer exposes those
   passwords. Driver messages still carry them in plaintext, and this does not redact credentials in
   pending `sta_connect/1` requests, caller error reports or other diagnostic data
+- Bind failures now report the POSIX reason as the error tag, for both TCP and UDP: a port
+  collision returns `{error, eaddrinuse}` and binding to a nonlocal address returns
+  `{error, eaddrnotavail}`, as on OTP.  The socket NIFs previously returned the raw errno
+  (`{error, 98}`) and the generic_unix inet backend returned a `{error, {bind, 98}}` wrapper for
+  every bind failure; the esp32 inet backend already reported `eaddrinuse`
 
 ### Removed
 - Removed support for BEAM files compiled by OTP 26 with the `no_init_yregs`, `no_make_fun3`,
