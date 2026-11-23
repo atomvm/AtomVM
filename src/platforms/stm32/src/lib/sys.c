@@ -235,6 +235,12 @@ void sys_init_platform(GlobalContext *glb)
 #endif
 }
 
+void sys_stop_select_thread(GlobalContext *global)
+{
+    // There is no dedicated select thread on this platform.
+    UNUSED(global);
+}
+
 void sys_free_platform(GlobalContext *glb)
 {
     struct STM32PlatformData *platform = glb->platform_data;

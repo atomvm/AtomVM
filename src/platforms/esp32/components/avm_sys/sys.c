@@ -306,12 +306,17 @@ void sys_init_platform(GlobalContext *glb)
     }
 }
 
-void sys_free_platform(GlobalContext *glb)
+void sys_stop_select_thread(GlobalContext *glb)
 {
     struct ESP32PlatformData *platform = glb->platform_data;
     platform->select_thread_exit = true;
     select_thread_signal(platform);
     pthread_join(platform->select_thread, NULL);
+}
+
+void sys_free_platform(GlobalContext *glb)
+{
+    struct ESP32PlatformData *platform = glb->platform_data;
     close(platform->signal_fd);
     if (platform->eventfd_registered) {
         if (UNLIKELY(esp_vfs_eventfd_unregister() != ESP_OK)) {
