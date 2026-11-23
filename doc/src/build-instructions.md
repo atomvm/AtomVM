@@ -174,9 +174,9 @@ atoms. The following CMake options can be selected independently:
 * `AVM_DEFAULT_ATOMS_IN_RAM=OFF` uses an immutable, generated default-atom registry
   instead of adding these entries to the dynamic table. The default is `ON`.
   Neither mode copies the immutable default-atom strings into RAM.
-* `AVM_COMPACT_LABELS=ON` stores small modules' bytecode label offsets in 16 bits,
-  with 32-bit fallback for larger Code chunks. This is the default. Set it to
-  `OFF` to use 32-bit offsets for every interpreted module.
+* `AVM_COMPACT_LABELS=ON` uses 16-bit label offsets when scanning small Code
+  chunks and 32-bit offsets for larger chunks. This is the default. Set it to
+  `OFF` to use only 32-bit offsets in the interpreter, including for `avmL` tables.
 * `AVM_USE_LABEL_TABLES=ON` accepts compatible `avmL` chunks without allocating
   an interpreter label table or scanning bytecode at load time. This is the
   default. Missing or incompatible tables fall back to ordinary scanning.
@@ -184,8 +184,10 @@ atoms. The following CMake options can be selected independently:
 * `AVM_GENERATE_LABEL_TABLES=ON` requests `--avm-labels` when building archives.
   Generation defaults to `OFF` and is independent of runtime table acceptance.
   Until a supporting upstream PackBEAM release is selected, it requires
-  `PACKBEAM_PATH` pointing to a checkout supporting `--avm-labels`. Standard
-  generation uses 32-bit little-endian offsets, not automatic width selection.
+  `PACKBEAM_PATH` pointing to a checkout supporting `--avm-labels`. When
+  `AVM_COMPACT_LABELS` is `ON`, the build also passes `--avm-label-width auto`
+  so PackBEAM emits 16-bit offsets for small Code chunks and 32-bit offsets
+  otherwise. When it is `OFF`, the build uses PackBEAM's default 32-bit offsets.
 
 For example, configure the optional compact/flash profile with
 `-DAVM_COMPACT_ATOM_INDICES=ON -DAVM_DEFAULT_ATOMS_IN_RAM=OFF`.
