@@ -506,10 +506,21 @@ test_connect_bad_address(Tag, Opts) ->
     end.
 
 test_tcp_double_close() ->
-    {ok, Socket} = gen_tcp:listen(10543, [{active, false}]),
-    ok = gen_tcp:close(Socket),
-    ok = gen_tcp:close(Socket),
-    {error, closed} = gen_tcp:recv(Socket, 512, 5000),
+    lists:foreach(
+        fun(Backend) ->
+            {ok, Socket} = gen_tcp:listen(0, Backend ++ [{active, false}]),
+            ok = gen_tcp:close(Socket),
+            %% OTP returns ok for close/1 even on an already closed socket
+            ok = gen_tcp:close(Socket),
+            case {erlang:system_info(machine), Backend} of
+                {"BEAM", [{inet_backend, socket}]} ->
+                    {error, einval} = gen_tcp:recv(Socket, 512, 5000);
+                _ ->
+                    {error, closed} = gen_tcp:recv(Socket, 512, 5000)
+            end
+        end,
+        [[], [{inet_backend, socket}]]
+    ),
     ok.
 
 %% gen_tcp:send/2 on a socket whose peer does not read blocks the sender, but
