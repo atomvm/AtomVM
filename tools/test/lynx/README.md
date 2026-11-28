@@ -401,6 +401,21 @@ exposed stdlib gaps in `libs/estdlib/src/string.erl`, fixed separately with an
 extended ordinary regression in `tests/libs/estdlib/test_string.erl`; see the
 batch notes for results and limits.
 
+The [Float conversions batch](PLAN.md#float-conversions-erlang) adds 764
+recipes covering all 6 exported float conversion C NIFs in `erlang`
+(`float_to_list/1,2`, `float_to_binary/1,2`, `list_to_float/1`,
+`binary_to_float/1`) via standalone helper `float_conv:observe/5`, bringing the
+corpus to 18,455. Independent pure-Elixir IEEE-754 binary64 decoding, rational
+round-half-to-even formatting (`decimals`, `compact`, `scientific`, `short`),
+pre-compact 256-byte limit checking, and exact decimal float parsing check
+`-0.0`, subnormals, finite extremes, option validation and precedence,
+255/256-byte buffers, exact `<<F/float>>` payload bits, bit offsets 0–7 and GC
+retention. Probing exposed a `[short]` notation-selection defect in
+`dtoa_grisu3` (`src/libAtomVM/float_utils.c`), fixed separately with an
+extended ordinary regression in `tests/erlang_tests/float_to_short.erl` and
+reducing `float_text_short` in `expected_failures.json` from 4 entries to 2;
+see the batch notes for results and limits.
+
 Seed `20261113` matches all 1,000 mixed cases against OTP 29 in both host
 interpreter and aarch64 precompiled execution, including 112 binary sequences
 with 3,497 operations. There are zero failures or unverified references. Thirteen

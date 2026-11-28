@@ -5151,6 +5151,183 @@ def cases():
     string_probe("to_integer_1", "[[\"-99\"],[]]")
     string_probe("to_integer_1", "[<<>>,[[\"-99\"],[]]]")
 
+    seen_float_conv = set()
+
+    def float_probe(op, input_spec, extra_spec="unused", mode="copy", offset=0):
+        args = [op, mode, str(offset), input_spec, extra_spec]
+        expr = "float_conv:observe(" + ",".join(args) + ")"
+        if expr in seen_float_conv:
+            return
+        seen_float_conv.add(expr)
+        selected.append({"otp_extension": "float_conv", "float_conv": args, "expression": expr})
+
+    # 1. float_to_list/1 & float_to_binary/1
+    f1_floats = [
+        "0.0", "-0.0", "1.0", "-1.0", "1.5", "-1.5", "0.1", "0.25", "100.0", "123.456",
+        "1.0e20", "-1.0e20", "1.0e100", "-1.0e100", "1.0e-100", "-1.0e-100",
+        "1.0e300", "1.0e-300", "5.0e-324", "-5.0e-324",
+        "2.2250738585072014e-308", "1.7976931348623157e308", "-1.7976931348623157e308",
+        "9007199254740991.0", "9007199254740992.0",
+    ]
+    for fspec in f1_floats:
+        float_probe("float_to_list_1", fspec)
+        float_probe("float_to_binary_1", fspec)
+    for bad_f in ["0", "1", "-1", str(1 << 64), str(-(1 << 64)), "nan", "\"1.0\"", "<<\"1.0\">>", "<<1:1>>", "{}", "[1.0]"]:
+        float_probe("float_to_list_1", bad_f)
+        float_probe("float_to_binary_1", bad_f)
+
+    # 2. float_to_list/2 & float_to_binary/2 — option precedence & combinations
+    opt_combos = [
+        "[]", "[compact]", "[short]", "[short,short]", "[short,compact]", "[compact,short]",
+        "[{decimals,4},compact]", "[compact,{decimals,4}]", "[compact,compact,{decimals,4}]",
+        "[{decimals,4},{decimals,2}]", "[{scientific,4},{scientific,2}]",
+        "[{decimals,4},compact,{scientific,2}]", "[{scientific,2},compact,{decimals,4}]",
+        "[short,{decimals,4}]", "[{decimals,4},short]",
+        "[short,{scientific,2}]", "[{scientific,2},short]",
+        "[{decimals,4},compact,short]", "[short,compact,{decimals,4}]",
+    ]
+    for fspec in ["1.5", "-0.0", "0.0"]:
+        for opt in opt_combos:
+            float_probe("float_to_list_2", fspec, opt)
+            float_probe("float_to_binary_2", fspec, opt)
+
+    # {decimals, N} & compact boundaries (avoiding C snprintf vs OTP exact-halfway / 0.1 17-18 digit cases)
+    dec_cases = [
+        ("0.0", 0), ("0.0", 2), ("-0.0", 0), ("-0.0", 2),
+        ("1.0", 0), ("1.0", 1), ("1.0", 6), ("1.0", 253),
+        ("-1.0", 0), ("-1.0", 252), ("-1.0", 253),
+        ("10.0", 0), ("10.0", 1), ("10.0", 5), ("10.0", 251), ("10.0", 252), ("10.0", 253),
+        ("100.0", 250), ("100.0", 251), ("-10.0", 251), ("-10.0", 252),
+        ("0.1", 1), ("0.1", 10), ("0.1", 15),
+        ("1.23", 0), ("1.23", 1), ("1.23", 3),
+        ("-1.23", 0), ("-1.23", 1), ("-1.23", 3),
+        ("-0.00123", 2), ("-0.00123", 5), ("-1.0e-10", 0), ("-1.0e-10", 2),
+        ("1.0e10", 0), ("1.0e20", 3), ("5.0e-324", 10),
+    ]
+    for fspec, p in dec_cases:
+        float_probe("float_to_list_2", fspec, f"[{{decimals,{p}}}]")
+        float_probe("float_to_binary_2", fspec, f"[{{decimals,{p}}}]")
+        float_probe("float_to_list_2", fspec, f"[{{decimals,{p}}},compact]")
+        float_probe("float_to_binary_2", fspec, f"[{{decimals,{p}}},compact]")
+    for fspec, p in [
+        ("1.0e20", 0), ("1.0e254", 0), ("1.0e255", 0), ("1.0e256", 0), ("1.0e308", 0),
+        ("1.0e253", 1), ("1.0e254", 1),
+    ]:
+        float_probe("float_to_list_2", fspec, f"[{{decimals,{p}}}]")
+        float_probe("float_to_binary_2", fspec, f"[{{decimals,{p}}}]")
+    float_probe("float_to_list_2", "1.0e250", "[{decimals,10},compact]")
+    float_probe("float_to_binary_2", "1.0e250", "[{decimals,10},compact]")
+    float_probe("float_to_binary_2", "10.5", "[{decimals,5},compact]")
+
+    # {scientific, N} & buffer boundaries
+    sci_cases = [
+        ("0.0", 0), ("0.0", 2), ("-0.0", 0), ("-0.0", 2),
+        ("1.0", 0), ("1.0", 2), ("1.0", 248), ("1.0", 249),
+        ("-1.0", 248), ("-1.0", 249),
+        ("1.23", 0), ("1.23", 1), ("1.23", 6),
+        ("1.0e10", 249), ("-1.0e10", 249),
+        ("1.0e100", 248), ("1.0e100", 249),
+        ("-1.0e100", 247), ("-1.0e100", 248),
+        ("1.0e-100", 2), ("5.0e-324", 4), ("1.7976931348623157e308", 4),
+    ]
+    for fspec, p in sci_cases:
+        float_probe("float_to_list_2", fspec, f"[{{scientific,{p}}}]")
+        float_probe("float_to_binary_2", fspec, f"[{{scientific,{p}}}]")
+
+    # [short] notation selection & tie-breakers (excluding Grisu3 fallback inputs)
+    short_floats = [
+        "0.0", "-0.0", "0.5", "0.25", "0.1", "3.14",
+        "0.001", "0.0001", "0.00001",
+        "0.0012", "0.00012", "0.00123", "0.000123", "-0.000123",
+        "0.0009", "0.00099", "0.00009", "0.000099",
+        "0.0009765625", "-0.0009765625",
+        "10.0", "100.0", "120.0", "999.0", "1000.0", "1200.0", "-1200.0",
+        "1230.0", "12300.0", "2500.0", "25600.0",
+        "123400.0", "1234500.0", "12345600.0",
+        "1234567800.0", "1234567890.0", "12345678900.0", "123456789000.0",
+        "123456789010.0", "1234567890100.0", "12345678901000.0",
+        "123456789012300.0", "1234567890123000.0",
+        "9007199254740990.0", "9007199254740991.0", "9007199254740992.0", "-9007199254740992.0",
+        "1.0e20", "-1.0e20", "1.2e20", "1.2e-20",
+        "1.0e300", "1.0e-300", "5.0e-324", "-5.0e-324",
+        "2.2250738585072014e-308", "1.7976931348623157e308", "-1.7976931348623157e308",
+        "0.1+0.2", "55388492.622190244", "2.2506787569811123e-253",
+        "1103618912042992.8", "2.9802322387695312e-8",
+    ]
+    for fspec in short_floats:
+        float_probe("float_to_list_2", fspec, "[short]")
+        float_probe("float_to_binary_2", fspec, "[short]")
+
+    # Invalid /2 inputs and options
+    for bad_f in ["1", "\"1.0\"", "bad"]:
+        for opt in ["[]", "[short]", "bad_opts"]:
+            float_probe("float_to_list_2", bad_f, opt)
+            float_probe("float_to_binary_2", bad_f, opt)
+    bad_opts = [
+        "compact_atom", "[compact|short]", "[{}]", "[{compact}]",
+        "[{decimals,2,extra}]", "[{compact,true}]", "[{short,true}]",
+        "[invalid]", "[{invalid,0}]", "[short,invalid]",
+        "[{decimals,-1}]", "[{decimals,254}]", f"[{{decimals,{1 << 64}}}]", f"[{{decimals,{-(1 << 64)}}}]",
+        "[{decimals,2.0}]", "[{decimals,a}]",
+        "[{scientific,250}]", f"[{{scientific,{1 << 64}}}]",
+        "[{scientific,2.0}]", "[{scientific,a}]",
+        "[{decimals,253},bogus]", "[short|compact]",
+    ]
+    for opt in bad_opts:
+        float_probe("float_to_list_2", "1.0", opt)
+        float_probe("float_to_binary_2", "1.0", opt)
+
+    # 3. list_to_float/1 & binary_to_float/1
+    valid_parse_texts = [
+        "0.0", "-0.0", "+0.0", "1.5", "-1.5", "+1.0", "+000000000.07",
+        "1.5e+03", "1.0e3", "1.0E3", "1.5e+000", "1.5e-000", "1.5e0002",
+        "1.0e-3", "1.0e-308", "2.2250738585072014e-308", "5.0e-324", "-5.0e-324",
+        "1.0e-320", "1.0e-999", "-1.0e-999", "0.0e999999", "-0.0e999999",
+        "1.7976931348623157e308", "-1.7976931348623157e308", "1.7976931348623158e308",
+    ]
+    for txt in valid_parse_texts:
+        float_probe("list_to_float_1", f"\"{txt}\"")
+        float_probe("binary_to_float_1", binary_literal(txt.encode("ascii")))
+
+    # Exact 255-byte valid inputs
+    float_probe("list_to_float_1", "{\"0.\",252,$0,\"1\"}", mode="rep_list")
+    float_probe("list_to_float_1", "{\"\",252,$0,\"1.5\"}", mode="rep_list")
+    float_probe("binary_to_float_1", "{<<\"0.\">>,252,<<\"0\">>,<<\"1\">>}", mode="rep_bin")
+    float_probe("binary_to_float_1", "{<<>>,252,<<\"0\">>,<<\"1.5\">>}", mode="rep_bin")
+
+    # Bit-sliced binary_to_float/1 across all 8 bit offsets 0..7
+    for off in range(8):
+        float_probe("binary_to_float_1", binary_literal(b"1.5"), mode="bit_slice", offset=off)
+        float_probe("binary_to_float_1", binary_literal(b"-2.5e-2"), mode="bit_slice", offset=off)
+        float_probe("binary_to_float_1", binary_literal(b"+0.0"), mode="bit_slice", offset=off)
+        float_probe("binary_to_float_1", binary_literal(b"5.0e-324"), mode="bit_slice", offset=off)
+        float_probe("binary_to_float_1", binary_literal(b"inf"), mode="bit_slice", offset=off)
+
+    invalid_parse_texts = [
+        "", "+", "-", ".", "+.", "-.", ".5", "+.5", "1.", "-1.", "1..0",
+        "1e5", "1.0e", "1.0e+", "1.0e-", "1.0ee3", "1.0e++3", "++1.0",
+        " 1.0", "1.0 ", "\t1.0", "1.0\n", "1.0f", "0x1.0p1", "1_0.0",
+        "inf", "-inf", "Infinity", "nan", "NaN",
+        "1.0e999", "-1.0e999", "1.7976931348623159e308", "-1.7976931348623159e308",
+    ]
+    for txt in invalid_parse_texts:
+        raw = txt.encode("ascii")
+        ls = "[" + ",".join(str(b) for b in raw) + "]" if raw else "[]"
+        float_probe("list_to_float_1", ls)
+        float_probe("binary_to_float_1", binary_literal(raw))
+
+    for bad_list in [
+        "[0|\"1.0\"]", "[$1,$.,$0,200]", "[$1,$.,-1]", "[$1,$.,256]", f"[$1,$.,{1 << 64}]",
+        "[\"1.0\"]", "[$1,$.,<<\"0\">>]", "[$1,$.,$0|\"0\"]", "[$1,$.,$0|$0]",
+        "<<\"1.0\">>", "1.0", "foo", "{}",
+    ]:
+        float_probe("list_to_float_1", bad_list)
+    for bad_bin in [
+        "<<0,\"1.0\">>", "<<\"1.0\",200>>", "<<\"1.0\",1:1>>", "<<1:1>>",
+        "\"1.0\"", "1.0", "foo", "{}",
+    ]:
+        float_probe("binary_to_float_1", bad_bin)
+
     return selected
 
 

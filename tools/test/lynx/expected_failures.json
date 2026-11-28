@@ -14,10 +14,8 @@
     },
     {
       "name": "float_text_short",
-      "reason": "Short float formatting mismatches outside planned fixes",
+      "reason": "Short float formatting mismatches from Grisu3 fallback to %.17g/%.16e (~0.5% of doubles)",
       "expressions": [
-        "differential:float_text(12300.0,[short])",
-        "differential:float_text(0.00012,[short])",
         "differential:float_text(1.0e23,[short])",
         "differential:float_text(9.999999999999999e22,[short])"
       ]

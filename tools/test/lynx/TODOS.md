@@ -898,6 +898,115 @@ See [PLAN.md](PLAN.md#string-operations-string) for evidence and limits.
 older-host harness, Lean fixture laws and embedded/32-bit/float32 targets
 remain outside this batch.
 
+### Float conversions (`erlang`)
+
+- [x] Add 764 direct recipes covering all 6 exported float conversion C NIFs
+  (`float_to_list/1,2`, `float_to_binary/1,2`, `list_to_float/1`,
+  `binary_to_float/1`) via `tools/test/lynx/float_conv.erl`, preserving all
+  17,691 preceding recipes (total 18,455).
+- [x] Check `decimals`/`compact`/`scientific`/`short` formatting and option
+  precedence, pre-compact 255/256-byte buffer limits, `-0.0`, subnormals,
+  finite extremes, overflow/non-finite rejection, malformed parse syntax,
+  exact `<<F/float>>` IEEE-754 payload bits, bigint list elements, bit offsets
+  `0..7`, and GC retention.
+- [x] Fix `dtoa_grisu3` decimal-vs-scientific notation selection in
+  `src/libAtomVM/float_utils.c` (trim trailing zeros and compare rendered
+  lengths `dec_len <= sci_len`), with extended regressions in
+  `tests/erlang_tests/float_to_short.erl` and a `CHANGELOG.md` entry; preserve
+  before-fix failure logs and reduce `float_text_short` in
+  `expected_failures.json` from `4` to `2` (total `194` -> `192`).
+- [x] Match 764/764 in interpreter and AArch64 precompiled modes, plus 99/99 in
+  reordered JIT replay (`--jobs 4`) covering all 6 NIFs, `copy`/`rep_list`/
+  `rep_bin`/`bit_slice` (`0..7`), `-0.0`, subnormals, option precedence, and
+  255/256 bounds.
+- [x] Check complete observations against pure-Elixir `FLOAT_CONV_MODEL`
+  without calling `:erlang.float_to_*`, `:erlang.*_to_float`, `Float.*`, or
+  `:io_lib_format`, validate cross-mode equality (`native=764`, `jit=99`) and
+  reject sixteen wrong-result controls.
+- [x] Match all 764 observer-only host controls on OTP `27.3.4.12`/`28.3.1`/
+  `29.1.3`; pass all 10 float `tests/erlang_tests` suites on OTP `27/28/29` and
+  all three AtomVM modes plus full `./build/tests/test-erlang` (`Success.`),
+  alongside targeted CLI checks (`Ran 4 tests in 256.792s -> OK`).
+
+See [PLAN.md](PLAN.md#float-conversions-erlang) for evidence and limits.
+Grisu3's ~0.5% `%.17g`/`%.16e` fallback, comma separators/`> 255`-byte
+inputs, embedded-NUL truncation, `{decimals, N}` binary halfways (`0.1` at
+`17..18` / `0.5`), OTP's `{decimals, 0}, compact` (`>= 1.0e18`) and
+`{scientific, -N}` bugs, full runtime corpus, full CLI/JIT matrices, complete
+older-host harness, Lean fixture laws and embedded/32-bit/float32 targets
+remain outside this batch.
+
+## Remaining supported-behavior coverage gaps
+
+Audit of the current supported, deterministic runtime surface beyond completed
+batches (`erlang` integer/atom/float conversions and `string` are already
+covered above):
+
+### 1. Base64 (`base64`: 8 C NIFs)
+
+- [ ] Cover `encode/1,2`, `encode_to_string/1,2`, `decode/1,2` and
+  `decode_to_string/1,2` (`libs/estdlib/src/base64.erl`, `src/libAtomVM/nifs.c`;
+  currently only sparse `/1` calls, zero `/2` option coverage and no
+  independent oracle).
+- [ ] Exercise `#{mode => standard | urlsafe, padding => true | false}`, option
+  map/key/value validation, padded vs unpadded decoding, non-zero trailing
+  padding bits, cross-alphabet rejection, iolist/bigint elements, and bit
+  offsets `0..7`, leaving documented whitespace and `mime_decode*` omissions
+  excluded.
+
+### 2. Binary matching (`binary:match/2,3`)
+
+- [ ] Cover `binary:match/2,3` (`nif_binary_match` in `src/libAtomVM/nifs.c`;
+  currently 1 ref, the last remaining uncovered `binary` C NIF).
+- [ ] Exercise `{scope, {Start, Len}}` (including negative lengths and bounds),
+  single vs pattern-list matching, earliest/longest overlap precedence, empty
+  patterns, invalid options, and bit-sliced binaries (`0..7`).
+
+### 3. Tuple manipulation NIFs (`erlang`: 6 C NIFs)
+
+- [ ] Cover `make_tuple/2`, `insert_element/3`, `delete_element/2`,
+  `setelement/3`, `tuple_to_list/1` and `list_to_tuple/1` (`src/libAtomVM/nifs.c`;
+  0 refs for `insert_element/3`/`delete_element/2`, 2 refs for the rest;
+  `append_element/2` is not implemented in AtomVM).
+- [ ] Exercise zero-element tuples, index bounds (`0`, `N + 1`, negative and
+  bigint indices), improper lists, and boxed/sub-binary retention across GC.
+
+### 4. Deterministic `crypto` APIs and `erlang:md5/1`
+
+- [ ] Cover deterministic exports in `libs/estdlib/src/crypto.erl` and
+  `src/libAtomVM/otp_crypto.c` (0/27 `crypto` exports and 0 refs for
+  `erlang:md5/1`): `hash/2`, streaming `hash_init/1`/`hash_update/2`/
+  `hash_final/1`, `mac/4` and streaming MAC, `pbkdf2_hmac/5`, `hash_equals/2`,
+  `crypto_one_time/4,5`, `crypto_one_time_aead/6,7`, and
+  `crypto_init/3,4`/`crypto_update/2`/`crypto_final/1` (including iodata/bigint
+  validation edges). Keep non-deterministic key/random generation
+  (`strong_rand_bytes/1`, `generate_key/2`) excluded or capability-gated.
+
+### 5. Zero-coverage pure `estdlib` and C-NIF modules
+
+- [ ] `filename` (0/9 exports): `basename/1,2`, `dirname/1`, `extension/1`,
+  `join/1,2`, `rootname/1,2` and `split/1`.
+- [ ] `io_lib` (0/10 exports): `format/2`, `fwrite/2`, `write/1`,
+  `write_atom/1`, `write_binary/3`, `write_string/1,2`, `chars_length/1`,
+  `latin1_char_list/1` and `printable_list/1`.
+- [ ] `math` (0/23 exports: 22 C NIFs + `pi/0`): domain errors, `-0.0`,
+  integer/float inputs and exact boundaries, accounting for cross-platform
+  `libm` ULP tolerance.
+- [ ] `zlib:compress/1` (0/1 export): roundtrip and invalid-input validation.
+
+### 6. Thinly covered modules without dedicated batches or oracles
+
+- [ ] `maps`: remaining 6/34 unreferenced exports (`new/0`, `values/1`,
+  `update_with/3,4`, `with/2` and `without/2`).
+- [ ] `json`: remaining 11/17 unreferenced encoder helpers (`encode_value/2`,
+  `encode_atom/2`, `encode_integer/1`, `encode_float/1`, `encode_list/2`,
+  `encode_map/2`, `encode_map_checked/2`, `encode_key_value_list/2`,
+  `encode_key_value_list_checked/2`, `encode_binary/1`,
+  `encode_binary_escape_all/1`) plus thin coverage of streaming
+  `decode_start/3`, `decode_continue/2`, `decode/3` and `encode/2`.
+- [ ] `calendar`: all 6 exports currently have thin coverage (`7` refs) and
+  documented OTP divergences tracked in `expected_failures.json`.
+
 ### Audit scope and exclusions
 
 At audit time the baseline had 6,469 runtime recipes, 2,351 fixture recipes

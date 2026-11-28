@@ -3478,6 +3478,472 @@ end
 """
 
 
+# Pure-Elixir float conversion model without calling :erlang float/list/binary
+# conversion BIFs/NIFs, Float.*, or :io_lib_format.
+FLOAT_CONV_MODEL = """
+[path] = System.argv()
+read = fn name -> JSON.decode!(File.read!(Path.join(path, name))) end
+eval_erl = fn text ->
+  {:ok, tokens, _} = :erl_scan.string(String.to_charlist(text <> "."))
+  {:ok, exprs} = :erl_parse.parse_exprs(tokens)
+  {:value, value, _} = :erl_eval.exprs(exprs, [])
+  value
+end
+pow2 = fn
+  0 -> 1
+  n when n > 0 -> Bitwise.bsl(1, n)
+end
+round_rat = fn num, den ->
+  q = div(num, den)
+  r = rem(num, den)
+  two_r = r * 2
+  if two_r > den or (two_r == den and rem(q, 2) == 1), do: q + 1, else: q
+end
+trim_frac_zeros = fn fp ->
+  trim = fn
+    [?0 | r], self when r !== [] -> self.(r, self)
+    r, _self -> r
+  end
+  Enum.reverse(trim.(Enum.reverse(fp), trim))
+end
+cmp_mag_pow10 = fn m, e2, k ->
+  {lhs, rhs} = cond do
+    e2 >= 0 and k >= 0 -> {Bitwise.bsl(m, e2), Integer.pow(10, k)}
+    e2 >= 0 and k < 0 -> {Bitwise.bsl(m, e2) * Integer.pow(10, -k), 1}
+    e2 < 0 and k >= 0 -> {m, Bitwise.bsl(Integer.pow(10, k), -e2)}
+    true -> {m * Integer.pow(10, -k), Bitwise.bsl(1, -e2)}
+  end
+  cond do
+    lhs < rhs -> :lt
+    lhs > rhs -> :gt
+    true -> :eq
+  end
+end
+find_e10 = fn m, e2 ->
+  bsearch = fn lo, hi, self ->
+    if lo == hi do
+      lo
+    else
+      mid = lo + div(hi - lo + 1, 2)
+      if cmp_mag_pow10.(m, e2, mid) === :lt do
+        self.(lo, mid - 1, self)
+      else
+        self.(mid, hi, self)
+      end
+    end
+  end
+  bsearch.(-330, 315, bsearch)
+end
+decode_f64 = fn f ->
+  <<sign::1, bexp::11, frac::52>> = <<f::float-64>>
+  if bexp == 0 do
+    {sign, frac, -1074, bexp, frac}
+  else
+    {sign, Bitwise.bor(Bitwise.bsl(1, 52), frac), bexp - 1075, bexp, frac}
+  end
+end
+parse_opts = fn opts ->
+  if not is_list(opts) do
+    :badarg
+  else
+    walk = fn
+      [], fmt, prec, compact, _self -> {:ok, fmt, prec, compact}
+      [h | t], fmt, prec, compact, self ->
+        cond do
+          not is_list(t) -> :badarg
+          h === :compact -> self.(t, fmt, prec, true, self)
+          h === :short -> self.(t, :short, prec, compact, self)
+          is_tuple(h) and tuple_size(h) == 2 ->
+            case h do
+              {:decimals, v} when is_integer(v) and v >= 0 and v <= 253 ->
+                self.(t, :decimals, v, compact, self)
+              {:scientific, v} when is_integer(v) and v >= 0 and v <= 249 ->
+                self.(t, :scientific, v, compact, self)
+              _ -> :badarg
+            end
+          true -> :badarg
+        end
+    end
+    case walk.(opts, :scientific, 20, false, walk) do
+      {:ok, :decimals, p, true} -> {:ok, :decimals_compact, p}
+      {:ok, fmt, p, _} -> {:ok, fmt, p}
+      :badarg -> :badarg
+    end
+  end
+end
+format_decimals = fn f, p, compact ->
+  {sign, m, e2, bexp, frac} = decode_f64.(f)
+  sign_len = if sign == 1, do: 1, else: 0
+  if bexp == 0 and frac == 0 do
+    uncompacted_len = sign_len + (if p == 0, do: 1, else: 2 + p)
+    if uncompacted_len >= 256 do
+      :badarg
+    else
+      body = cond do
+        p == 0 -> ~c"0"
+        compact -> ~c"0.0"
+        true -> ~c"0." ++ List.duplicate(?0, p)
+      end
+      {:ok, (if sign == 1, do: [?- | body], else: body)}
+    end
+  else
+    {num, den} = if e2 >= 0 do
+      {Bitwise.bsl(m, e2) * Integer.pow(10, p), 1}
+    else
+      {m * Integer.pow(10, p), pow2.(-e2)}
+    end
+    q = round_rat.(num, den)
+    ds = Integer.to_charlist(q)
+    padded = if length(ds) <= p, do: List.duplicate(?0, p + 1 - length(ds)) ++ ds, else: ds
+    uncompacted_len = sign_len + length(padded) + (if p == 0, do: 0, else: 1)
+    if uncompacted_len >= 256 do
+      :badarg
+    else
+      body = if p == 0 do
+        padded
+      else
+        {ip, fp0} = Enum.split(padded, length(padded) - p)
+        fp = if compact, do: trim_frac_zeros.(fp0), else: fp0
+        ip ++ [?. | fp]
+      end
+      {:ok, (if sign == 1, do: [?- | body], else: body)}
+    end
+  end
+end
+format_scientific = fn f, p ->
+  {sign, m, e2, bexp, frac} = decode_f64.(f)
+  body = if bexp == 0 and frac == 0 do
+    mant = if p == 0, do: ~c"0", else: ~c"0." ++ List.duplicate(?0, p)
+    mant ++ ~c"e+00"
+  else
+    e10 = find_e10.(m, e2)
+    s10 = p - e10
+    {num, den} = cond do
+      e2 >= 0 and s10 >= 0 -> {Bitwise.bsl(m, e2) * Integer.pow(10, s10), 1}
+      e2 >= 0 and s10 < 0 -> {Bitwise.bsl(m, e2), Integer.pow(10, -s10)}
+      e2 < 0 and s10 >= 0 -> {m * Integer.pow(10, s10), pow2.(-e2)}
+      true -> {m, pow2.(-e2) * Integer.pow(10, -s10)}
+    end
+    q0 = round_rat.(num, den)
+    p10 = Integer.pow(10, p + 1)
+    {q, e10} = if q0 >= p10, do: {div(q0, 10), e10 + 1}, else: {q0, e10}
+    [h | t] = Integer.to_charlist(q)
+    mant = if p == 0, do: [h], else: [h, ?. | t]
+    es = if e10 < 0, do: ?-, else: ?+
+    ae = abs(e10)
+    edigits = if ae < 10, do: [?0, ?0 + ae], else: Integer.to_charlist(ae)
+    mant ++ [?e, es | edigits]
+  end
+  if sign == 1, do: [?- | body], else: body
+end
+format_short = fn f ->
+  {sign, m, e2, bexp, frac} = decode_f64.(f)
+  if bexp == 0 and frac == 0 do
+    if sign == 1, do: ~c"-0.0", else: ~c"0.0"
+  else
+    {eb, vm, vd, vp} = if frac == 0 and bexp > 1 do
+      {e2 - 2, Bitwise.bsl(m, 2) - 1, Bitwise.bsl(m, 2), Bitwise.bsl(m, 2) + 2}
+    else
+      {e2 - 1, Bitwise.bsl(m, 1) - 1, Bitwise.bsl(m, 1), Bitwise.bsl(m, 1) + 1}
+    end
+    even_m = rem(m, 2) == 0
+    e10 = find_e10.(m, e2)
+    scale_bounds = fn k ->
+      cond do
+        eb >= 0 and k >= 0 ->
+          s = pow2.(eb)
+          k10 = Integer.pow(10, k)
+          {vm * s, k10, vd * s, k10, vp * s, k10}
+        eb >= 0 and k < 0 ->
+          s = pow2.(eb) * Integer.pow(10, -k)
+          {vm * s, 1, vd * s, 1, vp * s, 1}
+        eb < 0 and k >= 0 ->
+          s = pow2.(-eb) * Integer.pow(10, k)
+          {vm, s, vd, s, vp, s}
+        true ->
+          k10 = Integer.pow(10, -k)
+          s = pow2.(-eb)
+          {vm * k10, s, vd * k10, s, vp * k10, s}
+      end
+    end
+    search = fn d, self ->
+      cands = for e_cand <- [e10, e10 + 1] do
+        k = e_cand + 1 - d
+        {an, ad, mn, md, bn, bd} = scale_bounds.(k)
+        ulo = if rem(an, ad) == 0, do: div(an, ad) + (if even_m, do: 0, else: 1), else: div(an, ad) + 1
+        uhi = if rem(bn, bd) == 0, do: div(bn, bd) - (if even_m, do: 0, else: 1), else: div(bn, bd)
+        lo_p = Integer.pow(10, d - 1)
+        hi_p = Integer.pow(10, d) - 1
+        a = max(ulo, lo_p)
+        b = min(uhi, hi_p)
+        if a <= b do
+          # Choose closest to mn/md
+          u = round_rat.(mn, md)
+          u = cond do
+            u < a -> a
+            u > b -> b
+            true -> u
+          end
+          {u, k}
+        else
+          nil
+        end
+      end |> Enum.reject(&is_nil/1)
+      case cands do
+        [{u, k} | _] -> {u, k}
+        [] -> self.(d + 1, self)
+      end
+    end
+    {u0, k0} = search.(1, search)
+    strip_u = fn u, k, self ->
+      if u >= 10 and rem(u, 10) == 0, do: self.(div(u, 10), k + 1, self), else: {u, k}
+    end
+    {u, d_exp} = strip_u.(u0, k0, strip_u)
+    digits = Integer.to_charlist(u)
+    len = length(digits)
+    # Precise check against 2^53 (bexp >= 1023 + 53 = 1076)
+    force_sci = bexp >= 1076
+    e_sci = len + d_exp - 1
+    sci_mant = if len == 1, do: 3, else: len + 1
+    use_small_dec = if d_exp < 0 and (len + d_exp) <= 0 and not force_sci do
+      dec_len = 2 - d_exp
+      exp_digits = cond do
+        e_sci > -10 -> 1
+        e_sci > -100 -> 2
+        true -> 3
+      end
+      dec_len <= sci_mant + 2 + exp_digits
+    else
+      false
+    end
+    use_trail_dec = if d_exp > 0 and not force_sci do
+      dec_len = len + d_exp + 2
+      exp_digits = cond do
+        e_sci < 10 -> 1
+        e_sci < 100 -> 2
+        true -> 3
+      end
+      dec_len <= sci_mant + 1 + exp_digits
+    else
+      false
+    end
+    body = cond do
+      d_exp < 0 and (len + d_exp) > 0 and not force_sci ->
+        {ip, fp} = Enum.split(digits, len + d_exp)
+        ip ++ [?. | fp]
+      use_small_dec ->
+        ~c"0." ++ List.duplicate(?0, -(len + d_exp)) ++ digits
+      d_exp < 0 or (d_exp > 0 and not use_trail_dec) or force_sci ->
+        mant = case digits do
+          [h] -> [h, ?., ?0]
+          [h | t] -> [h, ?. | t]
+        end
+        mant ++ [?e | Integer.to_charlist(e_sci)]
+      d_exp > 0 ->
+        digits ++ List.duplicate(?0, d_exp) ++ ~c".0"
+      true ->
+        digits ++ ~c".0"
+    end
+    if sign == 1, do: [?- | body], else: body
+  end
+end
+float_to_chars_model = fn f, opts ->
+  if not is_float(f) do
+    {:exception, :error, :badarg}
+  else
+    case parse_opts.(opts) do
+      :badarg -> {:exception, :error, :badarg}
+      {:ok, fmt, p} ->
+        case fmt do
+          :decimals -> format_decimals.(f, p, false)
+          :decimals_compact -> format_decimals.(f, p, true)
+          :scientific ->
+            chars = format_scientific.(f, p)
+            if length(chars) >= 256, do: :badarg, else: {:ok, chars}
+          :short ->
+            chars = format_short.(f)
+            if length(chars) >= 256, do: :badarg, else: {:ok, chars}
+        end
+        |> case do
+          :badarg -> {:exception, :error, :badarg}
+          {:ok, chars} -> {:ok, chars}
+        end
+    end
+  end
+end
+read_digits = fn
+  [c | r], acc, self when c >= ?0 and c <= ?9 -> self.(r, [c | acc], self)
+  r, acc, _self -> {Enum.reverse(acc), r}
+end
+parse_dec_int = fn ds -> Enum.reduce(ds, 0, fn c, acc -> acc * 10 + (c - ?0) end) end
+parse_bytes_to_float = fn bytes ->
+  len = length(bytes)
+  if len == 0 or len >= 256 do
+    {:exception, :error, :badarg}
+  else
+    {sign, r1} = case bytes do
+      [?+ | r] -> {0, r}
+      [?- | r] -> {1, r}
+      r -> {0, r}
+    end
+    {ip, r2} = read_digits.(r1, [], read_digits)
+    case {ip, r2} do
+      {[], _} -> {:exception, :error, :badarg}
+      {_, [?. | r3]} ->
+        {fp, r4} = read_digits.(r3, [], read_digits)
+        if fp === [] do
+          {:exception, :error, :badarg}
+        else
+          exp_res = case r4 do
+            [] -> {:ok, 0}
+            [ec | r5] when ec === ?e or ec === ?E ->
+              {es, r6} = case r5 do
+                [?+ | r] -> {1, r}
+                [?- | r] -> {-1, r}
+                r -> {1, r}
+              end
+              {ep, r7} = read_digits.(r6, [], read_digits)
+              if ep === [] or r7 !== [] do
+                :badarg
+              else
+                # Cap exponent magnitude cleanly when enormous (e.g. e999999)
+                raw_e = parse_dec_int.(ep)
+                {:ok, es * min(raw_e, 1000000)}
+              end
+            _ -> :badarg
+          end
+          case exp_res do
+            :badarg -> {:exception, :error, :badarg}
+            {:ok, exp10} ->
+              d = parse_dec_int.(ip ++ fp)
+              if d == 0 do
+                bits = <<sign::1, 0::63>>
+                <<fv::float-64>> = bits
+                {:ok, fv, bits}
+              else
+                s = exp10 - length(fp)
+                approx_log10 = length(Integer.to_charlist(d)) - 1 + s
+                cond do
+                  approx_log10 > 310 -> {:exception, :error, :badarg}
+                  approx_log10 < -326 ->
+                    bits = <<sign::1, 0::63>>
+                    <<fv::float-64>> = bits
+                    {:ok, fv, bits}
+                  true ->
+                    {num, den} = if s >= 0, do: {d * Integer.pow(10, s), 1}, else: {d, Integer.pow(10, -s)}
+                    cmp_p2 = fn p2 ->
+                      {lhs, rhs} = if p2 >= 0, do: {num, den * pow2.(p2)}, else: {num * pow2.(-p2), den}
+                      lhs < rhs
+                    end
+                    find_p2 = fn lo, hi, self ->
+                      if lo == hi do
+                        lo
+                      else
+                        mid = lo + div(hi - lo + 1, 2)
+                        if cmp_p2.(mid), do: self.(lo, mid - 1, self), else: self.(mid, hi, self)
+                      end
+                    end
+                    p2 = find_p2.(-1080, 1030, find_p2)
+                    if p2 < -1022 do
+                      # Subnormal or underflow to 0 or promotion to min normal
+                      m = round_rat.(num * pow2.(1074), den)
+                      {bexp, frac} = if m >= pow2.(52), do: {1, 0}, else: {0, m}
+                      bits = <<sign::1, bexp::11, frac::52>>
+                      <<fv::float-64>> = bits
+                      {:ok, fv, bits}
+                    else
+                      shift = 52 - p2
+                      {snum, sden} = if shift >= 0, do: {num * pow2.(shift), den}, else: {num, den * pow2.(-shift)}
+                      m0 = round_rat.(snum, sden)
+                      {m, p2} = if m0 >= pow2.(53), do: {div(m0, 2), p2 + 1}, else: {m0, p2}
+                      if p2 > 1023 do
+                        {:exception, :error, :badarg}
+                      else
+                        bexp = p2 + 1023
+                        frac = Bitwise.band(m, pow2.(52) - 1)
+                        bits = <<sign::1, bexp::11, frac::52>>
+                        <<fv::float-64>> = bits
+                        {:ok, fv, bits}
+                      end
+                    end
+                end
+              end
+          end
+        end
+      _ -> {:exception, :error, :badarg}
+    end
+  end
+end
+list_to_float_model = fn input ->
+  if not is_list(input) do
+    {:exception, :error, :badarg}
+  else
+    walk = fn
+      [], acc, _self -> {:ok, Enum.reverse(acc)}
+      [h | t], acc, self when is_integer(h) and h >= 0 and h <= 255 -> self.(t, [h | acc], self)
+      _, _acc, _self -> :badarg
+    end
+    case walk.(input, [], walk) do
+      {:ok, bytes} -> parse_bytes_to_float.(bytes)
+      :badarg -> {:exception, :error, :badarg}
+    end
+  end
+end
+bin_to_float_model = fn input ->
+  if is_binary(input) do
+    parse_bytes_to_float.(for <<b::8 <- input>>, do: b)
+  else
+    {:exception, :error, :badarg}
+  end
+end
+cases = read.("cases.json")
+expected = Enum.map(cases, fn c ->
+  [op, mode, off_text, inp_text, extra_text] = c["float_conv"]
+  offset = eval_erl.(off_text)
+  raw_in = eval_erl.(inp_text)
+  input = case mode do
+    "rep_list" ->
+      {p, n, elem, s} = raw_in
+      p ++ List.duplicate(elem, n) ++ s
+    "rep_bin" ->
+      {p, n, chunk, s} = raw_in
+      Enum.reduce(1..n, p, fn _, acc -> acc <> chunk end) <> s
+    _ -> raw_in
+  end
+  extra = eval_erl.(extra_text)
+  outcome = case op do
+    "float_to_list_1" -> float_to_chars_model.(input, [])
+    "float_to_list_2" -> float_to_chars_model.(input, extra)
+    "float_to_binary_1" ->
+      case float_to_chars_model.(input, []) do
+        {:ok, cs} -> {:ok, for(b <- cs, into: <<>>, do: <<b::8>>)}
+        exc -> exc
+      end
+    "float_to_binary_2" ->
+      case float_to_chars_model.(input, extra) do
+        {:ok, cs} -> {:ok, for(b <- cs, into: <<>>, do: <<b::8>>)}
+        exc -> exc
+      end
+    "list_to_float_1" -> list_to_float_model.(input)
+    "binary_to_float_1" -> bin_to_float_model.(input)
+  end
+  {:ok, {outcome, input, offset, extra, {:captured, input, offset, extra, <<5::3>>}}}
+end)
+for {vm, rows} <- [otp: read.("manifest.json")["expected"],
+                   atomvm: Enum.map(read.("actuals.json"), fn row ->
+                     "ok" = row["status"]
+                     row["value"]
+                   end)] do
+  true = length(rows) === length(expected)
+  failures = Enum.zip([cases, expected, rows]) |> Enum.filter(fn {_c, want, row} ->
+    :erlang.binary_to_term(Base.decode64!(row)) !== want
+  end)
+  if failures !== [], do: raise(inspect({vm, failures}, limit: 10))
+  IO.puts("#{vm}: #{length(rows)} independent float conversion contracts")
+end
+"""
+
+
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = Path(__file__).with_name("validate.py")
 
@@ -4291,6 +4757,26 @@ class ValidationTests(unittest.TestCase):
                     self.assertEqual([c["string_ops"] for c in saved],
                                      [c["string_ops"] for c in cases])
                     check = subprocess.run(["elixir", "-e", STRING_MODEL, str(output)],
+                                           capture_output=True, text=True, timeout=30)
+                    self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_float_conv_and_replay(self):
+        selected = [case for case in lean_runtime.cases() if "float_conv" in case]
+        self.assertEqual(len(selected), 764)
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source = work / "input.json"
+            for name, cases in [("all", selected), ("replay", selected[::-13])]:
+                with self.subTest(name=name):
+                    source.write_text(json.dumps(cases))
+                    output = work / name
+                    self.assertEqual(self.invoke(output, "--replay", source),
+                                     {"laws": 0, "passed": len(cases), "failed": 0,
+                                      "unverified": 0, "uncovered": 0})
+                    saved = json.loads((output / "cases.json").read_text())
+                    self.assertEqual([c["float_conv"] for c in saved],
+                                     [c["float_conv"] for c in cases])
+                    check = subprocess.run(["elixir", "-e", FLOAT_CONV_MODEL, str(output)],
                                            capture_output=True, text=True, timeout=30)
                     self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
 
@@ -6588,7 +7074,7 @@ class ValidationTests(unittest.TestCase):
             area_counts,
             {
                 "phash2": 112,
-                "float_text_short": 4,
+                "float_text_short": 2,
                 "lists_reverse_invalid": 2,
                 "bitstring_size_system_limit": 3,
                 "binary_encode_unsigned": 13,
@@ -6604,7 +7090,7 @@ class ValidationTests(unittest.TestCase):
                 "rand_module_unimplemented": 3,
             },
         )
-        self.assertEqual(total_expected, 194)
+        self.assertEqual(total_expected, 192)
         all_exprs = {c["expression"] for c in all_entries}
         for area in areas:
             for expr in area["expressions"]:
@@ -6619,7 +7105,7 @@ class ValidationTests(unittest.TestCase):
                 {"expression": "1 + 2"},
                 {"expression": "differential:phash2_probe(0)"},
                 {"expression": "differential:float_text(100.0,[short])"},
-                {"expression": "differential:float_text(12300.0,[short])"},
+                {"expression": "differential:float_text(1.0e23,[short])"},
                 {"expression": "differential:call(lists,'reverse',[[a,b]])"},
                 {"expression": "differential:call(lists,'reverse',[bad])"},
                 {"expression": "differential:call(binary,'encode_unsigned',[(1 bsl 64)+5])"},
@@ -6808,7 +7294,7 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
 
     def test_remaining_behavioral_probes_have_independent_oracles(self):
-        self.assertEqual(len(lean_runtime.cases()), 17691)
+        self.assertEqual(len(lean_runtime.cases()), 18455)
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             source = work / "behavioral_oracles.json"

@@ -16,7 +16,7 @@ runner semantics in [README.md](README.md).
   latest upstream refresh below.
 - `fixtures.py` selects 2,351 calls with metadata for all 203 exports in 13
   translation-fixture modules. This is direct-call coverage, not branch coverage.
-- `lean_runtime.py` selects 17,691 public-behavior recipes inspired by Lean tests
+- `lean_runtime.py` selects 18,455 public-behavior recipes inspired by Lean tests
   and upstream examples (`377` of `478` Lean test sites across all 28 files). Source
   attribution is not an assertion of theorem premises or proof coverage.
 - `--lynx` freshly checks nine fixture laws. Nineteen finite instances require
@@ -31,13 +31,95 @@ runner semantics in [README.md](README.md).
 - Dictionary queries, invalid receive timeouts, suspended receives, signal and
   alias combinations, and dictionary/scoped-split GC regressions already have
   coverage. Expand specific missing combinations rather than restarting these
-  families. Short float formatting is outside the planned fixes.
+  families. `dtoa_grisu3` short-float decimal-vs-scientific tie-breaking is now
+  fixed (`0.00012`/`12300.0`); the remaining ~0.5% Grisu3 fallback to
+  `%.17g`/`%.16e` (`1.0e23`/`9.999999999999999e22`) remains outside the planned
+  fixes.
 
 The supported checkout has 28 Lean test files, including new concurrency audits
 and `Modules/PersistentTerm.lean`. New model files do not imply runtime support:
 `persistent_term` remains an observed API gap. Local `erlang:exit_signal/2` is
 implemented with the separate regression and differential batch below.
 Fixture validation does not establish complete runtime-model support.
+
+## Float conversions (`erlang`)
+
+Add 764 direct recipes for all 6 exported float conversion C NIFs in `erlang`
+(`float_to_list/1,2`, `float_to_binary/1,2`, `list_to_float/1` and
+`binary_to_float/1`) via standalone helper `float_conv:observe/5`, preserving
+all 17,691 preceding recipes and metadata; total 18,455. Fixture counts and
+Lean attribution are unchanged; no new APIs or Lean proofs are added.
+
+- Check `float_to_list/1,2` and `float_to_binary/1,2` across IEEE-754 `-0.0`,
+  subnormals (`±5.0e-324`), finite extremes (`±1.7976931348623157e308`),
+  integer powers/ties, `{decimals, 0..253}`, `compact`, `{scientific, 0..249}`,
+  `short` decimal-vs-scientific notation tie-breakers, duplicate/mixed option
+  precedence (last option wins; `compact` applies only to `decimals`),
+  pre-compact 255/256-byte buffer limits (`{decimals, 253}` on `-1.0`/`10.0`,
+  `1.0e253` + `{decimals, 1}`), non-float rejection (`integers`, `nan`, lists,
+  binaries, tuples), and invalid/improper option lists.
+- Check `list_to_float/1` and `binary_to_float/1` across `0.0`/`-0.0`/`+0.0`,
+  subnormal rounding/underflow (`5.0e-324`, `1.0e-320`, `1.0e-999`), exact
+  signed-zero over-exponent (`±0.0e999999`), max-finite vs overflow boundaries
+  (`1.7976931348623157e308` vs `1.7976931348623158e308`), 255-byte vs 256-byte
+  `rep_list`/`rep_bin` inputs, exact IEEE-754 64-bit `<<F/float>>` payload
+  bytes, bit-sliced binary inputs (`0..7`), malformed syntax (missing integer/frac
+  digits, whitespace, bad exponents, out-of-range/bigint bytes, improper list
+  tails, partial bitstrings, wrong term types), and explicit GC retention.
+- `FLOAT_CONV_MODEL` implements IEEE-754 binary64 decoding, exact rational
+  round-half-to-even formatting (`decimals`, `compact`, `scientific`, and
+  shortest-roundtrip `short`), pre-compact 256-byte buffer checking, and exact
+  decimal float parsing directly in pure Elixir without calling
+  `:erlang.float_to_list`, `:erlang.float_to_binary`, `:erlang.list_to_float`,
+  `:erlang.binary_to_float`, `Float.*`, or `:io_lib_format`, checking complete
+  observations on both VMs.
+- **Resolved runtime defect & expected-failure update (kept cleanly separable):**
+  probing exposed a notation-selection defect in `dtoa_grisu3`
+  (`src/libAtomVM/float_utils.c`): hardcoded `(len + d_exp) >= -3` and
+  `d_exp > 2` thresholds emitted longer decimal strings than OTP's shorter
+  scientific notation for multi-digit floats in `[1.0e-4, 1.0e-3)` and
+  trailing-zero floats with `d_exp == 2` and `e10 < 10` (e.g. `0.00012` and
+  `12300.0`). Trimmed trailing zeros defensively and switched to exact rendered
+  character-length comparison (`dec_len <= sci_len`), extended
+  `tests/erlang_tests/float_to_short.erl` (passing OTP `27/28/29` and failing
+  before the fix with `{badmatch,<<"0.00012">>}` on `build` and
+  `.amp/in/build-native`) alongside a `CHANGELOG.md` entry, and reduced
+  `float_text_short` in `expected_failures.json` from `4` entries to `2`
+  (removing `differential:float_text(12300.0,[short])` and
+  `differential:float_text(0.00012,[short])`; manifest total `194` -> `192`).
+
+Interpreter and AArch64 precompiled runs each match 764/764 against OTP.
+Reordered on-demand JIT replay (with `--jobs 4`) matches 99/99, covering all 6
+exported NIFs, `copy`/`rep_list`/`rep_bin`/`bit_slice` (`0..7`), `-0.0`,
+subnormals, finite extremes, `decimals`/`compact`/`scientific`/`short` option
+precedence, and pre-compact 255/256 buffer boundaries, with zero failures or
+unverified cases (all 17 `[short]` tie-breakers in `float_to_short.erl` also
+pass on `.amp/in/build-on-demand`). Pure-Elixir `FLOAT_CONV_MODEL` contracts pass
+on all three VMs (`764/764` interpreter, `764/764` precompiled, `99/99` JIT),
+complete native and JIT observations equal interpreter results, and sixteen
+local wrong-result controls are rejected. Observer-only host controls match all
+764 OTP reference observations on OTP `27.3.4.12`, `28.3.1` and `29.1.3`. All 10
+float `tests/erlang_tests` suites (`float2bin*`, `float2list*`,
+`float_to_short`, `string2float`) pass on OTP `27/28/29` and all three AtomVM
+modes, and full `./build/tests/test-erlang` passes (`Success.`). Targeted CLI
+tests (`test_float_conv_and_replay`,
+`test_expected_failures_manifest_and_strict_checking`, `test_string_ops_and_replay`,
+and `test_remaining_behavioral_probes_have_independent_oracles`) pass
+(`Ran 4 tests in 256.792s -> OK`).
+
+Inputs, before-fix failure logs, sources, manifests, results, reproducible
+checks and source hashes are saved under `.amp/in/artifacts/lynx-float-conv/`.
+Documented and OTP-quirk exclusions remain outside the exact differential
+batch: Grisu3's ~0.5% `%.17g`/`%.16e` fallback (`1.0e23`,
+`9.999999999999999e22`, `0.0009870529174804688`), comma decimal separators and
+`> 255`-byte parse inputs (`libs/estdlib/src/erlang.erl`), embedded-NUL prefix
+truncation in OTP, `{decimals, N}` exact binary halfways (`0.5`/`2.5`/`1.25`
+and `0.1` at `{decimals, 17..18}` where OTP rounds half-away-from-zero vs
+AtomVM's C `snprintf` round-half-to-even), OTP's `{decimals, 0}, compact` bug
+stripping integer trailing zeros for `>= 1.0e18`, and OTP's `{scientific, -N}`
+accidental acceptance of negative precision, alongside the full runtime corpus,
+full CLI/JIT matrices, complete older-host harness, Lean fixture laws and
+embedded/32-bit/`AVM_USE_32BIT_FLOAT` targets.
 
 ## String operations (`string`)
 
