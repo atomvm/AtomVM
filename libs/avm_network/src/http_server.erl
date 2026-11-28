@@ -23,7 +23,7 @@
 -export([start_server/2, reply/3, reply/4, parse_query_string/1]).
 
 start_server(Port, Router) ->
-    case gen_tcp:listen(Port, []) of
+    case gen_tcp:listen(Port, [{reuseaddr, true}]) of
         {ok, ListenSocket} ->
             spawn(fun() -> accept(ListenSocket, Router) end);
         Error ->
