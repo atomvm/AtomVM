@@ -431,8 +431,31 @@ static int32_t dtoa_grisu3(double v, char *dst)
         return fb_len + (int32_t) (s2 - dst);
     }
 
+    /* Trim any trailing zeros before selecting decimal vs. scientific notation. */
+    while (len > 1 && s2[len - 1] == '0') {
+        len--;
+        d_exp++;
+    }
+
     /* Force scientific notation for values outside (-2^53, 2^53) */
     int32_t force_scientific = (v >= TWO_POW_53);
+
+    int32_t e10 = len + d_exp - 1;
+    int32_t sci_mantissa = (len == 1) ? 3 : (len + 1);
+    bool use_small_decimal = false;
+    if (d_exp < 0 && (len + d_exp) <= 0 && !force_scientific) {
+        int32_t dec_len = 2 - d_exp;
+        int32_t exp_digits = (e10 > -10) ? 1 : ((e10 > -100) ? 2 : 3);
+        int32_t sci_len = sci_mantissa + 2 + exp_digits;
+        use_small_decimal = (dec_len <= sci_len);
+    }
+    bool use_trailing_zero_decimal = false;
+    if (d_exp > 0 && !force_scientific) {
+        int32_t dec_len = len + d_exp + 2;
+        int32_t exp_digits = (e10 < 10) ? 1 : ((e10 < 100) ? 2 : 3);
+        int32_t sci_len = sci_mantissa + 1 + exp_digits;
+        use_trailing_zero_decimal = (dec_len <= sci_len);
+    }
 
     if (d_exp < 0 && (len + d_exp) > 0 && !force_scientific) {
         // Decimal point falls within digits: "314159" d_exp=-5 -> "3.14159"
@@ -442,7 +465,7 @@ static int32_t dtoa_grisu3(double v, char *dst)
         }
         s2[len++ - decimals] = '.';
         d_exp = 0;
-    } else if (d_exp < 0 && (len + d_exp) >= -3 && !force_scientific) {
+    } else if (use_small_decimal) {
         // Small value: "25" d_exp=-2 -> "0.25", "5" d_exp=-3 -> "0.005"
         int32_t leading_zeros = -(len + d_exp);
         // Shift digits right to make room for "0." and leading zeros
@@ -455,7 +478,7 @@ static int32_t dtoa_grisu3(double v, char *dst)
             s2[2 + i] = '0';
         }
         len = 2 + leading_zeros + len;
-    } else if (d_exp < 0 || d_exp > 2 || force_scientific) {
+    } else if (d_exp < 0 || (d_exp > 0 && !use_trailing_zero_decimal) || force_scientific) {
         // Add scientific notation
         if (len > 1) {
             // Insert decimal point: "12345" -> "1.2345"
