@@ -126,6 +126,29 @@ test_system_time_to_universal_time() ->
     {{2023, 7, 8}, {20, 19, 39}} = calendar:system_time_to_universal_time(1688847579, second),
 
     {{1969, 12, 31}, {23, 59, 59}} = calendar:system_time_to_universal_time(-1, second),
+    {{1969, 12, 31}, {23, 59, 59}} = calendar:system_time_to_universal_time(id(-1), millisecond),
+    {{1969, 12, 31}, {23, 59, 59}} = calendar:system_time_to_universal_time(
+        id(-1000), millisecond
+    ),
+    {{1969, 12, 31}, {23, 59, 58}} = calendar:system_time_to_universal_time(
+        id(-1001), millisecond
+    ),
+    {{1969, 12, 31}, {23, 59, 59}} = calendar:system_time_to_universal_time(id(-1), microsecond),
+    {{1969, 12, 31}, {23, 59, 59}} = calendar:system_time_to_universal_time(id(-1), nanosecond),
+    {{1969, 12, 31}, {23, 59, 59}} = calendar:system_time_to_universal_time(id(-1), native),
+
+    {{1970, 1, 1}, {0, 0, 1}} = calendar:system_time_to_universal_time(id(1500), id(1000)),
+    {{1970, 1, 1}, {0, 0, 1}} = calendar:system_time_to_universal_time(id(3), id(2)),
+    {{1969, 12, 31}, {23, 59, 59}} = calendar:system_time_to_universal_time(id(-1), id(1000)),
+    {{1969, 12, 31}, {23, 59, 59}} = calendar:system_time_to_universal_time(id(-1), id(2)),
+    {{1969, 12, 31}, {23, 59, 59}} = calendar:system_time_to_universal_time(id(-2), id(2)),
+    {{1969, 12, 31}, {23, 59, 58}} = calendar:system_time_to_universal_time(id(-3), id(2)),
+
+    ok = expect(fun() -> calendar:system_time_to_universal_time(id(foo), second) end, badarg),
+    ok = expect(fun() -> calendar:system_time_to_universal_time(id(1.5), second) end, badarg),
+    ok = expect(fun() -> calendar:system_time_to_universal_time(id(0), id(0)) end, badarg),
+    ok = expect(fun() -> calendar:system_time_to_universal_time(id(0), id(-10)) end, badarg),
+    ok = expect(fun() -> calendar:system_time_to_universal_time(id(0), id(bogus)) end, badarg),
 
     ok = test_nanosecond_universal_time(),
     ok = test_native_universal_time(),
@@ -165,3 +188,6 @@ test_native_universal_time() ->
     {{1970, 1, 1}, {0, 0, 0}} = calendar:system_time_to_universal_time(0, native),
     {{1970, 1, 1}, {0, 0, 1}} = calendar:system_time_to_universal_time(1000000000, native),
     ok.
+
+id(X) ->
+    X.

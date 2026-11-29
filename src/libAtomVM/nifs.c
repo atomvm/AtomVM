@@ -2258,37 +2258,57 @@ term nif_erlang_timestamp_0(Context *ctx, int argc, term argv[])
     return timestamp_tuple;
 }
 
+static inline int64_t floor_div_i64(int64_t a, int64_t b)
+{
+    int64_t q = a / b;
+    int64_t r = a % b;
+    if (r < 0) {
+        q -= 1;
+    }
+    return q;
+}
+
 term nif_calendar_system_time_to_universal_time_2(Context *ctx, int argc, term argv[])
 {
-    UNUSED(ctx);
     UNUSED(argc);
 
-    struct timespec ts;
+    if (UNLIKELY(!term_is_int64(argv[0]))) {
+        RAISE_ERROR(BADARG_ATOM);
+    }
+    avm_int64_t value = term_to_int64(argv[0]);
 
-    avm_int64_t value = term_maybe_unbox_int64(argv[0]);
-
+    int64_t divisor;
     if (argv[1] == SECOND_ATOM) {
-        ts.tv_sec = (time_t) value;
-        ts.tv_nsec = 0;
-
+        divisor = 1;
     } else if (argv[1] == MILLISECOND_ATOM) {
-        ts.tv_sec = (time_t) (value / 1000);
-        ts.tv_nsec = (value % 1000) * 1000000;
-
+        divisor = 1000;
     } else if (argv[1] == MICROSECOND_ATOM) {
-        ts.tv_sec = (time_t) (value / 1000000);
-        ts.tv_nsec = (value % 1000000) * 1000;
-
+        divisor = 1000000;
     } else if (argv[1] == NANOSECOND_ATOM || argv[1] == NATIVE_ATOM) {
-        ts.tv_sec = (time_t) (value / INT64_C(1000000000));
-        ts.tv_nsec = value % INT64_C(1000000000);
-
+        divisor = INT64_C(1000000000);
+    } else if (term_is_int64(argv[1])) {
+        divisor = term_to_int64(argv[1]);
+        if (UNLIKELY(divisor <= 0)) {
+            RAISE_ERROR(BADARG_ATOM);
+        }
     } else {
         RAISE_ERROR(BADARG_ATOM);
     }
 
+    int64_t secs = (divisor == 1) ? value : floor_div_i64(value, divisor);
+    time_t t_sec = (time_t) secs;
+    if (UNLIKELY((int64_t) t_sec != secs)) {
+        RAISE_ERROR(BADARG_ATOM);
+    }
+
     struct tm broken_down_time;
-    return build_datetime_from_tm(ctx, gmtime_r(&ts.tv_sec, &broken_down_time));
+    struct tm *tm_res = gmtime_r(&t_sec, &broken_down_time);
+    if (UNLIKELY(IS_NULL_PTR(tm_res) || broken_down_time.tm_year < INT16_MIN + 1900
+            || broken_down_time.tm_year > INT16_MAX - 1900)) {
+        RAISE_ERROR(BADARG_ATOM);
+    }
+
+    return build_datetime_from_tm(ctx, tm_res);
 }
 
 static term nif_os_getenv_1(Context *ctx, int argc, term argv[])

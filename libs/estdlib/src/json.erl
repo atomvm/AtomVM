@@ -780,7 +780,7 @@ hex_char(N) -> $A + N - 10.
 %%
 
 -spec encode_map(encode_map(term()), encoder()) -> iodata().
-encode_map(Map, Encoder) ->
+encode_map(Map, Encoder) when is_map(Map) ->
     encode_object(fun maps:next/1, maps:iterator(Map), Encoder).
 
 -spec encode_key_value_list([{term(), term()}], encoder()) -> iodata().

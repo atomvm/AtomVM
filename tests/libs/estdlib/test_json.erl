@@ -506,6 +506,7 @@ test_encode_errors() ->
     ?ASSERT_ERROR(json:encode({a, tuple})),
     ?ASSERT_ERROR(json:encode([{hello, <<"world">>}])),
     ?ASSERT_ERROR(json:encode(#{"hello" => <<"world">>})),
+    ?ASSERT_ERROR(json:encode_map(id(123), fun json:encode_value/2), function_clause),
     ok.
 
 test_roundtrip() ->
@@ -1635,3 +1636,6 @@ test_decode_otp_error_reasons() ->
             error:{unexpected_sequence, <<"\\uD800\\u0041">>} -> ok
         end,
     ok.
+
+id(X) ->
+    X.
