@@ -242,6 +242,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lack of memory
 - Fixed a use-after-free of the exception reason when the heap shrink fails while building a raw
   stacktrace
+- Fixed a VM abort ("Cannot handle out of memory") when a monitored or linked process died with no room left on its heap
 
 ## [0.7.0-beta.0] - 2026-09-28
 
