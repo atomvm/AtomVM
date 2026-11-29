@@ -649,6 +649,7 @@ compile_erlang(test_fun_to_list)
 compile_erlang(maps_nifs)
 
 compile_erlang(test_raw_raise)
+compile_erlang(test_oom_exit_signal)
 
 compile_erlang(test_ets)
 compile_erlang(test_node)
@@ -1222,6 +1223,7 @@ set(erlang_test_beams
     maps_nifs.beam
 
     test_raw_raise.beam
+    test_oom_exit_signal.beam
 
     test_ets.beam
     test_node.beam
