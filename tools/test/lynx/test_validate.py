@@ -3943,6 +3943,207 @@ for {vm, rows} <- [otp: read.("manifest.json")["expected"],
 end
 """
 
+# Pure-Elixir RFC 4648 base64 model without calling :base64 or Base.encode*/decode* on test inputs.
+BASE64_MODEL = """
+[path] = System.argv()
+read = fn name -> JSON.decode!(File.read!(Path.join(path, name))) end
+eval_erl = fn text ->
+  {:ok, tokens, _} = :erl_scan.string(String.to_charlist(text <> "."))
+  {:ok, exprs} = :erl_parse.parse_exprs(tokens)
+  {:value, value, _} = :erl_eval.exprs(exprs, [])
+  value
+end
+
+std_alpha = ~c"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+url_alpha = ~c"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+std_enc = std_alpha |> Enum.with_index() |> Map.new(fn {ch, idx} -> {idx, ch} end)
+url_enc = url_alpha |> Enum.with_index() |> Map.new(fn {ch, idx} -> {idx, ch} end)
+std_dec = std_alpha |> Enum.with_index() |> Map.new()
+url_dec = url_alpha |> Enum.with_index() |> Map.new()
+
+extract_flat_bytes = fn input ->
+  cond do
+    is_binary(input) ->
+      if bit_size(input) |> rem(8) != 0 do
+        :badarg
+      else
+        {:ok, :binary.bin_to_list(input)}
+      end
+    is_list(input) ->
+      walk = fn
+        [], acc, _self -> {:ok, Enum.reverse(acc)}
+        [h | t], acc, self when is_integer(h) and h >= 0 and h <= 255 ->
+          self.(t, [h | acc], self)
+        _, _acc, _self -> :badarg
+      end
+      walk.(input, [], walk)
+    true ->
+      :badarg
+  end
+end
+
+encode_chunks = fn bytes, tbl, pad? ->
+  go = fn
+    [], acc, _self -> IO.iodata_to_binary(Enum.reverse(acc))
+    [a], acc, _self ->
+      c0 = Map.fetch!(tbl, Bitwise.bsr(a, 2))
+      c1 = Map.fetch!(tbl, Bitwise.bsl(Bitwise.band(a, 0x03), 4))
+      chunk = if pad?, do: <<c0, c1, ?=, ?=>>, else: <<c0, c1>>
+      IO.iodata_to_binary(Enum.reverse([chunk | acc]))
+    [a, b], acc, _self ->
+      c0 = Map.fetch!(tbl, Bitwise.bsr(a, 2))
+      c1 = Map.fetch!(tbl, Bitwise.bor(Bitwise.bsl(Bitwise.band(a, 0x03), 4), Bitwise.bsr(b, 4)))
+      c2 = Map.fetch!(tbl, Bitwise.bsl(Bitwise.band(b, 0x0F), 2))
+      chunk = if pad?, do: <<c0, c1, c2, ?=>>, else: <<c0, c1, c2>>
+      IO.iodata_to_binary(Enum.reverse([chunk | acc]))
+    [a, b, c | rest], acc, self ->
+      c0 = Map.fetch!(tbl, Bitwise.bsr(a, 2))
+      c1 = Map.fetch!(tbl, Bitwise.bor(Bitwise.bsl(Bitwise.band(a, 0x03), 4), Bitwise.bsr(b, 4)))
+      c2 = Map.fetch!(tbl, Bitwise.bor(Bitwise.bsl(Bitwise.band(b, 0x0F), 2), Bitwise.bsr(c, 6)))
+      c3 = Map.fetch!(tbl, Bitwise.band(c, 0x3F))
+      self.(rest, [<<c0, c1, c2, c3>> | acc], self)
+  end
+  go.(bytes, [], go)
+end
+
+decode_octets = fn octets ->
+  go = fn
+    [], acc, _self -> IO.iodata_to_binary(Enum.reverse(acc))
+    [q0, q1], acc, _self ->
+      b0 = Bitwise.bor(Bitwise.bsl(q0, 2), Bitwise.bsr(q1, 4))
+      IO.iodata_to_binary(Enum.reverse([<<b0>> | acc]))
+    [q0, q1, q2], acc, _self ->
+      b0 = Bitwise.bor(Bitwise.bsl(q0, 2), Bitwise.bsr(q1, 4))
+      b1 = Bitwise.bor(Bitwise.bsl(Bitwise.band(q1, 0x0F), 4), Bitwise.bsr(q2, 2))
+      IO.iodata_to_binary(Enum.reverse([<<b0, b1>> | acc]))
+    [q0, q1, q2, q3 | rest], acc, self ->
+      b0 = Bitwise.bor(Bitwise.bsl(q0, 2), Bitwise.bsr(q1, 4))
+      b1 = Bitwise.bor(Bitwise.bsl(Bitwise.band(q1, 0x0F), 4), Bitwise.bsr(q2, 2))
+      b2 = Bitwise.bor(Bitwise.bsl(Bitwise.band(q2, 0x03), 6), q3)
+      self.(rest, [<<b0, b1, b2>> | acc], self)
+  end
+  go.(octets, [], go)
+end
+
+parse_opts = fn opts ->
+  if not is_map(opts) do
+    :badarg
+  else
+    pad? = Map.get(opts, :padding, true) !== false
+    url? = Map.get(opts, :mode, :standard) === :urlsafe
+    {:ok, pad?, url?}
+  end
+end
+
+encode_model = fn input, opts, return_binary ->
+  with {:ok, pad?, url?} <- parse_opts.(opts),
+       {:ok, bytes} <- extract_flat_bytes.(input) do
+    tbl = if url?, do: url_enc, else: std_enc
+    bin = encode_chunks.(bytes, tbl, pad?)
+    {:ok, (if return_binary, do: bin, else: :binary.bin_to_list(bin))}
+  else
+    _ -> {:exception, :error, :badarg}
+  end
+end
+
+decode_model = fn input, opts, return_binary ->
+  with {:ok, req_pad?, url?} <- parse_opts.(opts),
+       {:ok, bytes} <- extract_flat_bytes.(input) do
+    len = length(bytes)
+    if len == 0 do
+      {:ok, (if return_binary, do: <<>>, else: [])}
+    else
+      rev = Enum.reverse(bytes)
+      eq_count = case rev do
+        [?=, ?= | _] -> 2
+        [?= | _] -> 1
+        _ -> 0
+      end
+      n = len - eq_count
+      rem4 = rem(n, 4)
+      bad_pad? =
+        rem4 == 1 or
+          (rem4 == 0 and eq_count != 0) or
+          (rem4 == 3 and eq_count > 1) or
+          (req_pad? and rem(len, 4) != 0)
+      if bad_pad? do
+        {:exception, :error, :badarg}
+      else
+        tbl = if url?, do: url_dec, else: std_dec
+        data_bytes = Enum.take(bytes, n)
+        res = Enum.reduce_while(data_bytes, [], fn ch, acc ->
+          case Map.fetch(tbl, ch) do
+            {:ok, q} -> {:cont, [q | acc]}
+            :error -> {:halt, :badarg}
+          end
+        end)
+        case res do
+          :badarg -> {:exception, :error, :badarg}
+          rev_q ->
+            bin = decode_octets.(Enum.reverse(rev_q))
+            {:ok, (if return_binary, do: bin, else: :binary.bin_to_list(bin))}
+        end
+      end
+    end
+  else
+    _ -> {:exception, :error, :badarg}
+  end
+end
+
+cases = read.("cases.json")
+expected = Enum.map(cases, fn c ->
+  [op, mode, off_text, inp_text, extra_text] = c["base64_ops"]
+  offset = eval_erl.(off_text)
+  raw_in = eval_erl.(inp_text)
+  input = case mode do
+    "seq_bin" ->
+      {s, e} = raw_in
+      if s > e, do: <<>>, else: (for x <- s..e, into: <<>>, do: <<Bitwise.band(x, 255)::8>>)
+    _ -> raw_in
+  end
+  extra = eval_erl.(extra_text)
+  opts = case op do
+    "encode_1" -> %{}
+    "encode_to_string_1" -> %{}
+    "decode_1" -> %{}
+    "decode_to_string_1" -> %{}
+    _ -> extra
+  end
+  raw_outcome = case op do
+    "encode_1" -> encode_model.(input, opts, true)
+    "encode_2" -> encode_model.(input, opts, true)
+    "encode_to_string_1" -> encode_model.(input, opts, false)
+    "encode_to_string_2" -> encode_model.(input, opts, false)
+    "decode_1" -> decode_model.(input, opts, true)
+    "decode_2" -> decode_model.(input, opts, true)
+    "decode_to_string_1" -> decode_model.(input, opts, false)
+    "decode_to_string_2" -> decode_model.(input, opts, false)
+  end
+  outcome = case mode do
+    "err_class" ->
+      case raw_outcome do
+        {:ok, _} = ok -> ok
+        {:exception, cls, _} -> {:raised, cls}
+      end
+    _ -> raw_outcome
+  end
+  {:ok, {outcome, input, offset, extra, {:captured, input, offset, extra, <<5::3>>}}}
+end)
+
+for {vm, rows} <- [otp: read.("manifest.json")["expected"],
+                   atomvm: Enum.map(read.("actuals.json"), fn row ->
+                     "ok" = row["status"]
+                     row["value"]
+                   end)] do
+  true = length(rows) === length(expected)
+  failures = Enum.zip([cases, expected, rows]) |> Enum.filter(fn {_c, want, row} ->
+    :erlang.binary_to_term(Base.decode64!(row)) !== want
+  end)
+  if failures !== [], do: raise(inspect({vm, failures}, limit: 10))
+  IO.puts("#{vm}: #{length(rows)} independent base64 contracts")
+end
+"""
+
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = Path(__file__).with_name("validate.py")
@@ -4777,6 +4978,26 @@ class ValidationTests(unittest.TestCase):
                     self.assertEqual([c["float_conv"] for c in saved],
                                      [c["float_conv"] for c in cases])
                     check = subprocess.run(["elixir", "-e", FLOAT_CONV_MODEL, str(output)],
+                                           capture_output=True, text=True, timeout=30)
+                    self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_base64_ops_and_replay(self):
+        selected = [case for case in lean_runtime.cases() if "base64_ops" in case]
+        self.assertEqual(len(selected), 697)
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source = work / "input.json"
+            for name, cases in [("all", selected), ("replay", selected[::-11])]:
+                with self.subTest(name=name):
+                    source.write_text(json.dumps(cases))
+                    output = work / name
+                    self.assertEqual(self.invoke(output, "--replay", source),
+                                     {"laws": 0, "passed": len(cases), "failed": 0,
+                                      "unverified": 0, "uncovered": 0})
+                    saved = json.loads((output / "cases.json").read_text())
+                    self.assertEqual([c["base64_ops"] for c in saved],
+                                     [c["base64_ops"] for c in cases])
+                    check = subprocess.run(["elixir", "-e", BASE64_MODEL, str(output)],
                                            capture_output=True, text=True, timeout=30)
                     self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
 
@@ -7294,7 +7515,7 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
 
     def test_remaining_behavioral_probes_have_independent_oracles(self):
-        self.assertEqual(len(lean_runtime.cases()), 18455)
+        self.assertEqual(len(lean_runtime.cases()), 19152)
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             source = work / "behavioral_oracles.json"

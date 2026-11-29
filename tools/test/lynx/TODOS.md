@@ -936,25 +936,50 @@ inputs, embedded-NUL truncation, `{decimals, N}` binary halfways (`0.1` at
 older-host harness, Lean fixture laws and embedded/32-bit/float32 targets
 remain outside this batch.
 
+### Base64 (`base64`)
+
+- [x] Add 697 direct recipes covering all 8 exported RFC 4648 C NIFs
+  (`encode/1,2`, `encode_to_string/1,2`, `decode/1,2`, `decode_to_string/1,2`)
+  via `tools/test/lynx/base64_ops.erl`, preserving all 18,455 preceding
+  recipes (total 19,152). Keep `expected_failures.json` (`192` expected
+  failures) unchanged.
+- [x] Check `#{mode => standard | urlsafe, padding => true | false}` and
+  option-map fallback, `63..256`-byte refc binaries (`seq_bin`), partial
+  single-`=` and unpadded decoding under `padding => false`, non-zero trailing
+  padding bits, malformed trailing-`=` rejection, cross-alphabet rejection,
+  negative/bigint list elements, invalid option/input exceptions (`copy` and
+  `err_class`), bit offsets `0..7`, and GC retention.
+- [x] Fix `base64_decode` trailing-`=` validation and `dst_size` calculation in
+  `src/libAtomVM/nifs.c` under `#{padding => false}`, with extended regressions
+  in `tests/erlang_tests/test_base64.erl` and a `CHANGELOG.md` entry; preserve
+  before-fix failure logs.
+- [x] Match 697/697 in interpreter and AArch64 precompiled modes, plus 104/104
+  in reordered JIT replay (`--jobs 4 --timeout 180`) covering all 8 NIFs, all
+  4 modes (`copy`/`seq_bin`/`err_class`/`bit_slice` `0..7`), partial/malformed
+  `=` padding, non-zero trailing bits, option fallback, and bigint list
+  elements.
+- [x] Check complete observations against pure-Elixir RFC 4648 `BASE64_MODEL`
+  without calling `:base64` or `Base.encode*`/`Base.url_*` on test inputs,
+  validate cross-mode equality (`native=697`, `jit=104`) and reject sixteen
+  wrong-result controls.
+- [x] Match all 697 observer-only host controls on OTP `27.3.4.12`/`28.3.1`/
+  `29.1.3`; pass `test_base64` on those hosts and all three AtomVM modes plus
+  full `./build/tests/test-erlang` (`Success.`), alongside targeted CLI checks
+  (`Ran 4 tests in 251.423s -> OK`).
+
+See [PLAN.md](PLAN.md#base64-base64) for evidence and limits. Nested iolist
+acceptance, byte-list elements `> 255`, whitespace rejection in `decode/1,2`,
+uniform `error:badarg` vs OTP internal error reasons, `mime_decode*` omissions,
+full runtime corpus, full CLI/JIT matrices, complete older-host harness, Lean
+fixture laws and embedded/32-bit/float32 targets remain outside this batch.
+
 ## Remaining supported-behavior coverage gaps
 
 Audit of the current supported, deterministic runtime surface beyond completed
-batches (`erlang` integer/atom/float conversions and `string` are already
-covered above):
+batches (`erlang` integer/atom/float conversions, `string` and `base64` are
+already covered above):
 
-### 1. Base64 (`base64`: 8 C NIFs)
-
-- [ ] Cover `encode/1,2`, `encode_to_string/1,2`, `decode/1,2` and
-  `decode_to_string/1,2` (`libs/estdlib/src/base64.erl`, `src/libAtomVM/nifs.c`;
-  currently only sparse `/1` calls, zero `/2` option coverage and no
-  independent oracle).
-- [ ] Exercise `#{mode => standard | urlsafe, padding => true | false}`, option
-  map/key/value validation, padded vs unpadded decoding, non-zero trailing
-  padding bits, cross-alphabet rejection, iolist/bigint elements, and bit
-  offsets `0..7`, leaving documented whitespace and `mime_decode*` omissions
-  excluded.
-
-### 2. Binary matching (`binary:match/2,3`)
+### 1. Binary matching (`binary:match/2,3`)
 
 - [ ] Cover `binary:match/2,3` (`nif_binary_match` in `src/libAtomVM/nifs.c`;
   currently 1 ref, the last remaining uncovered `binary` C NIF).
@@ -962,7 +987,7 @@ covered above):
   single vs pattern-list matching, earliest/longest overlap precedence, empty
   patterns, invalid options, and bit-sliced binaries (`0..7`).
 
-### 3. Tuple manipulation NIFs (`erlang`: 6 C NIFs)
+### 2. Tuple manipulation NIFs (`erlang`: 6 C NIFs)
 
 - [ ] Cover `make_tuple/2`, `insert_element/3`, `delete_element/2`,
   `setelement/3`, `tuple_to_list/1` and `list_to_tuple/1` (`src/libAtomVM/nifs.c`;
@@ -971,7 +996,7 @@ covered above):
 - [ ] Exercise zero-element tuples, index bounds (`0`, `N + 1`, negative and
   bigint indices), improper lists, and boxed/sub-binary retention across GC.
 
-### 4. Deterministic `crypto` APIs and `erlang:md5/1`
+### 3. Deterministic `crypto` APIs and `erlang:md5/1`
 
 - [ ] Cover deterministic exports in `libs/estdlib/src/crypto.erl` and
   `src/libAtomVM/otp_crypto.c` (0/27 `crypto` exports and 0 refs for
@@ -982,7 +1007,7 @@ covered above):
   validation edges). Keep non-deterministic key/random generation
   (`strong_rand_bytes/1`, `generate_key/2`) excluded or capability-gated.
 
-### 5. Zero-coverage pure `estdlib` and C-NIF modules
+### 4. Zero-coverage pure `estdlib` and C-NIF modules
 
 - [ ] `filename` (0/9 exports): `basename/1,2`, `dirname/1`, `extension/1`,
   `join/1,2`, `rootname/1,2` and `split/1`.
@@ -994,7 +1019,7 @@ covered above):
   `libm` ULP tolerance.
 - [ ] `zlib:compress/1` (0/1 export): roundtrip and invalid-input validation.
 
-### 6. Thinly covered modules without dedicated batches or oracles
+### 5. Thinly covered modules without dedicated batches or oracles
 
 - [ ] `maps`: remaining 6/34 unreferenced exports (`new/0`, `values/1`,
   `update_with/3,4`, `with/2` and `without/2`).

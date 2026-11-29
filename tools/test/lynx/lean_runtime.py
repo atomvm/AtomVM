@@ -5328,6 +5328,199 @@ def cases():
     ]:
         float_probe("binary_to_float_1", bad_bin)
 
+    # RFC 4648 base64 NIFs: encode/1,2, encode_to_string/1,2, decode/1,2,
+    # decode_to_string/1,2 (excluding documented iolist/whitespace/>255 extensions).
+    b64_seen = set()
+
+    def b64_probe(op, inp_text, extra_text="unused", mode="copy", offset=0):
+        expr = f"base64_ops:observe({op},{mode},{offset},{inp_text},{extra_text})"
+        if expr in b64_seen:
+            return
+        b64_seen.add(expr)
+        selected.append({
+            "expression": expr,
+            "otp_extension": "base64_ops",
+            "base64_ops": [op, mode, str(offset), inp_text, extra_text],
+        })
+
+    enc_inputs = [
+        "<<>>", "[]", "<<0>>", "[0]", "<<255>>", "<<1,2,3>>", "[1,2,3]",
+        "<<1,2,3,4>>", "<<1,2,3,4,5>>", "<<251,255>>", "[251,255]",
+        "<<251,239,255>>", "<<\"f\">>", "<<\"fo\">>", "<<\"foo\">>",
+        "<<\"foob\">>", "<<\"fooba\">>", "<<\"foobar\">>", "\"foobar\"",
+        "<<255,223,230,180,76>>", "<<252,112,131,64,138,139>>",
+    ]
+    enc_opts = [
+        "#{}", "#{mode=>standard}", "#{mode=>urlsafe}",
+        "#{padding=>true}", "#{padding=>false}",
+        "#{mode=>standard,padding=>true}", "#{mode=>standard,padding=>false}",
+        "#{mode=>urlsafe,padding=>true}", "#{mode=>urlsafe,padding=>false}",
+        "#{mode=>bogus}", "#{padding=>bogus}", "#{unknown=>1}",
+        "#{mode=>urlsafe,padding=>bogus}", "#{mode=>urlsafe,unknown=>1}",
+    ]
+    for inp in enc_inputs:
+        b64_probe("encode_1", inp)
+        b64_probe("encode_to_string_1", inp)
+    for opt in enc_opts:
+        for inp in ["<<>>", "[]", "<<\"hi\">>", "<<251,255>>", "[251,255]", "<<251,239,255>>", "<<1,2,3,4>>", "<<1,2,3,4,5>>"]:
+            b64_probe("encode_2", inp, opt)
+            b64_probe("encode_to_string_2", inp, opt)
+
+    for end_b in [62, 63, 64, 65, 95, 96, 97, 255]:
+        spec = f"{{0,{end_b}}}"
+        b64_probe("encode_1", spec, mode="seq_bin")
+        b64_probe("encode_to_string_1", spec, mode="seq_bin")
+        b64_probe("encode_2", spec, "#{mode=>urlsafe,padding=>false}", mode="seq_bin")
+        b64_probe("encode_to_string_2", spec, "#{mode=>urlsafe,padding=>false}", mode="seq_bin")
+
+    dec_valid = [
+        ("<<>>", "#{}"), ("[]", "#{}"),
+        ("<<\"Zg==\">>", "#{}"), ("\"Zg==\"", "#{}"),
+        ("<<\"Zm8=\">>", "#{}"), ("<<\"Zm9v\">>", "#{}"),
+        ("<<\"Zm9vYg==\">>", "#{}"), ("<<\"Zm9vYmE=\">>", "#{}"),
+        ("<<\"Zm9vYmFy\">>", "#{}"), ("\"Zm9vYmFy\"", "#{}"),
+        ("<<\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\">>", "#{mode=>standard}"),
+        ("\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\"", "#{mode=>standard}"),
+        ("<<\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_\">>", "#{mode=>urlsafe}"),
+        ("\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_\"", "#{mode=>urlsafe}"),
+        ("<<\"--__\">>", "#{mode=>urlsafe}"), ("\"--__\"", "#{mode=>urlsafe}"),
+        ("<<\"++//\">>", "#{mode=>standard}"), ("\"++//\"", "#{mode=>standard}"),
+        ("<<\"_9_mtEw=\">>", "#{mode=>urlsafe}"), ("<<\"_9_mtEw\">>", "#{mode=>urlsafe,padding=>false}"),
+        ("<<\"AA==\">>", "#{padding=>true}"), ("<<\"AA==\">>", "#{padding=>false}"),
+        ("<<\"AA==\">>", "#{padding=>bogus}"), ("<<\"AAAA\">>", "#{mode=>bogus}"),
+        ("<<\"AAAA\">>", "#{unknown=>1}"),
+    ]
+    for inp, opt in dec_valid:
+        if opt == "#{}":
+            b64_probe("decode_1", inp)
+            b64_probe("decode_to_string_1", inp)
+        b64_probe("decode_2", inp, opt)
+        b64_probe("decode_to_string_2", inp, opt)
+
+    # Partial single-'=' padding under padding => false, plus unpadded & non-zero trailing padding bits
+    partial_unpad = [
+        ("<<\"AA\">>", "#{padding=>false}"),
+        ("<<\"AA=\">>", "#{padding=>false}"),
+        ("\"/x\"", "#{padding=>false}"),
+        ("\"/x=\"", "#{padding=>false}"),
+        ("<<\"/x\">>", "#{padding=>false}"),
+        ("<<\"/x=\">>", "#{padding=>false}"),
+        ("<<\"/x==\">>", "#{padding=>false}"),
+        ("<<\"/xA\">>", "#{padding=>false}"),
+        ("<<\"/xA=\">>", "#{padding=>false}"),
+        ("<<\"_x\">>", "#{mode=>urlsafe,padding=>false}"),
+        ("<<\"_x=\">>", "#{mode=>urlsafe,padding=>false}"),
+        ("<<\"AQIDBA\">>", "#{padding=>false}"),
+        ("<<\"AQIDBA=\">>", "#{padding=>false}"),
+        ("\"AQIDBA=\"", "#{padding=>false}"),
+        ("<<\"AQIDBAU\">>", "#{padding=>false}"),
+        ("<<\"AQIDBAU=\">>", "#{padding=>false}"),
+        ("<<\"AAAAAA=\">>", "#{padding=>false}"),
+        ("<<\"AB==\">>", "#{}"),
+        ("<<\"AB\">>", "#{padding=>false}"),
+        ("<<\"AP==\">>", "#{}"),
+        ("<<\"/9==\">>", "#{}"),
+        ("<<\"//==\">>", "#{}"),
+        ("<<\"AAB=\">>", "#{}"),
+        ("<<\"AAB\">>", "#{padding=>false}"),
+        ("<<\"AAD=\">>", "#{}"),
+        ("<<\"///=\">>", "#{}"),
+        ("<<\"__==\">>", "#{mode=>urlsafe}"),
+        ("<<\"___=\">>", "#{mode=>urlsafe}"),
+        ("<<\"-_=\">>", "#{mode=>urlsafe,padding=>false}"),
+    ]
+    for inp, opt in partial_unpad:
+        if opt == "#{}":
+            b64_probe("decode_1", inp)
+            b64_probe("decode_to_string_1", inp)
+        b64_probe("decode_2", inp, opt)
+        b64_probe("decode_to_string_2", inp, opt)
+
+    # Exact error:badarg decode controls (identical on OTP 27/28/29 and AtomVM)
+    for inp, opt in [
+        ("<<\"++//\">>", "#{mode=>urlsafe}"), ("\"++//\"", "#{mode=>urlsafe}"),
+        ("<<\"++//\">>", "#{mode=>urlsafe,padding=>false}"),
+        ("<<\"AAA+\">>", "#{mode=>urlsafe}"), ("<<\"AAA/\">>", "#{mode=>urlsafe}"),
+        ("<<\"--__\">>", "#{mode=>standard}"), ("\"--__\"", "#{mode=>standard}"),
+        ("<<\"--__\">>", "#{}"), ("<<\"--__\">>", "#{mode=>bogus}"),
+        ("<<\"AAA-\">>", "#{mode=>standard}"), ("<<\"AAA_\">>", "#{mode=>standard}"),
+        ("<<\"!!!!\">>", "#{}"), ("\"!!!!\"", "#{}"),
+        ("<<\"!!!!\">>", "#{padding=>false}"), ("<<\"AA!A\">>", "#{}"),
+        ("<<\"AA=A\">>", "#{}"), ("\"AA=A\"", "#{}"),
+        ("<<\"AA=A\">>", "#{padding=>false}"),
+        ("<<\"=AAA\">>", "#{}"), ("\"=AAA\"", "#{}"),
+        ("<<\"A!A=\">>", "#{}"), ("<<\"!A==\">>", "#{}"),
+        ("<<\"AAA\",128>>", "#{padding=>false}"), ("<<\"AAA\",255>>", "#{padding=>false}"),
+    ]:
+        if opt == "#{}":
+            b64_probe("decode_1", inp)
+        b64_probe("decode_2", inp, opt)
+
+    # Negative / bigint list elements raise error:badarg identically across all 8 ops
+    for bad_int in ["[-1]", "[18446744073709551616]", "[-18446744073709551616]"]:
+        for op in ["encode_1", "encode_to_string_1", "decode_1", "decode_to_string_1"]:
+            b64_probe(op, bad_int)
+        for op in ["encode_2", "encode_to_string_2", "decode_2", "decode_to_string_2"]:
+            b64_probe(op, bad_int, "#{}")
+
+    # Exception-class controls (documented uniform error:badarg on AtomVM vs OTP internal reasons)
+    for inp, opt in [
+        ("<<\"=\">>", "#{padding=>false}"), ("<<\"==\">>", "#{padding=>false}"),
+        ("<<\"===\">>", "#{padding=>false}"), ("<<\"====\">>", "#{padding=>false}"),
+        ("<<\"A=\">>", "#{padding=>false}"), ("<<\"A==\">>", "#{padding=>false}"),
+        ("<<\"A===\">>", "#{padding=>false}"), ("<<\"AAAA=\">>", "#{padding=>false}"),
+        ("<<\"AAAA==\">>", "#{padding=>false}"), ("<<\"AAAAA=\">>", "#{padding=>false}"),
+        ("<<\"/xA==\">>", "#{padding=>false}"), ("<<\"AA===\">>", "#{padding=>false}"),
+        ("<<\"AA==AA==\">>", "#{padding=>false}"),
+        ("\"==\"", "#{padding=>false}"), ("\"A=\"", "#{padding=>false}"),
+        ("\"A==\"", "#{padding=>false}"), ("\"AAAA==\"", "#{padding=>false}"),
+        ("<<\"AA\">>", "#{}"), ("<<\"AAA\">>", "#{}"),
+        ("<<\"AQIDBA\">>", "#{padding=>true}"), ("<<\"AQIDBAU\">>", "#{padding=>true}"),
+        ("<<\"AA\">>", "#{padding=>bogus}"), ("<<\"AQIDBA=\">>", "#{padding=>true}"),
+        ("<<\"A\">>", "#{padding=>false}"), ("<<\"A\">>", "#{}"),
+        ("<<\"!=\">>", "#{padding=>false}"), ("<<\"AA!=\">>", "#{padding=>true}"),
+        ("<<0,0>>", "#{padding=>false}"), ("<<\"AA\",0>>", "#{padding=>false}"),
+    ]:
+        if opt == "#{}":
+            b64_probe("decode_1", inp, mode="err_class")
+        b64_probe("decode_2", inp, opt, mode="err_class")
+        b64_probe("decode_to_string_2", inp, opt, mode="err_class")
+
+    for inp, opt in [
+        ("<<\"++//\">>", "#{mode=>urlsafe}"), ("\"++//\"", "#{mode=>urlsafe}"),
+        ("<<\"--__\">>", "#{mode=>standard}"), ("\"--__\"", "#{mode=>standard}"),
+        ("<<\"!!!!\">>", "#{}"), ("\"!!!!\"", "#{}"),
+        ("<<\"AA=A\">>", "#{}"), ("\"AA=A\"", "#{}"),
+    ]:
+        if opt == "#{}":
+            b64_probe("decode_to_string_1", inp, mode="err_class")
+        b64_probe("decode_to_string_2", inp, opt, mode="err_class")
+
+    for bad_in in ["foo", "123", "{}", "<<1:1>>", "<<\"AA\",1:1>>"]:
+        for op in ["encode_1", "encode_to_string_1", "decode_1", "decode_to_string_1"]:
+            b64_probe(op, bad_in, mode="err_class")
+        for op in ["encode_2", "encode_to_string_2", "decode_2", "decode_to_string_2"]:
+            b64_probe(op, bad_in, "#{}", mode="err_class")
+    for bad_opt in ["not_a_map", "[]", "1"]:
+        for op in ["encode_2", "encode_to_string_2"]:
+            b64_probe(op, "<<\"hi\">>", bad_opt, mode="err_class")
+        for op in ["decode_2", "decode_to_string_2"]:
+            b64_probe(op, "<<\"aGk=\">>", bad_opt, mode="err_class")
+
+    # Bit-sliced binary inputs across all 8 bit offsets 0..7
+    for off in range(8):
+        b64_probe("encode_1", "<<\"abc\">>", mode="bit_slice", offset=off)
+        b64_probe("encode_2", "<<251,255>>", "#{mode=>urlsafe,padding=>false}", mode="bit_slice", offset=off)
+        b64_probe("encode_to_string_1", "<<\"hi\">>", mode="bit_slice", offset=off)
+        b64_probe("encode_to_string_2", "<<251,255>>", "#{mode=>urlsafe}", mode="bit_slice", offset=off)
+        b64_probe("decode_1", "<<\"YWJj\">>", mode="bit_slice", offset=off)
+        b64_probe("decode_2", "<<\"-_8\">>", "#{mode=>urlsafe,padding=>false}", mode="bit_slice", offset=off)
+        b64_probe("decode_2", "<<\"/x=\">>", "#{padding=>false}", mode="bit_slice", offset=off)
+        b64_probe("decode_to_string_1", "<<\"YWJj\">>", mode="bit_slice", offset=off)
+        b64_probe("decode_to_string_2", "<<\"-_8\">>", "#{mode=>urlsafe,padding=>false}", mode="bit_slice", offset=off)
+    b64_probe("encode_1", "<<>>", mode="bit_slice", offset=3)
+    b64_probe("decode_1", "<<>>", mode="bit_slice", offset=3)
+
     return selected
 
 

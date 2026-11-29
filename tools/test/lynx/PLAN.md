@@ -16,7 +16,7 @@ runner semantics in [README.md](README.md).
   latest upstream refresh below.
 - `fixtures.py` selects 2,351 calls with metadata for all 203 exports in 13
   translation-fixture modules. This is direct-call coverage, not branch coverage.
-- `lean_runtime.py` selects 18,455 public-behavior recipes inspired by Lean tests
+- `lean_runtime.py` selects 19,152 public-behavior recipes inspired by Lean tests
   and upstream examples (`377` of `478` Lean test sites across all 28 files). Source
   attribution is not an assertion of theorem premises or proof coverage.
 - `--lynx` freshly checks nine fixture laws. Nineteen finite instances require
@@ -41,6 +41,77 @@ and `Modules/PersistentTerm.lean`. New model files do not imply runtime support:
 `persistent_term` remains an observed API gap. Local `erlang:exit_signal/2` is
 implemented with the separate regression and differential batch below.
 Fixture validation does not establish complete runtime-model support.
+
+## Base64 (`base64`)
+
+Add 697 direct recipes for all 8 exported RFC 4648 C NIFs in `base64`
+(`encode/1,2`, `encode_to_string/1,2`, `decode/1,2`, and `decode_to_string/1,2`)
+via standalone helper `base64_ops:observe/5`, preserving all 18,455 preceding
+recipes and metadata; total 19,152. Fixture counts and Lean attribution are
+unchanged; no new APIs or Lean proofs are added.
+
+- Check `encode/1,2` and `encode_to_string/1,2` across empty inputs (`<<>>`,
+  `[]`), binary and flat byte-list inputs across `len % 3`, `63..256`-byte
+  refc payloads (`seq_bin`), `#{mode => standard | urlsafe, padding => true |
+  false}` and OTP-compatible unknown/bogus option fallback, bit-sliced binaries
+  (`0..7`), negative/bigint list elements, invalid inputs, and explicit GC
+  retention.
+- Check `decode/1,2` and `decode_to_string/1,2` across RFC 4648 standard and
+  urlsafe alphabets, partial single-`=` padding (`<<"AA=">>`, `<<"/x=">>`,
+  `<<"AQIDBA=">>`, `<<"AAAAAA=">>`) and unpadded decoding under
+  `#{padding => false}`, non-zero trailing padding bits (`<<"AB==">>`,
+  `<<"AAB=">>`, `<<"//==">>`), invalid trailing-`=` sequences (`<<"=">>`,
+  `<<"==">>`, `<<"A=">>`, `<<"AAAA==">>`, `<<"AAAAA=">>`), cross-alphabet and
+  invalid-character rejection, bit-sliced binaries (`0..7`), negative/bigint
+  list elements, and invalid option maps via `copy` (`error:badarg`) and
+  `err_class` (`{raised, error}`).
+- `BASE64_MODEL` implements RFC 4648 Section 4 and Section 5 bit-level
+  encoding/decoding, option-map fallback, flat byte-list validation, and exact
+  trailing-`=` rules directly in pure Elixir without calling `:base64` or
+  `Base.encode*`/`Base.url_*` on test inputs, checking complete observations on
+  both VMs.
+- **Resolved runtime defect (kept cleanly separable):** probing exposed a defect
+  in `base64_decode` (`src/libAtomVM/nifs.c`): under `#{padding => false}`,
+  `dst_size = ((src_size + 3) / 4) * 3 - pad` and incomplete validation accepted
+  invalid trailing-`=` inputs (e.g. `<<"==">>`, `<<"A=">>`, `<<"AAAA==">>`) and
+  emitted an extra zero byte on valid partial single-`=` inputs (e.g.
+  `<<"/x=">>` -> `<<255, 16>>`, `<<"AA=">>` -> `<<0, 0>>`). Computed exact
+  `n = src_size - explicit_pad`, `rem = n % 4`, rejected invalid `rem`/padding
+  counts (`rem == 1`, `rem == 0 && explicit_pad != 0`, `rem == 3 &&
+  explicit_pad > 1`), and sized `dst_size = (n / 4) * 3 + (rem == 0 ? 0 :
+  rem - 1)`. Extended `tests/erlang_tests/test_base64.erl` (`test_padding_edge_cases/0`
+  and `expect_badarg_on_avm/1`, passing OTP `27/28/29` and failing before the
+  fix with `{badmatch,<<0,0>>}` on `build` and `.amp/in/build-native`) alongside
+  a `CHANGELOG.md` entry.
+
+Interpreter and AArch64 precompiled runs each match 697/697 against OTP.
+Reordered on-demand JIT replay (with `--jobs 4 --timeout 180`) matches
+104/104, covering all 8 exported NIFs, all four modes (`copy`, `seq_bin`,
+`err_class`, `bit_slice` offsets `0..7`), partial/malformed `=` padding,
+non-zero trailing padding bits, cross-alphabet rejection, option fallback, and
+bigint list elements, with zero failures or unverified cases. Pure-Elixir
+`BASE64_MODEL` contracts pass on all three VMs (`697/697` interpreter, `697/697`
+precompiled, `104/104` JIT), complete native and JIT observations equal
+interpreter results, and sixteen local wrong-result controls are rejected.
+Observer-only host controls match all 697 OTP reference observations on OTP
+`27.3.4.12`, `28.3.1`, and `29.1.3`. `test_base64` passes on OTP `27/28/29`
+and all three AtomVM modes, and full `./build/tests/test-erlang` passes
+(`Success.`). Targeted CLI tests (`test_base64_ops_and_replay`,
+`test_expected_failures_manifest_and_strict_checking`,
+`test_float_conv_and_replay`, and
+`test_remaining_behavioral_probes_have_independent_oracles`) pass
+(`Ran 4 tests in 251.423s -> OK`).
+
+Inputs, before-fix failure logs, sources, manifests, results, reproducible
+checks and source hashes are saved under `.amp/in/artifacts/lynx-base64/`.
+Documented and intentional runtime extensions/omissions remain outside the
+exact differential batch: AtomVM's nested-iolist acceptance, rejection of
+byte-list elements `> 255` (where OTP wraps), whitespace rejection in
+`decode/1,2`, uniform `error:badarg` vs OTP internal error reasons (covered
+for `class =:= error` via `err_class`), and `mime_decode*` (`libs/estdlib/src/base64.erl`
+`@doc`, existing `expected_failures.json`), alongside the full runtime corpus,
+full CLI/JIT matrices, complete older-host harness, Lean fixture laws and
+embedded/32-bit/float32 targets.
 
 ## Float conversions (`erlang`)
 
