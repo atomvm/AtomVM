@@ -28,7 +28,26 @@ start() ->
     % There are 35 terms available on heap.
     R = ?MODULE:g(34, ?MODULE:f(2)),
     {R} = ?MODULE:g(1, R),
+    ok = test_arity_bounds(),
     0.
+
+test_arity_bounds() ->
+    badarg = fail_make_tuple(16777216, a),
+    badarg = fail_make_tuple(1 bsl 26, a),
+    badarg = fail_make_tuple(1 bsl 32, a),
+    badarg = fail_make_tuple(1 bsl 58, a),
+    badarg = fail_make_tuple(1 bsl 64, a),
+    badarg = fail_make_tuple(-(1 bsl 64), a),
+    badarg = fail_make_tuple(-1, a),
+    badarg = fail_make_tuple(1.0, a),
+    ok.
+
+fail_make_tuple(N, Elem) ->
+    try ?MODULE:g(N, Elem) of
+        Res -> {unexpected, Res}
+    catch
+        error:Reason -> Reason
+    end.
 
 f(N) ->
     erlang:make_tuple(N, hello).

@@ -2346,7 +2346,7 @@ static term nif_erlang_make_tuple_2(Context *ctx, int argc, term argv[])
 
     avm_int_t count_elem = term_to_int(argv[0]);
 
-    if (UNLIKELY(count_elem < 0)) {
+    if (UNLIKELY((count_elem < 0) || (count_elem > ((1 << 24) - 1)))) {
         RAISE_ERROR(BADARG_ATOM);
     }
 
@@ -2414,7 +2414,7 @@ static term nif_erlang_delete_element_2(Context *ctx, int argc, term argv[])
 
     int old_tuple_size = term_get_tuple_arity(argv[1]);
 
-    if (UNLIKELY((delete_index > old_tuple_size) || (delete_index < 0))) {
+    if (UNLIKELY((delete_index >= old_tuple_size) || (delete_index < 0))) {
         RAISE_ERROR(BADARG_ATOM);
     }
 
