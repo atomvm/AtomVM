@@ -16,7 +16,7 @@ runner semantics in [README.md](README.md).
   latest upstream refresh below.
 - `fixtures.py` selects 2,351 calls with metadata for all 203 exports in 13
   translation-fixture modules. This is direct-call coverage, not branch coverage.
-- `lean_runtime.py` selects 20,031 public-behavior recipes inspired by Lean tests
+- `lean_runtime.py` selects 20,597 public-behavior recipes inspired by Lean tests
   and upstream examples (`377` of `478` Lean test sites across all 28 files). Source
   attribution is not an assertion of theorem premises or proof coverage.
 - `--lynx` freshly checks nine fixture laws. Nineteen finite instances require
@@ -41,6 +41,88 @@ and `Modules/PersistentTerm.lean`. New model files do not imply runtime support:
 `persistent_term` remains an observed API gap. Local `erlang:exit_signal/2` is
 implemented with the separate regression and differential batch below.
 Fixture validation does not establish complete runtime-model support.
+
+## Zero-coverage pure `estdlib` and C-NIF modules (`filename`, `io_lib`, `math`, `zlib:compress/1`)
+
+Add 566 direct recipes (`150` `filename_ops` + `176` `io_lib_ops` + `208`
+`math_ops` + `32` `zlib_ops` gated via `requires_zlib` in `validate.py` when
+`WITH_ZLIB` is unset) covering all 43 exports across the four zero-coverage
+modules (`9` in `filename`: `basename/1,2`, `dirname/1`, `extension/1`,
+`join/1,2`, `rootname/1,2`, `split/1`; `10` in `io_lib`: `format/2`, `fwrite/2`,
+`write/1`, `write_atom/1`, `write_binary/3`, `write_string/1,2`,
+`chars_length/1`, `latin1_char_list/1`, `printable_list/1`; `23` in `math`:
+`pi/0` and all 22 C NIFs `cos/1`, `acos/1`, `acosh/1`, `asin/1`, `asinh/1`,
+`atan/1`, `atan2/2`, `atanh/1`, `ceil/1`, `cosh/1`, `exp/1`, `floor/1`,
+`fmod/2`, `log/1`, `log10/1`, `log2/1`, `pow/2`, `sin/1`, `sinh/1`, `sqrt/1`,
+`tan/1`, `tanh/1`; and `zlib:compress/1`) via standalone helpers
+`filename_ops:observe/2`, `io_lib_ops:observe/2`, `math_ops:observe/2`, and
+`zlib_ops:observe/3`, preserving all 20,031 preceding recipes and metadata;
+total 20,597. Fixture counts, `expected_failures.json` (`192`), and Lean
+attribution (`377/478`) are unchanged.
+
+- **Independent pure-Elixir oracles (`FILENAME_OPS_MODEL`, `IO_LIB_OPS_MODEL`,
+  `MATH_OPS_MODEL`, `ZLIB_OPS_MODEL` in `test_validate.py`):** never call
+  `:filename`, `Path`, `:io_lib`, `:io`, `:math`, or `:zlib`:
+  - `FILENAME_OPS_MODEL` checks all 9 path operations across empty, root,
+    redundant/trailing slashes, dotfiles, `.` / `..`, `join` absolute override,
+    `rootname`/`basename` whole-component/slash-extension rules, and invalid
+    non-list `function_clause` boundaries.
+  - `IO_LIB_OPS_MODEL` checks all 10 functions across format controls (`~s`,
+    `~ts`, `~p`, `~tp`, `~lp`, `~lw`, `~kp`, `~kw`, `~lkp`, `~klp`, `~w`, `~c`,
+    `~tc`, `~B`, `~b`, `~#`, `~+`, `~e`, `~f`, `~g`, `~n`, `~3n`, `~~`, `~3~`,
+    `~i`), short floats, improper lists, improper binary tails, `write_atom/1`
+    keywords/escapes/Latin-1 rules, `write_binary/3` depth/char-limit/bitstrings,
+    `write_string/1,2`, `chars_length/1`, `latin1_char_list/1`, and
+    `printable_list/1` (`printable_range()`-independent inputs).
+  - `MATH_OPS_MODEL` checks 64-bit IEEE-754 big-endian binary encoding (`-0.0`
+    vs `+0.0` preserved), exact equality (`ulp = 0`) on `pi/0`, `ceil`, `floor`,
+    `fmod`, zero/sign quadrants in `atan2`, exact domain/overflow `badarith`, and
+    `badarg` in unary and both binary arg positions, and `<= 4` ULP tolerance
+    using 1,280-bit Payne-Hanek trig reduction and Taylor/Newton-Raphson
+    evaluation for transcendentals (portable across Apple `libm` and Linux glibc
+    `libm`).
+  - `ZLIB_OPS_MODEL` checks invalid-input `badarg` errors and independently
+    verifies every compressed binary via RFC 1950 CMF/FLG framing, pure-Elixir
+    RFC 1951 INFLATE (stored, fixed Huffman, and dynamic Huffman blocks) against
+    exact flattened input bytes, and RFC 1950 Adler-32 checksums, across
+    empty/ASCII/repetitive/all-byte/3.5KB payloads, nested and improper iolists,
+    `part_slice` refc sub-binaries, bit offsets `0..7`, and GC retention.
+- **Resolved stdlib compatibility defects (kept cleanly separable):** probing
+  exposed non-list exception mismatches in `libs/estdlib/src/filename.erl`
+  (missing `is_list` guards raising `badarg` instead of OTP `function_clause`)
+  and multiple OTP compatibility defects in `libs/estdlib/src/io_lib.erl`:
+  `format/2` entry/parse error normalization (`badarg`), stacked `t`/`l`/`k`
+  modifiers, `~n`/`~~` field widths, `~p` negative/positive field widths, short
+  float formatting (`float_to_list(T, [short])`) in `~p`/`~w`, improper lists in
+  `~p`/`~w`, improper binary tails in `~s`/`~ts`, negative floats and
+  significant-digit boundaries / precision bounds in `~f`/`~e`/`~g`,
+  `write_atom/1` (empty `''`, `'else'`, escapes/octals, Latin-1 identifiers),
+  `write_binary/3` (`Depth`, `CharLimit`, partial bitstrings),
+  `write_string/1,2` (quotes, backslashes, `\d`/octal escapes, custom quote),
+  `printable_list/1` (`DEL`, C1 controls, UTF-16 surrogates, non-characters),
+  and `chars_length/1` input guards. Added standalone regressions to
+  `tests/libs/estdlib/test_filename.erl` and `tests/libs/estdlib/test_io_lib.erl`
+  (passing OTP `27/28/29`, failing unchanged AtomVM before the fix in
+  `before-fix-regression.log`) and updated `CHANGELOG.md`.
+
+Interpreter (`build`), AArch64 precompiled (`.amp/in/build-native`), and
+on-demand JIT (`.amp/in/build-on-demand`) runs each match 566/566 against OTP
+with zero failures and identical decoded terms across all three execution
+modes. Pure-Elixir `FILENAME_OPS_MODEL`, `IO_LIB_OPS_MODEL`, `MATH_OPS_MODEL`,
+and `ZLIB_OPS_MODEL` contracts pass on all three VMs (`566/566` per VM), and
+all sixteen negative wrong-result controls (`4` per module) are rejected.
+Observer-only host controls match all 566 OTP 29 reference observations across
+OTP `27.3.4.12`, `28.3.1`, and `29.1.3`. Extended `tests/libs/estdlib/test_filename.erl`
+and `tests/libs/estdlib/test_io_lib.erl` pass on OTP `27/28/29` and all three
+AtomVM modes, and full `./build/tests/test-erlang` passes (`Success.`). Scope
+limits: `filename` remains restricted to AtomVM's string-only subset (binary
+paths unsupported), `printable_list/1` / `~tp` avoid `io:printable_range()`
+host-vs-AtomVM default divergence (`latin1` under `-noshell` vs `unicode`), `math`
+bigint inputs stay within AtomVM's 256-bit integer limit, and `float32` /
+embedded targets remain outside this batch.
+
+Evidence, before-fix logs, recipes, manifests, actuals, oracle logs, and
+`matrix-summary.json` are saved under `.amp/in/artifacts/lynx-stdlib-nif/`.
 
 ## Deterministic `crypto` APIs and `erlang:md5/1`
 

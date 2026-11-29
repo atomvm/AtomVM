@@ -472,6 +472,21 @@ separately with extended regressions in `tests/erlang_tests/test_crypto*.erl`
 and `tests/libs/estdlib/test_crypto.erl`; see the batch notes for results and
 limits.
 
+The [Zero-coverage pure `estdlib` and C-NIF modules batch](PLAN.md#zero-coverage-pure-estdlib-and-c-nif-modules-filename-io_lib-math-zlibcompress1)
+adds 566 recipes (`150` `filename_ops` + `176` `io_lib_ops` + `208` `math_ops` +
+`32` `zlib_ops` gated by `WITH_ZLIB`) covering all 43 exports across
+`filename`, `io_lib`, `math`, and `zlib:compress/1` via standalone helpers
+`filename_ops:observe/2`, `io_lib_ops:observe/2`, `math_ops:observe/2`, and
+`zlib_ops:observe/3`, bringing the corpus to 20,597. Independent pure-Elixir
+oracles (never calling `:filename`, `Path`, `:io_lib`, `:io`, `:math`, or
+`:zlib`) check path operations, `io_lib` formatting/writers, 64-bit IEEE-754
+math with `<= 4` ULP transcendental tolerance and exact `-0.0`/boundary/error
+checks, and pure-Elixir RFC 1950/1951 INFLATE + Adler-32 decompression. Probing
+exposed non-list `filename` guard mismatches and `io_lib` compatibility defects,
+fixed separately with extended regressions in `tests/libs/estdlib/test_filename.erl`
+and `tests/libs/estdlib/test_io_lib.erl`; see the batch notes for results and
+limits.
+
 Seed `20261113` matches all 1,000 mixed cases against OTP 29 in both host
 interpreter and aarch64 precompiled execution, including 112 binary sequences
 with 3,497 operations. There are zero failures or unverified references. Thirteen
@@ -1428,6 +1443,9 @@ Additional target and representation modes:
   recipes (streaming hash/MAC, `crypto:mac/4`, AEAD, and streaming ciphers) are
   automatically omitted while the remaining 174 non-PSA `crypto_ops` recipes
   continue to run.
+- zlib disabled (`WITH_ZLIB` / `ZLIB_LIBRARY_RELEASE` unset, e.g. Emscripten):
+  `run.json` records `"with_zlib": false`, and the 32 `requires_zlib` recipes
+  (`zlib:compress/1`) are automatically omitted.
 
 Scheduler interleavings, GC stress, and bare-metal embedded boards remain outside
 the CLI runner. `.github/workflows/lynx-differential.yaml` pins upstream Lynx

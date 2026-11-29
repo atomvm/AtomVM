@@ -5562,6 +5562,1281 @@ for {vm, rows} <- [otp: read.("manifest.json")["expected"],
 end
 """
 
+# Deliberately uses zero calls to :filename or Path.
+FILENAME_OPS_MODEL = r"""
+defmodule PureFilename do
+  defp normalize(chars), do: strip_join_trailing(collapse(chars))
+
+  defp collapse([]), do: []
+  defp collapse([?/, ?/ | rest]), do: collapse([?/ | rest])
+  defp collapse([?/, ?., ?/ | rest]), do: collapse([?/ | rest])
+  defp collapse([c | rest]), do: [c | collapse(rest)]
+
+  defp strip_join_trailing([?/]), do: [?/]
+  defp strip_join_trailing(name), do: strip_trailing(name)
+
+  defp strip_trailing([]), do: []
+  defp strip_trailing([?/]), do: []
+  defp strip_trailing([c | rest]), do: [c | strip_trailing(rest)]
+
+  defp skip_slashes([?/ | rest]), do: skip_slashes(rest)
+  defp skip_slashes(rest), do: rest
+
+  defp take_comp([], acc), do: {acc, []}
+  defp take_comp([?/ | _] = rest, acc), do: {acc, rest}
+  defp take_comp([c | rest], acc), do: take_comp(rest, [c | acc])
+
+  def split([]), do: {:ok, []}
+  def split([?/ | rest]), do: {:ok, [[?/] | split_rel(skip_slashes(rest))]}
+  def split(name) when is_list(name), do: {:ok, split_rel(name)}
+  def split(_), do: {:exception, :error, :function_clause}
+
+  defp split_rel([]), do: []
+  defp split_rel(name) do
+    case take_comp(name, []) do
+      {[], rest} -> split_rel(skip_slashes(rest))
+      {c, []} -> [Enum.reverse(c)]
+      {c, [_ | tail]} -> [Enum.reverse(c) | split_rel(skip_slashes(tail))]
+    end
+  end
+
+  def join([]), do: {:exception, :error, :function_clause}
+  def join([name]) when is_list(name), do: {:ok, normalize(name)}
+  def join([name, r | rest]) when is_list(name) and is_list(r) do
+    joined = case r do
+      [] -> normalize(name)
+      [?/ | _] -> normalize(r)
+      _ -> normalize(name ++ [?/] ++ r)
+    end
+    join([joined | rest])
+  end
+  def join(_), do: {:exception, :error, :function_clause}
+
+  def join(a, []) when is_list(a), do: join([a])
+  def join(a, b) when is_list(a) and is_list(b), do: join([a, b])
+  def join(_, _), do: {:exception, :error, :function_clause}
+
+  def dirname(name) when is_list(name) do
+    case drop_comp(Enum.reverse(name)) do
+      :no_slash -> {:ok, [?.]}
+      [] -> {:ok, [?/]}
+      rev -> {:ok, Enum.reverse(rev)}
+    end
+  end
+  def dirname(_), do: {:exception, :error, :function_clause}
+
+  defp drop_comp([]), do: :no_slash
+  defp drop_comp([?/ | _] = rest), do: skip_slashes(rest)
+  defp drop_comp([_ | rest]), do: drop_comp(rest)
+
+  def basename(name) when is_list(name), do: basename(name, [])
+  def basename(_), do: {:exception, :error, :function_clause}
+
+  def basename(name, ext) when is_list(name) and is_list(ext) do
+    {:ok, do_base(name, ext, [])}
+  end
+  def basename(_, _), do: {:exception, :error, :function_clause}
+
+  defp do_base(ext, ext, tail), do: Enum.reverse(tail)
+  defp do_base([?/], ext, tail), do: do_base([], ext, tail)
+  defp do_base([?/ | rest], ext, _tail), do: do_base(rest, ext, [])
+  defp do_base([c | rest], ext, tail), do: do_base(rest, ext, [c | tail])
+  defp do_base([], _ext, tail), do: Enum.reverse(tail)
+
+  defp ext_len([], _), do: 0
+  defp ext_len([?/ | _], _), do: 0
+  defp ext_len([?., next | _], cons) when next != ?/, do: cons + 1
+  defp ext_len([?.], _), do: 0
+  defp ext_len([?., ?/ | _], _), do: 0
+  defp ext_len([_ | rest], cons), do: ext_len(rest, cons + 1)
+
+  defp ext_split(name) do
+    case ext_len(Enum.reverse(name), 0) do
+      0 -> {name, []}
+      n -> Enum.split(name, length(name) - n)
+    end
+  end
+
+  def extension(name) when is_list(name), do: {:ok, elem(ext_split(name), 1)}
+  def extension(_), do: {:exception, :error, :function_clause}
+
+  defp leading_dot_only?([?. | rest]), do: (not (?/ in rest)) and (not (?. in rest))
+  defp leading_dot_only?(_), do: false
+
+  def rootname(name) when is_list(name) do
+    if leading_dot_only?(name), do: {:ok, []}, else: {:ok, elem(ext_split(name), 0)}
+  end
+  def rootname(_), do: {:exception, :error, :function_clause}
+
+  def rootname(name, ext) when is_list(name) and is_list(ext) do
+    {:ok, strip_root(name, ext, [], name)}
+  end
+  def rootname(_, _), do: {:exception, :error, :function_clause}
+
+  defp strip_root(ext, ext, [?/ | _], name), do: name
+  defp strip_root(ext, ext, acc, _name), do: Enum.reverse(acc)
+  defp strip_root([], _ext, _acc, name), do: name
+  defp strip_root([c | rest], ext, acc, name), do: strip_root(rest, ext, [c | acc], name)
+
+  def model(op, args) do
+    case {op, args} do
+      {:basename1, [n]} -> basename(n)
+      {:basename2, [n, e]} -> basename(n, e)
+      {:dirname, [n]} -> dirname(n)
+      {:extension, [n]} -> extension(n)
+      {:join1, [c]} -> join(c)
+      {:join2, [a, b]} -> join(a, b)
+      {:rootname1, [n]} -> rootname(n)
+      {:rootname2, [n, e]} -> rootname(n, e)
+      {:split, [n]} -> split(n)
+    end
+  end
+end
+"""
+
+# Deliberately uses zero calls to :io_lib or :io.
+IO_LIB_OPS_MODEL = r"""
+defmodule PureIoLib do
+  import Bitwise
+
+  @reserved [
+    :after, :and, :andalso, :band, :begin, :bnot, :bor, :bsl, :bsr, :bxor,
+    :case, :catch, :cond, :div, :else, :end, :fun, :if, :let, :maybe, :not,
+    :of, :or, :orelse, :receive, :rem, :try, :when, :xor
+  ]
+
+  defp flatten_deep([]), do: []
+  defp flatten_deep([h | t]) when is_list(h), do: flatten_deep(h) ++ flatten_deep(t)
+  defp flatten_deep([h | t]), do: [h | flatten_deep(t)]
+
+  def latin1_char_list([h | t]) when is_integer(h) and h >= 0 and h <= 255, do: latin1_char_list(t)
+  def latin1_char_list([]), do: true
+  def latin1_char_list(_), do: false
+
+  defp char_class(h) when h >= 0 and h < 8, do: :unprintable
+  defp char_class(27), do: :latin1_printable
+  defp char_class(h) when h >= 14 and h < 32, do: :unprintable
+  defp char_class(h) when h >= 127 and h < 160, do: :unprintable
+  defp char_class(h) when h < 256, do: :latin1_printable
+  defp char_class(h) when (h >= 0xD800 and h <= 0xDFFF) or h == 0xFFFE or h == 0xFFFF or h > 0x10FFFF, do: :unprintable
+  defp char_class(_), do: :unicode
+
+  defp str_class([]), do: :empty
+  defp str_class(s), do: str_class(s, :latin1_printable)
+  defp str_class([h | t], cls) when is_integer(h) and h >= 0 do
+    next = case {cls, char_class(h)} do
+      {_, :latin1_printable} -> cls
+      {:latin1_printable, cc} -> cc
+      {_, :unicode} -> cls
+      {:unicode, cc} -> cc
+      _ -> :unprintable
+    end
+    str_class(t, next)
+  end
+  defp str_class([], cls), do: cls
+  defp str_class(_, _), do: :not_a_string
+
+  def printable_list(list) do
+    case str_class(list) do
+      :empty -> true
+      :latin1_printable -> true
+      _ -> false
+    end
+  end
+
+  defp write_string_chars([], q, acc), do: [q] ++ Enum.reverse(acc) ++ [q]
+  defp write_string_chars([8 | t], q, acc), do: write_string_chars(t, q, [?b, ?\\ | acc])
+  defp write_string_chars([9 | t], q, acc), do: write_string_chars(t, q, [?t, ?\\ | acc])
+  defp write_string_chars([10 | t], q, acc), do: write_string_chars(t, q, [?n, ?\\ | acc])
+  defp write_string_chars([11 | t], q, acc), do: write_string_chars(t, q, [?v, ?\\ | acc])
+  defp write_string_chars([12 | t], q, acc), do: write_string_chars(t, q, [?f, ?\\ | acc])
+  defp write_string_chars([13 | t], q, acc), do: write_string_chars(t, q, [?r, ?\\ | acc])
+  defp write_string_chars([27 | t], q, acc), do: write_string_chars(t, q, [?e, ?\\ | acc])
+  defp write_string_chars([127 | t], q, acc), do: write_string_chars(t, q, [?d, ?\\ | acc])
+  defp write_string_chars([?\\ | t], q, acc), do: write_string_chars(t, q, [?\\, ?\\ | acc])
+  defp write_string_chars([q | t], q, acc), do: write_string_chars(t, q, [q, ?\\ | acc])
+  defp write_string_chars([c | t], q, acc) when (c >= 0 and c < 32) or (c >= 128 and c < 160) do
+    d2 = ?0 + (c &&& 7)
+    d1 = ?0 + ((c >>> 3) &&& 7)
+    d0 = ?0 + (c >>> 6)
+    write_string_chars(t, q, [d2, d1, d0, ?\\ | acc])
+  end
+  defp write_string_chars([h | t], q, acc), do: write_string_chars(t, q, [h | acc])
+
+  defp atom_start?(c), do: (c >= ?a and c <= ?z) or (c >= 223 and c <= 246) or (c >= 248 and c <= 255)
+  defp atom_char?(c) do
+    atom_start?(c) or (c >= ?A and c <= ?Z) or (c >= ?0 and c <= ?9) or
+      c == ?_ or c == ?@ or (c >= 192 and c <= 214) or (c >= 216 and c <= 222)
+  end
+
+  def write_atom(a) when is_atom(a) do
+    s = :erlang.atom_to_list(a)
+    cond do
+      a in @reserved -> [?'] ++ s ++ [?']
+      s == [] -> ~c"''"
+      atom_start?(hd(s)) and Enum.all?(tl(s), &atom_char?/1) -> s
+      true -> write_string_chars(s, ?', [])
+    end
+  end
+  def write_atom(_), do: throw(:badarg)
+
+  def write_binary(<<>>, _d, _cl), do: {~c"<<>>", <<>>}
+  def write_binary(bin, d, cl) when is_bitstring(bin) and is_integer(d) and is_integer(cl) do
+    rem0 = if cl < 0, do: -1, else: cl - 4
+    {parts, rest} = wb_body(bin, d, rem0, true)
+    {~c"<<" ++ parts ++ ~c">>", rest}
+  end
+  def write_binary(_, _, _), do: throw(:badarg)
+
+  defp wb_body(bin, d, rem, first) when d == 1 or (rem != -1 and rem <= 0) do
+    {(if first, do: ~c"...", else: ~c",..."), bin}
+  end
+  defp wb_body(<<b::8, rest::bitstring>>, d, rem, first) do
+    s = :erlang.integer_to_list(b)
+    pre = if first, do: s, else: [?, | s]
+    case rest do
+      <<>> -> {pre, <<>>}
+      _ ->
+        d1 = if d > 0, do: d - 1, else: d
+        rem1 = if rem == -1, do: -1, else: rem - length(s) - 1
+        {more, left} = wb_body(rest, d1, rem1, false)
+        {pre ++ more, left}
+    end
+  end
+  defp wb_body(bin, _d, _rem, first) do
+    bits = bit_size(bin)
+    <<val::size(^bits)>> = bin
+    s = :erlang.integer_to_list(val) ++ [?: | :erlang.integer_to_list(bits)]
+    {(if first, do: s, else: [?, | s]), <<>>}
+  end
+
+  defp flatten_s(b, false) when is_binary(b), do: :erlang.binary_to_list(b)
+  defp flatten_s(b, true) when is_binary(b) do
+    case :unicode.characters_to_list(b, :utf8) do
+      l when is_list(l) -> l
+      t when is_tuple(t) -> :erlang.binary_to_list(b)
+    end
+  end
+  defp flatten_s(l, uni) when is_list(l), do: flatten_s_list(l, uni)
+  defp flatten_s(_, _), do: throw(:badarg)
+
+  defp flatten_s_list([], _), do: []
+  defp flatten_s_list([h | t], uni) when is_integer(h) do
+    if h >= 0 and (uni or h <= 255), do: [h | flatten_s_tail(t, uni)], else: throw(:badarg)
+  end
+  defp flatten_s_list([h | t], uni) when is_list(h) or is_binary(h) do
+    flatten_s(h, uni) ++ flatten_s_tail(t, uni)
+  end
+  defp flatten_s_list(_, _), do: throw(:badarg)
+
+  defp flatten_s_tail([], _), do: []
+  defp flatten_s_tail(l, uni) when is_list(l), do: flatten_s_list(l, uni)
+  defp flatten_s_tail(b, uni) when is_binary(b), do: flatten_s(b, uni)
+  defp flatten_s_tail(_, _), do: throw(:badarg)
+
+  defp fmt_list_elems(_, []), do: []
+  defp fmt_list_elems(f, [h]), do: fmt_spw(f, h)
+  defp fmt_list_elems(f, [h | t]) when is_list(t), do: fmt_spw(f, h) ++ [?, | fmt_list_elems(f, t)]
+  defp fmt_list_elems(f, [h | t]), do: fmt_spw(f, h) ++ [?| | fmt_spw(f, t)]
+
+  defp fmt_spw(%{ctrl: :s}, a) when is_atom(a), do: :erlang.atom_to_list(a)
+  defp fmt_spw(_f, a) when is_atom(a), do: write_atom(a)
+  defp fmt_spw(%{ctrl: :s, uni: uni}, b) when is_binary(b), do: flatten_s(b, uni)
+  defp fmt_spw(%{ctrl: ctrl, uni: uni, las: las}, b) when is_binary(b) do
+    {l, allow_uni} = if uni do
+      case :unicode.characters_to_list(b, :utf8) do
+        xs when is_list(xs) -> {xs, true}
+        _ -> {:erlang.binary_to_list(b), false}
+      end
+    else
+      {:erlang.binary_to_list(b), false}
+    end
+    inner = case {ctrl, las, str_class(l)} do
+      {:p, true, :latin1_printable} -> write_string_chars(l, ?", [])
+      {:p, true, :unicode} when allow_uni -> write_string_chars(l, ?", []) ++ ~c"/utf8"
+      _ -> Enum.intersperse(Enum.map(l, &:erlang.integer_to_list/1), ?,) |> flatten_deep()
+    end
+    ~c"<<" ++ inner ++ ~c">>"
+  end
+  defp fmt_spw(%{ctrl: :s, uni: uni}, l) when is_list(l), do: flatten_s(l, uni)
+  defp fmt_spw(%{ctrl: :p, las: true} = f, l) when is_list(l) do
+    case str_class(l) do
+      :latin1_printable -> write_string_chars(l, ?", [])
+      _ -> [?[ | fmt_list_elems(f, l)] ++ ~c"]"
+    end
+  end
+  defp fmt_spw(%{ctrl: :p} = f, l) when is_list(l), do: [?[ | fmt_list_elems(f, l)] ++ ~c"]"
+  defp fmt_spw(%{ctrl: :w} = f, l) when is_list(l), do: [?[ | fmt_list_elems(f, l)] ++ ~c"]"
+  defp fmt_spw(%{ctrl: :s}, _), do: throw(:badarg)
+  defp fmt_spw(_f, bs) when is_bitstring(bs) do
+    tb = rem(bit_size(bs), 8)
+    wb = bit_size(bs) - tb
+    <<whole::bitstring-size(^wb), trail::size(^tb)>> = bs
+    nums = (for <<b::8 <- whole>>, do: :erlang.integer_to_list(b)) ++
+           [:erlang.integer_to_list(trail) ++ [?: | :erlang.integer_to_list(tb)]]
+    ~c"<<" ++ flatten_deep(Enum.intersperse(nums, ?,)) ++ ~c">>"
+  end
+  defp fmt_spw(_f, n) when is_integer(n), do: :erlang.integer_to_list(n)
+  defp fmt_spw(_f, n) when is_float(n), do: :erlang.float_to_list(n, [:short])
+  defp fmt_spw(f, t) when is_tuple(t) do
+    elems = Tuple.to_list(t) |> Enum.map(&fmt_spw(f, &1)) |> Enum.intersperse(?,)
+    [?{ | flatten_deep(elems)] ++ ~c"}"
+  end
+  defp fmt_spw(%{ord: ord} = f, m) when is_map(m) do
+    kvs = if ord, do: Enum.sort(Map.to_list(m)), else: Map.to_list(m)
+    elems = Enum.map(kvs, fn {k, v} -> fmt_spw(f, k) ++ ~c" => " ++ fmt_spw(f, v) end) |> Enum.intersperse(?,)
+    [?#, ?{ | flatten_deep(elems)] ++ ~c"}"
+  end
+
+  defp fmt_int(%{ctrl: c, prec: p0}, n) when is_integer(n) and c in [:"#", :+] do
+    base = p0 || 10
+    if base < 2 or base > 36, do: throw(:badarg)
+    {sign, val} = if n < 0, do: {~c"-", -n}, else: {~c"", n}
+    s = :erlang.integer_to_list(val, base)
+    s2 = if c == :+, do: Enum.map(s, fn ch -> if ch >= ?A and ch <= ?Z, do: ch + 32, else: ch end), else: s
+    sign ++ :erlang.integer_to_list(base) ++ ~c"#" ++ s2
+  end
+  defp fmt_int(%{prec: nil}, n) when is_integer(n), do: :erlang.integer_to_list(n)
+  defp fmt_int(%{ctrl: :B, prec: b}, n) when is_integer(n) and b >= 2 and b <= 36, do: :erlang.integer_to_list(n, b)
+  defp fmt_int(%{ctrl: :b, prec: b}, n) when is_integer(n) and b >= 2 and b <= 36 do
+    :erlang.integer_to_list(n, b) |> Enum.map(fn ch -> if ch >= ?A and ch <= ?Z, do: ch + 32, else: ch end)
+  end
+  defp fmt_int(_, _), do: throw(:badarg)
+
+  defp fmt_sci(t, p, e) when (t < 1 and t > 0) or (t > -1 and t < 0), do: fmt_sci(t * 10, p, e - 1)
+  defp fmt_sci(t, p, e) when t >= 10 or t <= -10, do: fmt_sci(t / 10, p, e + 1)
+  defp fmt_sci(t, p, e) when e >= 0, do: :erlang.float_to_list(t, [{:decimals, p - 1}]) ++ ~c"e+" ++ :erlang.integer_to_list(e)
+  defp fmt_sci(t, p, e), do: :erlang.float_to_list(t, [{:decimals, p - 1}]) ++ ~c"e" ++ :erlang.integer_to_list(e)
+
+  defp fmt_flt(%{ctrl: :f, prec: p0}, x) when is_float(x) do
+    p = p0 || 6
+    if not is_integer(p) or p < 1, do: throw(:badarg)
+    :erlang.float_to_list(x, [{:decimals, p}])
+  end
+  defp fmt_flt(%{ctrl: :e, prec: p0}, x) when is_float(x) do
+    p = p0 || 6
+    if not is_integer(p) or p < 2, do: throw(:badarg)
+    fmt_sci(x, p, 0)
+  end
+  defp fmt_flt(%{ctrl: :g, prec: p0}, x) when is_float(x) do
+    p = p0 || 6
+    if not is_integer(p) or p < 1, do: throw(:badarg)
+    ax = abs(x)
+    if ax >= 0.1 and ax < 10000.0 do
+      dec = cond do
+        ax < 1.0 -> p
+        ax < 10.0 -> p - 1
+        ax < 100.0 -> p - 2
+        ax < 1000.0 -> p - 3
+        true -> p - 4
+      end
+      if dec >= 1, do: :erlang.float_to_list(x, [{:decimals, dec}]), else: fmt_sci(x, max(p, 2), 0)
+    else
+      fmt_sci(x, max(p, 2), 0)
+    end
+  end
+  defp fmt_flt(_, _), do: throw(:badarg)
+
+  defp fmt_chr(%{w: w, prec: nil} = f, t) when w != nil, do: fmt_chr(%{f | w: nil, prec: w}, t)
+  defp fmt_chr(%{uni: false, prec: nil}, t) when is_integer(t), do: [t &&& 0xFF]
+  defp fmt_chr(%{uni: true, prec: nil}, t) when is_integer(t), do: [t]
+  defp fmt_chr(%{prec: p} = f, t) when p != nil do
+    [ch] = fmt_chr(%{f | w: nil, prec: nil}, t)
+    List.duplicate(ch, p)
+  end
+  defp fmt_chr(_, _), do: throw(:badarg)
+
+  defp trunc_or_pad(%{ctrl: :p, w: w}, _) when w != nil and w < 0, do: throw(:badarg)
+  defp trunc_or_pad(%{ctrl: :p}, s), do: s
+  defp trunc_or_pad(%{w: nil, pad: nil}, s), do: s
+  defp trunc_or_pad(%{w: w, pad: p0}, s) when w != nil do
+    aw = abs(w)
+    pad = p0 || 32
+    len = length(s)
+    cond do
+      len > aw -> List.duplicate(?*, aw)
+      len == aw -> s
+      w < 0 -> s ++ List.duplicate(pad, aw - len)
+      true -> List.duplicate(pad, aw - len) ++ s
+    end
+  end
+
+  defp parse_int([?- | t]), do: (fn {v, r} -> {-v, r} end).(parse_u(t, 0))
+  defp parse_int(s), do: parse_u(s, 0)
+  defp parse_u([c | t], acc) when c >= ?0 and c <= ?9, do: parse_u(t, acc * 10 + (c - ?0))
+  defp parse_u(s, acc), do: {acc, s}
+
+  defp parse_mods([?t | r], f), do: parse_mods(r, %{f | uni: true})
+  defp parse_mods([?l | r], f), do: parse_mods(r, %{f | las: false})
+  defp parse_mods([?k | r], f), do: parse_mods(r, %{f | ord: true})
+  defp parse_mods(s, f), do: parse_ctrl(s, f)
+
+  defp parse_pad([p | r], f), do: parse_mods(r, %{f | pad: p})
+  defp parse_pad(_, _), do: throw(:badarg)
+
+  defp parse_prec([?. | r], f), do: parse_pad(r, f)
+  defp parse_prec([c | _] = s, f) when c == ?- or (c >= ?0 and c <= ?9) do
+    {v, r} = parse_int(s)
+    parse_prec(r, %{f | prec: v})
+  end
+  defp parse_prec(s, f), do: parse_mods(s, f)
+
+  defp parse_fw([?. | r], f), do: parse_prec(r, f)
+  defp parse_fw([c | _] = s, f) when c == ?- or (c >= ?0 and c <= ?9) do
+    {v, r} = parse_int(s)
+    f2 = %{f | w: v}
+    case r do
+      [?. | r1] -> parse_prec(r1, f2)
+      _ -> parse_mods(r, f2)
+    end
+  end
+  defp parse_fw(s, f), do: parse_mods(s, f)
+
+  defp parse_ctrl([?n | r], %{prec: nil, pad: nil, uni: false, las: true, ord: false, w: w}) when w == nil or (is_integer(w) and w >= 0) do
+    {{:lit, List.duplicate(?\n, w || 1)}, r}
+  end
+  defp parse_ctrl([?~ | r], %{prec: nil, pad: nil, uni: false, las: true, ord: false, w: w}) when w == nil or (is_integer(w) and w >= 0) do
+    {{:lit, List.duplicate(?~, w || 1)}, r}
+  end
+  defp parse_ctrl([?s | r], f), do: {%{f | ctrl: :s}, r}
+  defp parse_ctrl([?p | r], f), do: {%{f | ctrl: :p}, r}
+  defp parse_ctrl([?w | r], f), do: {%{f | ctrl: :w}, r}
+  defp parse_ctrl([?c | r], f), do: {%{f | ctrl: :c}, r}
+  defp parse_ctrl([?B | r], f), do: {%{f | ctrl: :B}, r}
+  defp parse_ctrl([?b | r], f), do: {%{f | ctrl: :b}, r}
+  defp parse_ctrl([?# | r], f), do: {%{f | ctrl: :"#"}, r}
+  defp parse_ctrl([?+ | r], f), do: {%{f | ctrl: :+}, r}
+  defp parse_ctrl([?e | r], f), do: {%{f | ctrl: :e}, r}
+  defp parse_ctrl([?f | r], f), do: {%{f | ctrl: :f}, r}
+  defp parse_ctrl([?g | r], f), do: {%{f | ctrl: :g}, r}
+  defp parse_ctrl(_, _), do: throw(:badarg)
+
+  defp parse_fmt([?i | r]), do: {:ignore, r}
+  defp parse_fmt([?~ | r]), do: {{:lit, [?~]}, r}
+  defp parse_fmt([?n | r]), do: {{:lit, [?\n]}, r}
+  defp parse_fmt(s), do: parse_fw(s, %{w: nil, prec: nil, pad: nil, uni: false, las: true, ord: false, ctrl: nil})
+
+  def format(fmt, args) when is_binary(fmt), do: format(:erlang.binary_to_list(fmt), args)
+  def format(fmt, args) when is_atom(fmt), do: format(:erlang.atom_to_list(fmt), args)
+  def format(fmt, args) when is_list(fmt) and is_list(args) do
+    {lit_rev, specs} = walk_fmt(fmt, [], [], [])
+    if length(specs) != length(args), do: throw(:badarg)
+    parts = Enum.zip_with(specs, args, fn spec, arg ->
+      case spec do
+        :ignore -> []
+        %{ctrl: c} = f when c in [:s, :p, :w] ->
+          s0 = fmt_spw(f, arg)
+          s1 = if c == :s and (f.prec != nil or f.w != nil), do: Enum.take(s0, f.prec || abs(f.w)), else: s0
+          trunc_or_pad(f, s1)
+        %{ctrl: c} = f when c in [:B, :b, :"#", :+] -> trunc_or_pad(f, fmt_int(f, arg))
+        %{ctrl: c} = f when c in [:e, :f, :g] -> trunc_or_pad(f, fmt_flt(f, arg))
+        %{ctrl: :c} = f -> trunc_or_pad(f, fmt_chr(f, arg))
+      end
+    end)
+    Enum.zip_with(Enum.reverse(lit_rev), parts ++ [[]], fn l, p -> l ++ p end) |> flatten_deep()
+  end
+  def format(_, _), do: throw(:badarg)
+
+  defp walk_fmt([], cur, lits, specs), do: {[Enum.reverse(cur) | lits], Enum.reverse(specs)}
+  defp walk_fmt([?~ | t], cur, lits, specs) do
+    case parse_fmt(t) do
+      {{:lit, xs}, rest} -> walk_fmt(rest, Enum.reverse(xs) ++ cur, lits, specs)
+      {spec, rest} -> walk_fmt(rest, [], [Enum.reverse(cur) | lits], [spec | specs])
+    end
+  end
+  defp walk_fmt([c | r], cur, lits, specs), do: walk_fmt(r, [c | cur], lits, specs)
+
+  def chars_length(s) when is_list(s) or is_binary(s) do
+    try do
+      :erlang.iolist_size(s)
+    rescue
+      _ -> length(flatten_chars(s))
+    end
+  end
+  def chars_length(_), do: {:exception, :error, :function_clause}
+
+  defp flatten_chars([]), do: []
+  defp flatten_chars(b) when is_binary(b), do: :unicode.characters_to_list(b, :utf8)
+  defp flatten_chars([h | t]) when is_integer(h), do: [h | flatten_chars(t)]
+  defp flatten_chars([h | t]), do: flatten_chars(h) ++ flatten_chars(t)
+
+  def model(op, args) do
+    try do
+      case {op, args} do
+        {:format, [f, a]} -> {:ok, format(f, a)}
+        {:fwrite, [f, a]} -> {:ok, format(f, a)}
+        {:write, [t]} -> {:ok, format(~c"~w", [t])}
+        {:write_atom, [a]} -> {:ok, write_atom(a)}
+        {:write_binary, [b, d, cl]} -> {:ok, write_binary(b, d, cl)}
+        {:write_string1, [s]} when is_list(s) -> {:ok, write_string_chars(s, ?", [])}
+        {:write_string2, [s, q]} when is_list(s) and is_integer(q) -> {:ok, write_string_chars(s, q, [])}
+        {:chars_length, [s]} ->
+          case chars_length(s) do
+            {:exception, _, _} = exc -> exc
+            n -> {:ok, n}
+          end
+        {:latin1_char_list, [t]} -> {:ok, latin1_char_list(t)}
+        {:printable_list, [t]} -> {:ok, printable_list(t)}
+      end
+    catch
+      :badarg -> {:exception, :error, :badarg}
+    end
+  end
+end
+"""
+
+# Deliberately uses zero calls to :math.
+MATH_OPS_MODEL = r"""
+defmodule PureMath do
+  import Bitwise
+
+  @pi 3.141592653589793
+  @half_pi 1.5707963267948966
+  @ln2 0.6931471805599453
+  @ln10 2.302585092994046
+  @sqrt3 1.7320508075688772
+  @sqrt2 1.4142135623730951
+  @frac_bits 1280
+  @pi_scaled (fn ->
+    prec = @frac_bits + 64
+    scale = 1 <<< prec
+    atan_inv = fn x ->
+      x2 = x * x
+      term0 = div(scale, x)
+      Stream.unfold({term0, 1, 1, 0}, fn
+        {0, _, _, _} -> nil
+        {term, k, sign, acc} ->
+          next_acc = acc + sign * div(term, k)
+          next_term = div(term, x2)
+          {{next_acc}, {next_term, k + 2, -sign, next_acc}}
+      end)
+      |> Enum.reduce(0, fn {v}, _ -> v end)
+    end
+    pi_big = 4 * (4 * atan_inv.(5) - atan_inv.(239))
+    div(pi_big, 1 <<< (prec - @frac_bits))
+  end).()
+  @two_over_pi_scaled div(1 <<< (2 * @frac_bits + 1), @pi_scaled)
+
+  def ulp_diff(<<a::64-unsigned-big>>, <<b::64-unsigned-big>>) do
+    ord = fn u -> if (u >>> 63) == 1, do: -(u &&& 0x7FFFFFFFFFFFFFFF), else: u end
+    abs(ord.(a) - ord.(b))
+  end
+
+  defp neg_zero, do: <<1::1, 0::63>>
+  defp f64(f), do: <<f::64-float>>
+
+  defp to_float(x) when is_float(x), do: {:ok, x}
+  defp to_float(x) when is_integer(x) do
+    {:ok, x * 1.0}
+  rescue
+    ArithmeticError -> :overflow
+  end
+  defp to_float(_), do: :badarg
+
+  defp sign_bit(f) do
+    <<s::1, _::63>> = <<f::64-float>>
+    s
+  end
+
+  defp reduce_trig(x) do
+    <<sign::1, exp::11, mant::52>> = <<x::64-float>>
+    {m, e} = if exp == 0, do: {mant, -1074}, else: {(1 <<< 52) + mant, exp - 1075}
+    prod =
+      if e >= 0 do
+        (m * @two_over_pi_scaled) <<< e
+      else
+        (m * @two_over_pi_scaled) >>> (-e)
+      end
+    mask = (1 <<< @frac_bits) - 1
+    int_q = (prod >>> @frac_bits) &&& 3
+    frac = prod &&& mask
+    {q, signed_frac} =
+      if frac >= (1 <<< (@frac_bits - 1)) do
+        {rem(int_q + 1, 4), frac - (1 <<< @frac_bits)}
+      else
+        {int_q, frac}
+      end
+    scale64 = 1.0 * (1 <<< 64)
+    y = ((signed_frac >>> (@frac_bits - 128)) / scale64) / scale64 * @half_pi
+    if sign == 1, do: {rem(4 - q, 4), -y}, else: {q, y}
+  end
+
+  defp sin_small(y) do
+    y2 = y * y
+    {_, sum} = Enum.reduce(1..9, {y, y}, fn k, {term, acc} ->
+      t = -term * y2 / ((2 * k) * (2 * k + 1))
+      {t, acc + t}
+    end)
+    sum
+  end
+
+  defp cos_small(y) do
+    y2 = y * y
+    {_, sum} = Enum.reduce(1..9, {1.0, 1.0}, fn k, {term, acc} ->
+      t = -term * y2 / ((2 * k - 1) * (2 * k))
+      {t, acc + t}
+    end)
+    sum
+  end
+
+  def p_sin(x) when x == 0.0, do: x
+  def p_sin(x) do
+    case reduce_trig(x) do
+      {0, y} -> sin_small(y)
+      {1, y} -> cos_small(y)
+      {2, y} -> -sin_small(y)
+      {3, y} -> -cos_small(y)
+    end
+  end
+
+  def p_cos(x) when x == 0.0, do: 1.0
+  def p_cos(x) do
+    case reduce_trig(x) do
+      {0, y} -> cos_small(y)
+      {1, y} -> -sin_small(y)
+      {2, y} -> -cos_small(y)
+      {3, y} -> sin_small(y)
+    end
+  end
+
+  def p_tan(x) when x == 0.0, do: x
+  def p_tan(x) do
+    c = p_cos(x)
+    if c == 0.0, do: :badarith, else: p_sin(x) / c
+  end
+
+  def p_sqrt(x) when x < 0.0, do: :badarith
+  def p_sqrt(x) when x == 0.0, do: x
+  def p_sqrt(x) do
+    <<0::1, exp::11, _mant::52>> = <<x::64-float>>
+    e = if exp == 0, do: -1074, else: exp - 1023
+    k = div(e, 2)
+    y0 = cond do
+      abs(e) > 1000 -> if e > 0, do: x / 1.0e154, else: x * 1.0e154
+      e >= 0 -> 1.0 * (1 <<< k)
+      true -> 1.0 / (1 <<< (-k))
+    end
+    y0 = if y0 <= 0.0, do: 1.0, else: y0
+    Enum.reduce(1..30, y0, fn _, y -> 0.5 * (y + x / y) end)
+  end
+
+  def p_exp(x) when x > 709.782712893384, do: :badarith
+  def p_exp(x) when x < -745.1332191019412, do: 0.0
+  def p_exp(x) when x == 0.0, do: 1.0
+  def p_exp(x) do
+    k = round(x / @ln2)
+    r = x - k * @ln2
+    {_, er} = Enum.reduce(1..16, {1.0, 1.0}, fn i, {term, acc} ->
+      t = term * r / i
+      {t, acc + t}
+    end)
+    scale_pow2(er, k)
+  end
+
+  defp scale_pow2(v, 0), do: v
+  defp scale_pow2(v, k) when k > 0 do
+    step = min(k, 500)
+    scale_pow2(v * (1 <<< step), k - step)
+  end
+  defp scale_pow2(v, k) when k < 0 do
+    step = min(-k, 500)
+    scale_pow2(v / (1 <<< step), k + step)
+  end
+
+  def p_log(x) when x <= 0.0, do: :badarith
+  def p_log(x) do
+    <<0::1, exp::11, mant::52>> = <<x::64-float>>
+    {f0, e0} = {((1 <<< 52) + mant) / (1 <<< 52), exp - 1023}
+    {f, e} = if f0 > @sqrt2, do: {f0 * 0.5, e0 + 1}, else: {f0, e0}
+    u = (f - 1.0) / (f + 1.0)
+    u2 = u * u
+    {_, sum} = Enum.reduce(1..15, {u, u}, fn k, {term, acc} ->
+      t = term * u2
+      {t, acc + t / (2 * k + 1)}
+    end)
+    2.0 * sum + e * @ln2
+  end
+
+  def p_atan(x) when x == 0.0, do: x
+  def p_atan(x) when x < 0.0, do: -p_atan(-x)
+  def p_atan(x) when x > 1.0, do: @half_pi - p_atan(1.0 / x)
+  def p_atan(x) do
+    lim = 0.2679491924311227
+    if x > lim do
+      y = (x * @sqrt3 - 1.0) / (@sqrt3 + x)
+      @pi / 6.0 + atan_small(y)
+    else
+      atan_small(x)
+    end
+  end
+
+  defp atan_small(y) do
+    y2 = y * y
+    {_, sum} = Enum.reduce(1..15, {y, y}, fn k, {term, acc} ->
+      t = -term * y2
+      {t, acc + t / (2 * k + 1)}
+    end)
+    sum
+  end
+
+  def p_atan2(y, x) do
+    sy = sign_bit(y); sx = sign_bit(x)
+    cond do
+      x > 0.0 -> p_atan(y / x)
+      x < 0.0 and y > 0.0 -> p_atan(y / x) + @pi
+      x < 0.0 and y < 0.0 -> p_atan(y / x) - @pi
+      x < 0.0 and y == 0.0 -> if sy == 1, do: -@pi, else: @pi
+      x == 0.0 and y > 0.0 -> @half_pi
+      x == 0.0 and y < 0.0 -> -@half_pi
+      true ->
+        cond do
+          sx == 0 and sy == 0 -> 0.0
+          sx == 0 and sy == 1 -> :neg_zero
+          sx == 1 and sy == 0 -> @pi
+          sx == 1 and sy == 1 -> -@pi
+        end
+    end
+  end
+
+  def p_asin(x) when x < -1.0 or x > 1.0, do: :badarith
+  def p_asin(x) when x == 0.0, do: x
+  def p_asin(1.0), do: @half_pi
+  def p_asin(-1.0), do: -@half_pi
+  def p_asin(x), do: p_atan(x / p_sqrt(1.0 - x * x))
+
+  def p_acos(x) when x < -1.0 or x > 1.0, do: :badarith
+  def p_acos(1.0), do: 0.0
+  def p_acos(-1.0), do: @pi
+  def p_acos(x) when x >= 0.0, do: 2.0 * p_atan(p_sqrt((1.0 - x) / (1.0 + x)))
+  def p_acos(x), do: @pi - 2.0 * p_atan(p_sqrt((1.0 + x) / (1.0 - x)))
+
+  defp int_floor(x) do
+    t = trunc(x)
+    if x < 0.0 and t * 1.0 > x, do: (t - 1) * 1.0, else: t * 1.0
+  end
+  def p_floor(x) when x == 0.0, do: f64(x)
+  def p_floor(x) when abs(x) >= 4_503_599_627_370_496.0, do: f64(x)
+  def p_floor(x), do: f64(int_floor(x))
+
+  def p_ceil_bin(x) when x == 0.0, do: f64(x)
+  def p_ceil_bin(x) when abs(x) >= 4_503_599_627_370_496.0, do: f64(x)
+  def p_ceil_bin(x) do
+    if x > -1.0 and x < 0.0 do
+      neg_zero()
+    else
+      t = trunc(x)
+      if x > 0.0 and t * 1.0 < x, do: f64((t + 1) * 1.0), else: f64(t * 1.0)
+    end
+  end
+
+  def p_fmod(_x, y) when y == 0.0, do: :badarith
+  def p_fmod(x, _y) when x == 0.0, do: f64(x)
+  def p_fmod(x, y) do
+    q = trunc(x / y) * 1.0
+    r = x - q * y
+    if r == 0.0 and sign_bit(x) == 1, do: neg_zero(), else: f64(r)
+  end
+
+  def check(op, args, actual_outcome) do
+    case check_model(op, args, actual_outcome) do
+      :ok -> :ok
+      {:fail, msg} -> raise "Math oracle failed for #{inspect({op, args})}: #{msg} (got #{inspect(actual_outcome)})"
+    end
+  end
+
+  defp check_model(:pi, [], {:ok, bin}), do: if(bin == f64(@pi), do: :ok, else: {:fail, "pi mismatch"})
+  defp check_model(op, [arg], actual) when op in [:cos, :acos, :acosh, :asin, :asinh, :atan, :atanh, :ceil, :cosh, :exp, :floor, :log, :log10, :log2, :sin, :sinh, :sqrt, :tan, :tanh] do
+    case to_float(arg) do
+      :badarg -> if actual == {:exception, :error, :badarg}, do: :ok, else: {:fail, "expected badarg"}
+      :overflow -> if actual == {:exception, :error, :badarith}, do: :ok, else: {:fail, "expected badarith on overflow"}
+      {:ok, x} -> check_unary(op, x, actual)
+    end
+  end
+  defp check_model(op, [a0, b0], actual) when op in [:atan2, :fmod, :pow] do
+    case {to_float(a0), to_float(b0)} do
+      {:badarg, _} -> if actual == {:exception, :error, :badarg}, do: :ok, else: {:fail, "expected badarg"}
+      {_, :badarg} -> if actual == {:exception, :error, :badarg}, do: :ok, else: {:fail, "expected badarg"}
+      {:overflow, _} -> if actual == {:exception, :error, :badarith}, do: :ok, else: {:fail, "expected badarith"}
+      {_, :overflow} -> if actual == {:exception, :error, :badarith}, do: :ok, else: {:fail, "expected badarith"}
+      {{:ok, x}, {:ok, y}} -> check_binary(op, x, y, actual)
+    end
+  end
+
+  defp expect_exact_bin(bin, bin), do: :ok
+  defp expect_exact_bin(exp, got), do: {:fail, "expected exact #{inspect(exp)}, got #{inspect(got)}"}
+
+  defp expect_ulp(exp, actual, tol \\ 4)
+  defp expect_ulp(exp, {:ok, actual}, tol) when is_binary(actual) and byte_size(actual) == 8 do
+    if exp == neg_zero() or exp == f64(0.0) do
+      expect_exact_bin(exp, actual)
+    else
+      if ulp_diff(exp, actual) <= tol, do: :ok, else: {:fail, "ULP > #{tol}: diff=#{ulp_diff(exp, actual)}"}
+    end
+  end
+  defp expect_ulp(_, actual, _), do: {:fail, "expected float ok, got #{inspect(actual)}"}
+
+  defp check_unary(:ceil, x, {:ok, bin}), do: expect_exact_bin(p_ceil_bin(x), bin)
+  defp check_unary(:floor, x, {:ok, bin}), do: expect_exact_bin(p_floor(x), bin)
+  defp check_unary(:sin, x, actual), do: (if x == 0.0, do: expect_exact_bin(f64(x), elem(actual, 1)), else: expect_ulp(f64(p_sin(x)), actual))
+  defp check_unary(:cos, x, actual), do: (if x == 0.0, do: expect_exact_bin(f64(1.0), elem(actual, 1)), else: expect_ulp(f64(p_cos(x)), actual))
+  defp check_unary(:tan, x, actual) do
+    if x == 0.0, do: expect_exact_bin(f64(x), elem(actual, 1)), else: (case p_tan(x) do :badarith -> check_badarith(actual); v -> expect_ulp(f64(v), actual) end)
+  end
+  defp check_unary(:asin, x, actual) do
+    if x == 0.0, do: expect_exact_bin(f64(x), elem(actual, 1)), else: (case p_asin(x) do :badarith -> check_badarith(actual); v -> expect_ulp(f64(v), actual) end)
+  end
+  defp check_unary(:acos, x, actual) do
+    case p_acos(x) do
+      :badarith -> check_badarith(actual)
+      _v when x == 1.0 -> if actual == {:ok, f64(0.0)}, do: :ok, else: {:fail, "acos(1.0)"}
+      v -> expect_ulp(f64(v), actual)
+    end
+  end
+  defp check_unary(:atan, x, actual), do: (if x == 0.0, do: expect_exact_bin(f64(x), elem(actual, 1)), else: expect_ulp(f64(p_atan(x)), actual))
+  defp check_unary(:acosh, x, actual) do
+    if x < 1.0, do: check_badarith(actual), else: (if x == 1.0, do: expect_exact_bin(f64(0.0), elem(actual, 1)), else: expect_ulp(f64(p_log(x + p_sqrt(x * x - 1.0))), actual))
+  end
+  defp check_unary(:asinh, x, actual) do
+    cond do
+      x == 0.0 -> expect_exact_bin(f64(x), elem(actual, 1))
+      x > 0.0 -> expect_ulp(f64(p_log(x + p_sqrt(x * x + 1.0))), actual)
+      true -> expect_ulp(f64(-p_log(-x + p_sqrt(x * x + 1.0))), actual)
+    end
+  end
+  defp check_unary(:atanh, x, actual) do
+    cond do
+      x == 0.0 -> expect_exact_bin(f64(x), elem(actual, 1))
+      abs(x) >= 1.0 -> check_badarith(actual)
+      true -> expect_ulp(f64(0.5 * p_log((1.0 + x) / (1.0 - x))), actual)
+    end
+  end
+  defp check_unary(:exp, x, actual) do
+    case p_exp(x) do :badarith -> check_badarith(actual); v -> expect_ulp(f64(v), actual) end
+  end
+  defp check_unary(:cosh, x, actual) do
+    cond do
+      abs(x) > 710.4758600739439 -> check_badarith(actual)
+      x == 0.0 -> expect_exact_bin(f64(1.0), elem(actual, 1))
+      true ->
+        ax = abs(x)
+        res = if ax > 20.0, do: p_exp(ax - @ln2), else: 0.5 * (p_exp(ax) + p_exp(-ax))
+        expect_ulp(f64(res), actual)
+    end
+  end
+  defp check_unary(:sinh, x, actual) do
+    cond do
+      abs(x) > 710.4758600739439 -> check_badarith(actual)
+      x == 0.0 -> expect_exact_bin(f64(x), elem(actual, 1))
+      true ->
+        s = if x < 0.0, do: -1.0, else: 1.0
+        ax = abs(x)
+        res = if ax > 20.0, do: s * p_exp(ax - @ln2), else: s * 0.5 * (p_exp(ax) - 1.0 / p_exp(ax))
+        expect_ulp(f64(res), actual)
+    end
+  end
+  defp check_unary(:tanh, x, actual) do
+    cond do
+      x == 0.0 -> expect_exact_bin(f64(x), elem(actual, 1))
+      x > 20.0 -> expect_exact_bin(f64(1.0), elem(actual, 1))
+      x < -20.0 -> expect_exact_bin(f64(-1.0), elem(actual, 1))
+      true ->
+        e2 = p_exp(2.0 * x)
+        expect_ulp(f64((e2 - 1.0) / (e2 + 1.0)), actual)
+    end
+  end
+  defp check_unary(:log, x, actual), do: (case p_log(x) do :badarith -> check_badarith(actual); v -> expect_ulp(f64(v), actual) end)
+  defp check_unary(:log10, x, actual), do: (case p_log(x) do :badarith -> check_badarith(actual); v -> expect_ulp(f64(v / @ln10), actual) end)
+  defp check_unary(:log2, x, actual), do: (case p_log(x) do :badarith -> check_badarith(actual); v -> expect_ulp(f64(v / @ln2), actual) end)
+  defp check_unary(:sqrt, x, actual) do
+    cond do
+      x < 0.0 -> check_badarith(actual)
+      x == 0.0 -> expect_exact_bin(f64(x), elem(actual, 1))
+      true -> expect_ulp(f64(p_sqrt(x)), actual)
+    end
+  end
+
+  defp check_badarith({:exception, :error, :badarith}), do: :ok
+  defp check_badarith(_), do: {:fail, "expected badarith"}
+
+  defp check_binary(:atan2, y, x, {:ok, bin}) do
+    v = p_atan2(y, x)
+    exp = if v == :neg_zero, do: neg_zero(), else: f64(v)
+    if (y == 0.0 or x == 0.0), do: expect_exact_bin(exp, bin), else: expect_ulp(exp, {:ok, bin})
+  end
+  defp check_binary(:atan2, _, _, actual), do: {:fail, "expected ok, got #{inspect(actual)}"}
+  defp check_binary(:fmod, x, y, actual) do
+    case p_fmod(x, y) do
+      :badarith -> check_badarith(actual)
+      exp -> if actual == {:ok, exp}, do: :ok, else: expect_ulp(exp, actual, 1)
+    end
+  end
+  defp check_binary(:pow, x, y, actual) do
+    cond do
+      y == 0.0 -> expect_exact_bin(f64(1.0), elem(actual, 1))
+      x == 0.0 and y < 0.0 -> check_badarith(actual)
+      x == 0.0 -> expect_exact_bin(f64(0.0), elem(actual, 1))
+      x < 0.0 and trunc(y) * 1.0 != y -> check_badarith(actual)
+      x < 0.0 ->
+        mag = p_exp(y * p_log(-x))
+        case mag do
+          :badarith -> check_badarith(actual)
+          v ->
+            signed = if rem(trunc(y), 2) == 0, do: v, else: -v
+            expect_ulp(f64(signed), actual)
+        end
+      true ->
+        case p_exp(y * p_log(x)) do
+          :badarith -> check_badarith(actual)
+          v -> expect_ulp(f64(v), actual)
+        end
+    end
+  end
+end
+"""
+
+# Deliberately uses zero calls to :zlib.
+ZLIB_OPS_MODEL = r"""
+defmodule PureZlib do
+  import Bitwise
+
+  def flatten_iodata(term) when is_binary(term), do: {:ok, term}
+  def flatten_iodata(term) when is_list(term) do
+    walk = fn
+      [], acc, _self -> {:ok, IO.iodata_to_binary(Enum.reverse(acc))}
+      b, acc, _self when is_binary(b) -> {:ok, IO.iodata_to_binary(Enum.reverse([b | acc]))}
+      [h | t], acc, self ->
+        cond do
+          is_integer(h) and h >= 0 and h <= 255 -> self.(t, [<<h::8>> | acc], self)
+          is_binary(h) -> self.(t, [h | acc], self)
+          is_list(h) ->
+            case self.(h, [], self) do
+              {:ok, sub} -> self.(t, [sub | acc], self)
+              :badarg -> :badarg
+            end
+          true -> :badarg
+        end
+      _, _acc, _self -> :badarg
+    end
+    walk.(term, [], walk)
+  end
+  def flatten_iodata(_), do: :badarg
+
+  def adler32(data) do
+    {s1, s2} = for <<b <- data>>, reduce: {1, 0} do
+      {a, c} ->
+        a2 = rem(a + b, 65521)
+        {a2, rem(c + a2, 65521)}
+    end
+    (s2 <<< 16) ||| s1
+  end
+
+  defp read_bits({bytes, bit_pos}, 0), do: {0, {bytes, bit_pos}}
+  defp read_bits({bytes, bit_pos}, n), do: do_rb(bytes, bit_pos, n, 0, 0)
+
+  defp do_rb(bytes, pos, n, shift, acc) do
+    if shift == n do
+      {acc, {bytes, pos}}
+    else
+      byte_idx = div(pos, 8)
+      bit_idx = rem(pos, 8)
+      if byte_idx >= byte_size(bytes), do: raise("unexpected EOF in deflate stream")
+      b = :binary.at(bytes, byte_idx)
+      take = min(n - shift, 8 - bit_idx)
+      v = (b >>> bit_idx) &&& ((1 <<< take) - 1)
+      do_rb(bytes, pos + take, n, shift + take, acc ||| (v <<< shift))
+    end
+  end
+
+  defp align_byte({bytes, pos}) do
+    rem_b = rem(pos, 8)
+    new_pos = if rem_b == 0, do: pos, else: pos + (8 - rem_b)
+    {bytes, new_pos}
+  end
+
+  defp build_huffman(lengths) do
+    max_bits = Enum.max(lengths, fn -> 0 end)
+    if max_bits == 0 do
+      %{}
+    else
+      bl_count = Enum.reduce(lengths, %{}, fn l, acc ->
+        if l > 0, do: Map.update(acc, l, 1, &(&1 + 1)), else: acc
+      end)
+      {_, next_code} = Enum.reduce(1..max_bits, {0, %{}}, fn bits, {code, nc} ->
+        c = (code + Map.get(bl_count, bits - 1, 0)) <<< 1
+        {c, Map.put(nc, bits, c)}
+      end)
+      {table, _} = lengths |> Enum.with_index() |> Enum.reduce({%{}, next_code}, fn {len, sym}, {tbl, nc} ->
+        if len == 0 do
+          {tbl, nc}
+        else
+          code = Map.fetch!(nc, len)
+          rev = Enum.reduce(0..(len - 1), 0, fn i, acc ->
+            if ((code >>> (len - 1 - i)) &&& 1) == 1, do: acc ||| (1 <<< i), else: acc
+          end)
+          {Map.put(tbl, {len, rev}, sym), Map.put(nc, len, code + 1)}
+        end
+      end)
+      table
+    end
+  end
+
+  defp decode_sym(st, tbl), do: do_dec(st, tbl, 0, 0)
+  defp do_dec({bytes, pos}, tbl, len, acc) do
+    {bit, st2} = read_bits({bytes, pos}, 1)
+    acc2 = acc ||| (bit <<< len)
+    len2 = len + 1
+    if len2 > 16, do: raise("invalid huffman code")
+    case Map.fetch(tbl, {len2, acc2}) do
+      {:ok, sym} -> {sym, st2}
+      :error -> do_dec(st2, tbl, len2, acc2)
+    end
+  end
+
+  defp fixed_lit do
+    lens = Enum.map(0..287, fn
+      i when i <= 143 -> 8
+      i when i <= 255 -> 9
+      i when i <= 279 -> 7
+      _ -> 8
+    end)
+    build_huffman(lens)
+  end
+  defp fixed_dist, do: (List.duplicate(5, 32) |> build_huffman())
+
+  @len_base {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258}
+  @len_extra {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0}
+  @dist_base {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577}
+  @dist_extra {0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13}
+  @cl_order [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15]
+
+  defp decode_block_syms(st, lit_tbl, dist_tbl, out) do
+    {sym, st1} = decode_sym(st, lit_tbl)
+    cond do
+      sym < 256 -> decode_block_syms(st1, lit_tbl, dist_tbl, <<out::binary, sym::8>>)
+      sym == 256 -> {out, st1}
+      true ->
+        idx = sym - 257
+        {ex, st2} = read_bits(st1, elem(@len_extra, idx))
+        len = elem(@len_base, idx) + ex
+        {dsym, st3} = decode_sym(st2, dist_tbl)
+        {dex, st4} = read_bits(st3, elem(@dist_extra, dsym))
+        dist = elem(@dist_base, dsym) + dex
+        if dist > byte_size(out), do: raise("invalid distance")
+        out2 = Enum.reduce(1..len, out, fn _, acc ->
+          b = :binary.at(acc, byte_size(acc) - dist)
+          <<acc::binary, b::8>>
+        end)
+        decode_block_syms(st4, lit_tbl, dist_tbl, out2)
+    end
+  end
+
+  defp read_dyn_lens(st, cl_tbl, total), do: do_rdl(st, cl_tbl, total, [])
+  defp do_rdl(st, _cl_tbl, total, acc) when length(acc) >= total, do: {Enum.take(acc, total), st}
+  defp do_rdl(st, cl_tbl, total, acc) do
+    {sym, st1} = decode_sym(st, cl_tbl)
+    {vals, st2} = cond do
+      sym < 16 -> {[sym], st1}
+      sym == 16 ->
+        {rep, s2} = read_bits(st1, 2)
+        {List.duplicate(List.last(acc), rep + 3), s2}
+      sym == 17 ->
+        {rep, s2} = read_bits(st1, 3)
+        {List.duplicate(0, rep + 3), s2}
+      sym == 18 ->
+        {rep, s2} = read_bits(st1, 7)
+        {List.duplicate(0, rep + 11), s2}
+    end
+    do_rdl(st2, cl_tbl, total, acc ++ vals)
+  end
+
+  defp inflate_blocks(st, out) do
+    {bfinal, st1} = read_bits(st, 1)
+    {btype, st2} = read_bits(st1, 2)
+    {out2, st_end} = case btype do
+      0 ->
+        {bytes, pos} = align_byte(st2)
+        byte_idx = div(pos, 8)
+        <<len::16-little, nlen::16-little, payload::binary>> = :binary.part(bytes, byte_idx, byte_size(bytes) - byte_idx)
+        if bxor(len, nlen) != 0xFFFF, do: raise("bad stored block")
+        <<chunk::binary-size(^len), _::binary>> = payload
+        {<<out::binary, chunk::binary>>, {bytes, pos + (4 + len) * 8}}
+      1 ->
+        decode_block_syms(st2, fixed_lit(), fixed_dist(), out)
+      2 ->
+        {hlit, st3} = read_bits(st2, 5)
+        {hdist, st4} = read_bits(st3, 5)
+        {hclen, st5} = read_bits(st4, 4)
+        {cl_raw, st6} = Enum.reduce(1..(hclen + 4), {[], st5}, fn _, {acc, s} ->
+          {v, s2} = read_bits(s, 3)
+          {acc ++ [v], s2}
+        end)
+        cl_map = Enum.zip(Enum.take(@cl_order, length(cl_raw)), cl_raw) |> Map.new()
+        cl_lens = Enum.map(0..18, &Map.get(cl_map, &1, 0))
+        cl_tbl = build_huffman(cl_lens)
+        {all_lens, st7} = read_dyn_lens(st6, cl_tbl, hlit + 257 + hdist + 1)
+        {ll, dl} = Enum.split(all_lens, hlit + 257)
+        decode_block_syms(st7, build_huffman(ll), build_huffman(dl), out)
+    end
+    if bfinal == 1, do: {out2, st_end}, else: inflate_blocks(st_end, out2)
+  end
+
+  def verify(input_term, outcome) do
+    case flatten_iodata(input_term) do
+      :badarg ->
+        true = (outcome == {:exception, :error, :badarg})
+        :ok
+      {:ok, expected_bytes} ->
+        {:ok, compressed} = outcome
+        true = is_binary(compressed) and byte_size(compressed) >= 6
+        <<cmf::8, flg::8, rest::binary>> = compressed
+        8 = cmf &&& 0x0F
+        0 = flg &&& 0x20
+        0 = rem(cmf * 256 + flg, 31)
+        {inflated, st_end} = inflate_blocks({rest, 0}, <<>>)
+        true = (inflated == expected_bytes)
+        {_, aligned_pos} = align_byte(st_end)
+        trail_start = div(aligned_pos, 8)
+        true = (byte_size(rest) - trail_start == 4)
+        <<chk::32-big>> = :binary.part(rest, trail_start, 4)
+        true = (chk == adler32(expected_bytes))
+        :ok
+    end
+  end
+end
+"""
+
+STDLIB_NIF_ORACLE_DRIVER = (
+    FILENAME_OPS_MODEL
+    + IO_LIB_OPS_MODEL
+    + MATH_OPS_MODEL
+    + ZLIB_OPS_MODEL
+    + r"""
+defmodule StdlibNifOracle do
+  def eval_erl(text) do
+    {:ok, tokens, _} = :erl_scan.string(String.to_charlist(text <> "."))
+    {:ok, exprs} = :erl_parse.parse_exprs(tokens)
+    {:value, value, _} = :erl_eval.exprs(exprs, [])
+    value
+  end
+
+  def expand_io({:atom_from_list, codes}), do: :erlang.list_to_atom(codes)
+  def expand_io([h | t]), do: [expand_io(h) | expand_io(t)]
+  def expand_io(t) when is_tuple(t), do: Tuple.to_list(t) |> Enum.map(&expand_io/1) |> List.to_tuple()
+  def expand_io(m) when is_map(m), do: Map.new(m, fn {k, v} -> {expand_io(k), expand_io(v)} end)
+  def expand_io(other), do: other
+
+  def expand_math({:pow2, n}), do: Bitwise.bsl(1, n)
+  def expand_math(:neg_zero) do
+    <<f::64-float>> = <<128, 0, 0, 0, 0, 0, 0, 0>>
+    f
+  end
+  def expand_math(:pi), do: 3.141592653589793
+  def expand_math([h | t]), do: [expand_math(h) | expand_math(t)]
+  def expand_math(other), do: other
+
+  def expand_zlib(:all_bytes), do: IO.iodata_to_binary(Enum.to_list(0..255))
+  def expand_zlib({:repeat, b, n}), do: :binary.copy(b, n)
+  def expand_zlib({:repeat_text, n}), do: :binary.copy("The quick brown fox jumps over the lazy dog. 0123456789\n", n)
+  def expand_zlib({:bigint, n}), do: [Bitwise.bsl(1, n)]
+  def expand_zlib([h | t]), do: [expand_zlib(h) | expand_zlib(t)]
+  def expand_zlib(t) when is_tuple(t), do: Tuple.to_list(t) |> Enum.map(&expand_zlib/1) |> List.to_tuple()
+  def expand_zlib(other), do: other
+
+  def check_entry(c, observed) do
+    {:ok, payload} = observed
+    case c["otp_extension"] do
+      "filename_ops" ->
+        [op_s, args_text] = c["filename_ops"]
+        op = String.to_atom(op_s)
+        args = eval_erl(args_text)
+        want = PureFilename.model(op, args)
+        true = (payload === {want, args, {:captured, args, <<5::3>>}})
+      "io_lib_ops" ->
+        [op_s, args_text] = c["io_lib_ops"]
+        op = String.to_atom(op_s)
+        args = expand_io(eval_erl(args_text))
+        want = PureIoLib.model(op, args)
+        true = (payload === {want, args, {:captured, args, <<5::3>>}})
+      "math_ops" ->
+        [op_s, args_text] = c["math_ops"]
+        op = String.to_atom(op_s)
+        args = expand_math(eval_erl(args_text))
+        {outcome, cap} = payload
+        ^cap = {:captured, args, <<5::3>>}
+        :ok = PureMath.check(op, args, outcome)
+      "zlib_ops" ->
+        [_mode_s, off_text, inp_text] = c["zlib_ops"]
+        off = eval_erl(off_text)
+        inp = expand_zlib(eval_erl(inp_text))
+        {outcome, ^inp, ^off, cap} = payload
+        ^cap = {:captured, inp, off, <<5::3>>}
+        :ok = PureZlib.verify(inp, outcome)
+    end
+    :ok
+  end
+
+  def assert_rejects(fun) do
+    rejected = try do
+      fun.()
+      false
+    rescue
+      _ -> true
+    catch
+      _, _ -> true
+    end
+    unless rejected, do: raise("Negative control unexpectedly passed!")
+  end
+
+  def run_negative_controls do
+    # 4 filename negative controls
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "filename_ops", "filename_ops" => ["basename1", "[\"/a/b/\"]"]}, {:ok, {{:ok, ~c""}, [~c"/a/b/"], {:captured, [~c"/a/b/"], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "filename_ops", "filename_ops" => ["dirname", "[\"/foo\"]"]}, {:ok, {{:ok, ~c"."}, [~c"/foo"], {:captured, [~c"/foo"], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "filename_ops", "filename_ops" => ["join1", "[[\"a\",\"/b\"]]"]}, {:ok, {{:ok, ~c"a/b"}, [[~c"a", ~c"/b"]], {:captured, [[~c"a", ~c"/b"]], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "filename_ops", "filename_ops" => ["dirname", "[123]"]}, {:ok, {{:exception, :error, :badarg}, [123], {:captured, [123], <<5::3>>}}}) end)
+
+    # 4 io_lib negative controls
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "io_lib_ops", "io_lib_ops" => ["write_atom", "['']"]}, {:ok, {{:ok, ~c""}, [:""], {:captured, [:""], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "io_lib_ops", "io_lib_ops" => ["write_string1", "[\"a\\\\b\"]"]}, {:ok, {{:ok, ~c"\"a\\b\""}, [~c"a\\b"], {:captured, [~c"a\\b"], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "io_lib_ops", "io_lib_ops" => ["format", "[\"~g\",[-3.14]]"]}, {:ok, {{:ok, ~c"-3.14000e+0"}, [~c"~g", [-3.14]], {:captured, [~c"~g", [-3.14]], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "io_lib_ops", "io_lib_ops" => ["write_binary", "[<<1,2,3>>,2,-1]"]}, {:ok, {{:ok, {~c"<<1,2,3>>", <<>>}}, [<<1, 2, 3>>, 2, -1], {:captured, [<<1, 2, 3>>, 2, -1], <<5::3>>}}}) end)
+
+    # 4 math negative controls (wrong sign on -0.0, >4 ULP error, wrong domain behavior, wrong badarg)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "math_ops", "math_ops" => ["ceil", "[-0.5]"]}, {:ok, {{:ok, <<0.0::64-float>>}, {:captured, [-0.5], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "math_ops", "math_ops" => ["sin", "[1.0]"]}, {:ok, {{:ok, <<0.8414710::64-float>>}, {:captured, [1.0], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "math_ops", "math_ops" => ["sqrt", "[-1]"]}, {:ok, {{:ok, <<0.0::64-float>>}, {:captured, [-1], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "math_ops", "math_ops" => ["pow", "[2,foo]"]}, {:ok, {{:exception, :error, :badarith}, {:captured, [2, :foo], <<5::3>>}}}) end)
+
+    # 4 zlib negative controls (corrupted Adler32, bit-flipped deflate payload, wrong uncompressed size, badarg vs ok)
+    good_zlib = <<120, 156, 203, 72, 205, 201, 201, 87, 40, 207, 47, 202, 73, 1, 0, 26, 11, 4, 93>> # "hello world"
+    bad_adler = :binary.part(good_zlib, 0, byte_size(good_zlib) - 1) <> <<Bitwise.bxor(:binary.last(good_zlib), 1)::8>>
+    bad_payload = <<120, 156, 203, 73, 205, 201, 201, 87, 40, 207, 47, 202, 73, 1, 0, 26, 11, 4, 93>>
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "zlib_ops", "zlib_ops" => ["copy", "0", "<<\"hello world\">>"]}, {:ok, {{:ok, bad_adler}, "hello world", 0, {:captured, "hello world", 0, <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "zlib_ops", "zlib_ops" => ["copy", "0", "<<\"hello world\">>"]}, {:ok, {{:ok, bad_payload}, "hello world", 0, {:captured, "hello world", 0, <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "zlib_ops", "zlib_ops" => ["copy", "0", "<<\"hello world!\">>"]}, {:ok, {{:ok, good_zlib}, "hello world!", 0, {:captured, "hello world!", 0, <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "zlib_ops", "zlib_ops" => ["copy", "0", "<<1:1>>"]}, {:ok, {{:ok, <<>>}, <<1::1>>, 0, {:captured, <<1::1>>, 0, <<5::3>>}}}) end)
+    IO.puts("16 negative controls rejected")
+  end
+end
+
+[path] = System.argv()
+read = fn name -> JSON.decode!(File.read!(Path.join(path, name))) end
+cases = read.("cases.json")
+for {vm, rows} <- [otp: read.("manifest.json")["expected"],
+                   atomvm: Enum.map(read.("actuals.json"), fn row ->
+                     "ok" = row["status"]
+                     row["value"]
+                   end)] do
+  true = length(rows) === length(cases)
+  for {c, row} <- Enum.zip(cases, rows) do
+    obs = :erlang.binary_to_term(Base.decode64!(row))
+    StdlibNifOracle.check_entry(c, obs)
+  end
+  IO.puts("#{vm}: #{length(rows)} independent stdlib/nif contracts")
+end
+StdlibNifOracle.run_negative_controls()
+"""
+)
+
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = Path(__file__).with_name("validate.py")
@@ -6495,6 +7770,92 @@ class ValidationTests(unittest.TestCase):
                     check = subprocess.run(["elixir", "-e", CRYPTO_OPS_MODEL, str(output)],
                                            capture_output=True, text=True, timeout=60)
                     self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_stdlib_nif_ops_and_replay(self):
+        self.assertNotIn(":filename", FILENAME_OPS_MODEL)
+        self.assertNotIn("Path.", FILENAME_OPS_MODEL)
+        self.assertNotIn(":io_lib", IO_LIB_OPS_MODEL)
+        self.assertNotIn(":io.", IO_LIB_OPS_MODEL)
+        self.assertNotIn(":math", MATH_OPS_MODEL)
+        self.assertNotIn(":zlib", ZLIB_OPS_MODEL)
+
+        all_cases = lean_runtime.cases()
+        fn_cases = [c for c in all_cases if c.get("otp_extension") == "filename_ops"]
+        io_cases = [c for c in all_cases if c.get("otp_extension") == "io_lib_ops"]
+        ma_cases = [c for c in all_cases if c.get("otp_extension") == "math_ops"]
+        zl_cases = [c for c in all_cases if c.get("otp_extension") == "zlib_ops"]
+
+        self.assertEqual(len(fn_cases), 150)
+        self.assertEqual(len(io_cases), 176)
+        self.assertEqual(len(ma_cases), 208)
+        self.assertEqual(len(zl_cases), 32)
+        selected = fn_cases + io_cases + ma_cases + zl_cases
+
+        # Verify export coverage across all 4 modules (9 + 10 + 23 + 1 = 43 exports).
+        self.assertEqual(
+            {c["filename_ops"][0] for c in fn_cases},
+            {"basename1", "basename2", "dirname", "extension", "join1", "join2",
+             "rootname1", "rootname2", "split"},
+        )
+        self.assertEqual(
+            {c["io_lib_ops"][0] for c in io_cases},
+            {"format", "fwrite", "write", "write_atom", "write_binary",
+             "write_string1", "write_string2", "chars_length",
+             "latin1_char_list", "printable_list"},
+        )
+        self.assertEqual(
+            {c["math_ops"][0] for c in ma_cases},
+            {"pi", "cos", "acos", "acosh", "asin", "asinh", "atan", "atan2",
+             "atanh", "ceil", "cosh", "exp", "floor", "fmod", "log", "log10",
+             "log2", "pow", "sin", "sinh", "sqrt", "tan", "tanh"},
+        )
+        self.assertTrue(all(c.get("requires_zlib") for c in zl_cases))
+
+        import validate
+        with tempfile.TemporaryDirectory() as td:
+            fake_cache = Path(td) / "CMakeCache.txt"
+            fake_cache.write_text("ZLIB_LIBRARY_RELEASE:FILEPATH=ZLIB_LIBRARY_RELEASE-NOTFOUND\n")
+            cfg_no = validate.parse_cmake_cache(fake_cache)
+            self.assertFalse(bool(cfg_no.get("FIND_PACKAGE_MESSAGE_DETAILS_ZLIB"))
+                             or cfg_no.get("ZLIB_LIBRARY_RELEASE", "") not in ("", "ZLIB_LIBRARY_RELEASE-NOTFOUND"))
+            fake_cache.write_text("ZLIB_LIBRARY_RELEASE:FILEPATH=/usr/lib/libz.tbd\n")
+            cfg_yes = validate.parse_cmake_cache(fake_cache)
+            self.assertTrue(bool(cfg_yes.get("FIND_PACKAGE_MESSAGE_DETAILS_ZLIB"))
+                            or cfg_yes.get("ZLIB_LIBRARY_RELEASE", "") not in ("", "ZLIB_LIBRARY_RELEASE-NOTFOUND"))
+
+        cache = validate.parse_cmake_cache(ROOT / "build/CMakeCache.txt")
+        has_zlib = (
+            bool(cache.get("FIND_PACKAGE_MESSAGE_DETAILS_ZLIB"))
+            or cache.get("ZLIB_LIBRARY_RELEASE", "") not in ("", "ZLIB_LIBRARY_RELEASE-NOTFOUND")
+        )
+        expected_cases = lambda pool: (
+            pool if has_zlib else [c for c in pool if not c.get("requires_zlib")]
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source = work / "input.json"
+            for name, cases in [("all", selected), ("replay", selected[::-7])]:
+                with self.subTest(name=name):
+                    source.write_text(json.dumps(cases))
+                    output = work / name
+                    kept = expected_cases(cases)
+                    self.assertEqual(
+                        self.invoke(output, "--replay", source, "--jobs", 4),
+                        {"laws": 0, "passed": len(kept), "failed": 0,
+                         "unverified": 0, "uncovered": 0},
+                    )
+                    saved = json.loads((output / "cases.json").read_text())
+                    self.assertEqual(
+                        [c["otp_extension"] for c in saved],
+                        [c["otp_extension"] for c in kept],
+                    )
+                    check = subprocess.run(
+                        ["elixir", "-e", STDLIB_NIF_ORACLE_DRIVER, str(output)],
+                        capture_output=True, text=True, timeout=60,
+                    )
+                    self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+                    self.assertIn("16 negative controls rejected", check.stdout)
 
     def test_queue_sequences_match_list_model_and_reordered_replay(self):
         with tempfile.TemporaryDirectory() as directory:

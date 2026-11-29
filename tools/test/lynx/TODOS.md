@@ -1088,15 +1088,35 @@ batches (`erlang` integer/atom/float/tuple conversions & `md5/1`, `crypto`,
 
 ### 1. Zero-coverage pure `estdlib` and C-NIF modules
 
-- [ ] `filename` (0/9 exports): `basename/1,2`, `dirname/1`, `extension/1`,
-  `join/1,2`, `rootname/1,2` and `split/1`.
-- [ ] `io_lib` (0/10 exports): `format/2`, `fwrite/2`, `write/1`,
+- [x] `filename` (9/9 exports, 150 recipes): `basename/1,2`, `dirname/1`,
+  `extension/1`, `join/1,2`, `rootname/1,2` and `split/1`.
+- [x] `io_lib` (10/10 exports, 176 recipes): `format/2`, `fwrite/2`, `write/1`,
   `write_atom/1`, `write_binary/3`, `write_string/1,2`, `chars_length/1`,
   `latin1_char_list/1` and `printable_list/1`.
-- [ ] `math` (0/23 exports: 22 C NIFs + `pi/0`): domain errors, `-0.0`,
-  integer/float inputs and exact boundaries, accounting for cross-platform
-  `libm` ULP tolerance.
-- [ ] `zlib:compress/1` (0/1 export): roundtrip and invalid-input validation.
+- [x] `math` (23/23 exports: 22 C NIFs + `pi/0`, 208 recipes): domain errors,
+  `-0.0`, integer/float/256-bit-bigint inputs and exact boundaries, with exact
+  bit comparison on non-transcendentals/errors and `<= 4` ULP tolerance across
+  platforms.
+- [x] `zlib:compress/1` (1/1 export, 32 recipes, gated on `WITH_ZLIB`): RFC 1950/
+  1951 roundtrip and invalid-input validation across `part_slice`, `bit_slice`
+  `0..7`, nested/improper iolists, and GC retention.
+
+Added 566 permanent recipes (`20,031 -> 20,597`, all 43 exports) via
+`filename_ops:observe/2`, `io_lib_ops:observe/2`, `math_ops:observe/2`, and
+`zlib_ops:observe/3`. Fixed non-list `filename` `is_list` guards and `io_lib`
+OTP compatibility bugs (`format/2` short floats, improper lists/binary tails,
+negative `~g`, precision validation, stacked `t`/`l`/`k` modifiers, `~n`/`~~`
+and `~p` field widths, `write_atom/1`, `write_binary/3`, `write_string/1,2`,
+`printable_list/1`, `chars_length/1`) separately with extended regressions in
+`tests/libs/estdlib/{test_filename.erl,test_io_lib.erl}`,
+`before-fix-regression.log`, and `CHANGELOG.md`. Matched `566/566` across
+interpreter, AArch64 precompiled, and on-demand JIT modes (`cross-mode ===`),
+passed independent pure-Elixir oracle checks and 16 negative controls on every
+mode, and matched `566/566` observer-only controls across OTP `27.3.4.12`/
+`28.3.1`/`29.1.3`. See
+[PLAN.md](PLAN.md#zero-coverage-pure-estdlib-and-c-nif-modules-filename-io_lib-math-zlibcompress1)
+for scope and limits (`filename` string-only subset, `io:printable_range()`
+Latin-1/Unicode default, 256-bit bigint limit, `float32`/embedded targets).
 
 ### 2. Thinly covered modules without dedicated batches or oracles
 

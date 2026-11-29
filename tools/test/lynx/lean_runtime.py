@@ -5871,6 +5871,11 @@ def cases():
 
     # Deterministic crypto APIs and erlang:md5/1.
     _append_crypto_ops_cases(selected)
+    # Zero-coverage pure estdlib and C-NIF modules: filename, io_lib, math, zlib:compress/1.
+    _append_filename_ops_cases(selected)
+    _append_io_lib_ops_cases(selected)
+    _append_math_ops_cases(selected)
+    _append_zlib_ops_cases(selected)
 
     return selected
 
@@ -6205,6 +6210,374 @@ def _append_crypto_ops_cases(selected):
     cr_probe("cipher_stream_4", "[<<\"a\">>]", f"{{aes_128_ctr,<<\"short\">>,{iv16},true}}", requires_psa=True)
     cr_probe("cipher_stream_4", "[<<\"a\">>]", f"{{aes_128_ctr,{k16},<<\"short\">>,true}}", requires_psa=True)
     cr_probe("cipher_stream_4", "[<<\"a\">>]", f"{{aes_128_ctr,{k16},{iv16},[{ '{' }encrypt,true{ '}' },{ '{' }bogus,1{ '}' }]}}", requires_psa=True)
+
+
+def _append_filename_ops_cases(selected):
+    seen = set()
+
+    def fn_probe(op, args_text):
+        expr = f"filename_ops:observe({op},{args_text})"
+        if expr in seen:
+            return
+        seen.add(expr)
+        selected.append({
+            "expression": expr,
+            "otp_extension": "filename_ops",
+            "filename_ops": [op, args_text],
+        })
+
+    def erl_str(s):
+        return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+    # basename/1
+    for p in [
+        "", "/", "//", "///", "foo.erl", "/a/b/c.erl", "/a/b/", "/a/b//",
+        "trailing/slash///", ".", "..", "/a/.bashrc",
+    ]:
+        fn_probe("basename1", f"[{erl_str(p)}]")
+
+    # basename/2
+    for p, ext in [
+        ("src/kalle.erl", ".erl"), ("src/kalle.beam", ".erl"),
+        ("kalle.erl", ".erl"), ("a/b.erl", ""), (".erl", ".erl"),
+        ("a/.erl", ".erl"), ("a/b.erl/", ".erl"), ("/a/b", "/b"),
+        ("a//b", "/b"), ("a", "abc"), ("a", "a"),
+    ]:
+        fn_probe("basename2", f"[{erl_str(p)},{erl_str(ext)}]")
+
+    # dirname/1
+    for p in [
+        "", "/", "//", "///", "foo.erl", "/foo", "/foo/", "/foo/bar",
+        "/foo/bar/", "foo/", "foo/bar/", "/foo//bar", "//foo", "//foo/bar",
+        ".", "..", "./a", "a/b/c",
+    ]:
+        fn_probe("dirname", f"[{erl_str(p)}]")
+
+    # extension/1
+    for p in [
+        "", "/", "foo", "foo.erl", "foo.tar.gz", "a.b/foo", "a.b/c.d",
+        "foo.", ".bashrc", "/a/.bashrc", ".a.b", "/x/.a.b", ".", "..",
+        "a.erl/", "a.b/.c",
+    ]:
+        fn_probe("extension", f"[{erl_str(p)}]")
+
+    # rootname/1
+    for p in [
+        "", "/", "foo", "foo.erl", "foo.tar.gz", "a.b/foo", "/x.y/z.erl",
+        ".bashrc", "/a/.bashrc", ".", "..", ".a.b", "foo.", "a.erl/", "a.b/.c",
+    ]:
+        fn_probe("rootname1", f"[{erl_str(p)}]")
+
+    # rootname/2
+    for p, ext in [
+        ("foo.erl", ".erl"), ("foo.beam", ".erl"), ("foo.erl", ""),
+        (".erl", ".erl"), ("a/.erl", ".erl"), ("a/.bashrc", ".bashrc"),
+        ("a/b", "/b"), ("foobar", "bar"),
+    ]:
+        fn_probe("rootname2", f"[{erl_str(p)},{erl_str(ext)}]")
+
+    # split/1
+    for p in [
+        "", "/", "//", "foo", "foo/bar", "/foo", "/usr/local/bin",
+        "foo/", "/usr/local/", "foo//", "foo//bar", "//usr/local",
+        "./a/./b/../c",
+    ]:
+        fn_probe("split", f"[{erl_str(p)}]")
+
+    # join/1
+    for parts in [
+        [], [""], ["", ""], ["", "a"], ["a", ""], ["foo"], ["/"],
+        ["/", "/"], ["/", ""], ["", "/"], ["/", "foo"],
+        ["foo", "bar"], ["a", "b", "c"], ["a", "/b"], ["a", "b", "/c"],
+        ["foo/", "bar"], ["/usr/", "local"], ["a//", "b"],
+        ["foo//bar", "baz"], ["//foo", "bar"], ["a", "//b"],
+        [".", "foo"], ["foo", "."], ["foo", ".."], ["a", ".", "b"],
+        ["a/./b"], ["a/.//./b"], ["a/./."], ["./"], ["/."], ["/./"],
+        ["././a"], [".", "."], ["a/b/", "", "c"],
+    ]:
+        fn_probe("join1", "[[" + ",".join(erl_str(x) for x in parts) + "]]")
+
+    # join/2
+    for a, b in [
+        ("/usr", "local"), ("a", ""), ("", "b"), ("", ""), ("a/", "/b"),
+        ("a/", "b/"), ("a/.", "b"), ("a", "./b"),
+    ]:
+        fn_probe("join2", f"[{erl_str(a)},{erl_str(b)}]")
+
+    # Invalid non-list inputs
+    for op, args in [
+        ("basename1", "[123]"), ("basename1", "[{}]"),
+        ("basename2", "[\"a\",123]"), ("basename2", "[123,\".erl\"]"),
+        ("dirname", "[123]"), ("dirname", "[{}]"),
+        ("extension", "[123]"), ("rootname1", "[123]"),
+        ("rootname2", "[\"a\",123]"), ("rootname2", "[123,\".erl\"]"),
+        ("split", "[123]"), ("join1", "[123]"), ("join1", "[[123]]"),
+        ("join2", "[123,\"a\"]"), ("join2", "[\"a\",123]"),
+    ]:
+        fn_probe(op, args)
+
+
+def _append_io_lib_ops_cases(selected):
+    seen = set()
+
+    def io_probe(op, args_text):
+        expr = f"io_lib_ops:observe({op},{args_text})"
+        if expr in seen:
+            return
+        seen.add(expr)
+        selected.append({
+            "expression": expr,
+            "otp_extension": "io_lib_ops",
+            "io_lib_ops": [op, args_text],
+        })
+
+    # format/2 & fwrite/2
+    for fmt, args in [
+        ("\"\"", "[]"),
+        ("\"foo\"", "[]"),
+        ("<<\"foo\">>", "[]"),
+        ("foo", "[]"),
+        ("\"~~ ~n ~3~ ~3n ~i\"", "[ignored]"),
+        ("\"~p ~s ~w\"", "[bar,bar,bar]"),
+        ("\"~p\"", "[\"bar\\b\\t\\n\\v\\f\\r\\e\"]"),
+        ("\"~p\"", "[\"a\\\\b\"]"),
+        ("\"~p\"", "[\"a\\\"b\"]"),
+        ("\"~p\"", "[[0,127,128,159]]"),
+        ("\"~p\"", "[<<>>]"),
+        ("\"~p\"", "[<<\"bar\">>]"),
+        ("\"~p\"", "[<<1,2,3:4>>]"),
+        ("\"~w\"", "[<<\"bar\",1:1>>]"),
+        ("\"~p\"", "[['',0.1,1.5,-0.5]]"),
+        ("\"~w\"", "[[0.1,1.5,[1|2]]]"),
+        ("\"~p\"", "[[1|2]]"),
+        ("\"~p\"", "[[$a,$b|$c]]"),
+        ("\"~lp\"", "[\"abc\"]"),
+        ("\"~lp\"", "[<<\"abc\">>]"),
+        ("\"~lw\"", "[\"abc\"]"),
+        ("\"~kp\"", "[#{b => 2,a => 1}]"),
+        ("\"~kw\"", "[#{b => 2,a => 1}]"),
+        ("\"~lkp\"", "[#{b => \"xy\",a => \"ab\"}]"),
+        ("\"~klp\"", "[#{b => \"xy\",a => \"ab\"}]"),
+        ("\"~p\"", "[#{a => 1}]"),
+        ("\"~p\"", "[#{}]"),
+        ("\"~s\"", "[[\"a\",[<<\"b\">>|<<\"c\">>],\"d\"]]"),
+        ("\"~ts\"", "[[1024,<<\"h\",195,169>>|<<\"!\">>]]"),
+        ("\"~ts\"", "[<<\"h\",195,169,223>>]"),
+        ("\"~5s|~-5..zs|~6.3._s\"", "[\"a\",\"a\",\"abcdef\"]"),
+        ("\"|~10w|~5w|~-5w|~5p|\"", "[{hey,hey,hey},42,42,42]"),
+        ("\"|~10.5c|~-10.5c|~tc|~.0c|\"", "[$a,$b,1024,$a]"),
+        ("\"~.16B|~.2B|~.36b|~.16#|~.16+|\"", "[31,5,215,-31,-255]"),
+        ("\"~f|~.4f|~f\"", "[3.14,-3.14,-0.0]"),
+        ("\"~10.2.0f|~3.2f\"", "[3.14,3.14]"),
+        ("\"~e|~.4e|~e|~e\"", "[3.14,3.14,-3.14,0.0]"),
+        ("\"~g|~g|~g|~g|~g\"", "[3.14,-3.14,0.1,-0.1,9999.5]"),
+        ("\"~g|~g|~g|~.1g|~.1g|~.2g\"", "[-9999.5,-10000.0,0.00314,0.1,1.0,10.0]"),
+        ("\"~B\"", "[0]"),
+        ("\"~#\"", "[0]"),
+        ("\"~.1B\"", "[5]"),
+        ("\"~.37B\"", "[5]"),
+        ("\"no pattern\"", "[foo]"),
+        ("\"too ~p many ~p\"", "[foo]"),
+        ("\"not enough ~p\"", "[foo,bar]"),
+        ("\"~z\"", "[1]"),
+        ("\"~\"", "[]"),
+        ("\"hi\"", "not_a_list"),
+        ("123", "[]"),
+        ("\"~.0f\"", "[3.14]"),
+        ("\"~.0e\"", "[3.14]"),
+        ("\"~.1e\"", "[3.14]"),
+        ("\"~.0g\"", "[3.14]"),
+        ("\"~-5p\"", "[42]"),
+        ("\"~s\"", "[[-1]]"),
+        ("\"~s\"", "[[256]]"),
+        ("\"~s\"", "[[<<\"a\">>|$b]]"),
+        ("\"~s\"", "[<<1:1>>]"),
+        ("\"~B\"", "[1.5]"),
+        ("\"~c\"", "[-1]"),
+    ]:
+        io_probe("format", f"[{fmt},{args}]")
+    io_probe("fwrite", "[\"~p ~w ~s\",[foo,[1|2],<<\"bar\">>]]")
+    io_probe("fwrite", "[<<\"ok ~B\">>,[7]]")
+    io_probe("fwrite", "[\"~z\",[1]]")
+
+    # write/1
+    for term in [
+        "foo", "42", "\"*\"", "<<42>>", "0.1", "1.5", "[1|2]", "<<5:3>>",
+        "{1,a,\"hi\"}", "#{a => 1}",
+    ]:
+        io_probe("write", f"[{term}]")
+
+    # write_atom/1
+    for atom in [
+        "foo", "'If'", "'if'", "'else'", "'maybe'", "'query'", "'_'",
+        "'!hello'", "'.hello'", "'@hello'", "hello@world", "'0hello'",
+        "hello0world", "'Hello'", "''", "'a\\\\b'", "'a\\nb'", "'a\\tb'",
+        "'a\\'b'", "'a\"b'", "{atom_from_list,[1]}", "{atom_from_list,[127]}",
+        "{atom_from_list,[195,169]}", "{atom_from_list,[233,116,233]}",
+        "{atom_from_list,[215]}", "{atom_from_list,[247]}", "123",
+    ]:
+        io_probe("write_atom", f"[{atom}]")
+
+    # write_binary/3
+    for b_expr, depth, cl in [
+        ("<<>>", -1, -1), ("<<>>", 0, 0), ("<<1,2,3>>", -1, -1),
+        ("<<5:3>>", -1, -1), ("<<1,2,5:3>>", -1, -1),
+        ("<<1,2,3>>", 0, -1), ("<<1,2,3>>", 1, -1),
+        ("<<1,2,3>>", 2, -1), ("<<1,2,3>>", 3, -1), ("<<1,2,3>>", 4, -1),
+        ("<<1,2,5:3>>", 2, -1), ("<<1,2,5:3>>", 3, -1),
+        ("<<100,200,3>>", -1, 0), ("<<100,200,3>>", -1, 4),
+        ("<<100,200,3>>", -1, 5), ("<<100,200,3>>", -1, 8),
+        ("<<100,200,3>>", -1, 9), ("<<100,200,3>>", -1, 12),
+        ("<<100,200,3>>", -1, 13), ("<<100,5:3>>", -1, 8),
+        ("<<100,5:3>>", -1, 9), ("foo", -1, -1),
+    ]:
+        io_probe("write_binary", f"[{b_expr},{depth},{cl}]")
+
+    # write_string/1,2
+    for s in [
+        "[]", "\"foo\"", "[42]", "\"a\\\\b\"", "\"a\\\"b\"",
+        "\"a'b\"", "[0,1,7,8,9,10,11,12,13,14,27,31,127]", "[128,159,160,255]",
+    ]:
+        io_probe("write_string1", f"[{s}]")
+    for s, q in [
+        ("\"a\\\"b\"", "$\""), ("\"a'\\\"b\"", "$'"),
+        ("\"a\\\"b\\nc\"", "0"), ("\"axb\"", "$x"),
+    ]:
+        io_probe("write_string2", f"[{s},{q}]")
+
+    # chars_length/1
+    for ch in [
+        "[]", "\"foo\"", "[$f,[$o,[$o]]]", "[\"a\",<<\"bc\">>,[\"d\",[1024]]]",
+        "<<\"h\",195,169>>", "123",
+    ]:
+        io_probe("chars_length", f"[{ch}]")
+
+    # latin1_char_list/1
+    for term in [
+        "[]", "\"hello\"", "[0,255]", "[256]", "[-1]", "[1.0]",
+        "[a]", "[$a|$b]", "foo", "<<>>", "<<\"hello\">>", "[\"hello\"]",
+    ]:
+        io_probe("latin1_char_list", f"[{term}]")
+
+    # printable_list/1 (printable_range-independent domain)
+    for term in [
+        "[]", "\"foo\"", "[1,2,3]", "[1,2,-3]", "foo", "[$f,[$o]]", "[$a|$b]",
+        "[0]", "[7]", "[8,9,10,11,12,13]", "[14]", "[27]", "[31]", "[32,126]",
+        "[127]", "[128]", "[159]", "[160,255]", "[16#D800]", "[16#DFFF]",
+        "[16#FFFE]", "[16#FFFF]", "[16#110000]",
+    ]:
+        io_probe("printable_list", f"[{term}]")
+
+
+def _append_math_ops_cases(selected):
+    seen = set()
+
+    def m_probe(op, args_text):
+        expr = f"math_ops:observe({op},{args_text})"
+        if expr in seen:
+            return
+        seen.add(expr)
+        selected.append({
+            "expression": expr,
+            "otp_extension": "math_ops",
+            "math_ops": [op, args_text],
+        })
+
+    m_probe("pi", "[]")
+
+    unary_cases = [
+        ("cos", ["0", "0.0", "neg_zero", "1.0", "-1.0", "pi", "{pow2,100}", "1.0e100", "foo"]),
+        ("sin", ["0", "0.0", "neg_zero", "1.0", "-1.0", "pi", "{pow2,100}", "1.0e100", "foo"]),
+        ("tan", ["0", "0.0", "neg_zero", "0.75", "-0.75", "{pow2,60}", "foo"]),
+        ("acos", ["1", "1.0", "0", "-1", "-1.0", "0.5", "1.0001", "-1.0001", "foo"]),
+        ("asin", ["0", "0.0", "neg_zero", "1", "-1", "0.5", "-0.5", "1.0001", "-1.0001", "foo"]),
+        ("atan", ["0", "0.0", "neg_zero", "1", "-1", "1.7e308", "{pow2,255}", "foo"]),
+        ("acosh", ["1", "1.0", "2.0", "100", "0.9999", "0", "-1.0", "foo"]),
+        ("asinh", ["0", "0.0", "neg_zero", "1", "-1.5", "1.0e10", "foo"]),
+        ("atanh", ["0", "0.0", "neg_zero", "0.5", "-0.5", "1", "-1", "1.5", "-1.5", "foo"]),
+        ("ceil", ["0", "0.0", "neg_zero", "-0.5", "-0.0", "0.1", "-1.1", "1.1", "{pow2,100}", "foo"]),
+        ("floor", ["0", "0.0", "neg_zero", "-0.5", "0.1", "-1.1", "1.1", "{pow2,100}", "foo"]),
+        ("cosh", ["0", "0.0", "neg_zero", "1.0", "-1.0", "711.0", "-711.0", "foo"]),
+        ("sinh", ["0", "0.0", "neg_zero", "1.0", "-1.0", "711.0", "-711.0", "foo"]),
+        ("tanh", ["0", "0.0", "neg_zero", "1.0", "-1.0", "100.0", "-100.0", "foo"]),
+        ("exp", ["0", "0.0", "neg_zero", "1.0", "-1.0", "710.0", "-745.0", "-1000.0", "foo"]),
+        ("log", ["1", "1.0", "2.5", "{pow2,100}", "0", "0.0", "neg_zero", "-1", "foo"]),
+        ("log10", ["1", "10", "1000.0", "{pow2,100}", "0", "0.0", "neg_zero", "-1", "foo"]),
+        ("log2", ["1", "2", "8.0", "{pow2,100}", "{pow2,255}", "0", "0.0", "neg_zero", "-1", "foo"]),
+        ("sqrt", ["0", "0.0", "neg_zero", "1", "2.0", "4", "{pow2,100}", "-0.0001", "-1", "foo"]),
+    ]
+    for op, inputs in unary_cases:
+        for inp in inputs:
+            m_probe(op, f"[{inp}]")
+
+    binary_cases = [
+        ("atan2", [
+            ("0.0", "0.0"), ("neg_zero", "0.0"), ("0.0", "neg_zero"), ("neg_zero", "neg_zero"),
+            ("1", "1"), ("1", "-1"), ("-1", "1"), ("-1", "-1"),
+            ("1.0", "0.0"), ("-1.0", "0.0"), ("foo", "1"), ("1", "foo"),
+        ]),
+        ("fmod", [
+            ("5.5", "2.0"), ("-5.5", "2.0"), ("5.5", "-2.0"), ("-5.5", "-2.0"),
+            ("0", "1"), ("neg_zero", "1"), ("1.0", "0.0"), ("1.0", "neg_zero"),
+            ("0.0", "0.0"), ("10", "3"), ("foo", "2"), ("2", "foo"),
+        ]),
+        ("pow", [
+            ("0", "0"), ("2", "0"), ("-2", "0"), ("0", "4"), ("0", "-1"), ("neg_zero", "-1"),
+            ("2", "10"), ("2.0", "0.5"), ("2.0", "-1.0"), ("-2.0", "3"), ("-2.0", "0.5"),
+            ("10.0", "309"), ("10.0", "-400"), ("{pow2,50}", "2"),
+            ("foo", "2"), ("2", "foo"),
+        ]),
+    ]
+    for op, pairs in binary_cases:
+        for a, b in pairs:
+            m_probe(op, f"[{a},{b}]")
+
+
+def _append_zlib_ops_cases(selected):
+    seen = set()
+
+    def z_probe(inp_text, mode="copy", offset=0):
+        expr = f"zlib_ops:observe({mode},{offset},{inp_text})"
+        if expr in seen:
+            return
+        seen.add(expr)
+        selected.append({
+            "expression": expr,
+            "otp_extension": "zlib_ops",
+            "requires_zlib": True,
+            "zlib_ops": [mode, str(offset), inp_text],
+        })
+
+    for inp in [
+        "<<>>",
+        "[]",
+        "[[]]",
+        "[[]|<<>>]",
+        "<<0>>",
+        "<<\"hello world\">>",
+        "{repeat,<<\"abcd\">>,32}",
+        "all_bytes",
+        "{repeat_text,64}",
+        "[<<\"a\">>,[$b,[<<\"c\">>|<<\"d\">>]]]",
+        "[<<\"Actually,\">>,\" this sentence \",[<<\"a \">>,\"bit\"],\" shorter.\"]",
+        "<<1:1>>",
+        "[<<1:1>>]",
+        "<<\"abc\",1:3>>",
+        "[<<\"a\">>|98]",
+        "123",
+        "foo",
+        "{}",
+        "[{}]",
+        "[256]",
+        "[-1]",
+        "{bigint,100}",
+    ]:
+        z_probe(inp)
+
+    z_probe("<<\"hello zlib\">>", mode="part_slice")
+    z_probe("[<<\"part\">>,<<\"slice\">>]", mode="part_slice")
+    for off in range(8):
+        z_probe("<<\"zlib offset payload\">>", mode="bit_slice", offset=off)
 
 
 
