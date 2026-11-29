@@ -75,14 +75,16 @@ format(Format, Args) when is_binary(Format) ->
     format(binary_to_list(Format), Args);
 format(Format, Args) when is_atom(Format) ->
     format(atom_to_list(Format), Args);
-format(Format, Args) ->
+format(Format, Args) when is_list(Format), is_list(Args) ->
     {FormatTokens, Instr} = split(Format),
     case length(FormatTokens) == length(Args) + 1 of
         true ->
             interleave(FormatTokens, Instr, Args, []);
         false ->
             error(badarg)
-    end.
+    end;
+format(_Format, _Args) ->
+    error(badarg).
 
 %%-----------------------------------------------------------------------------
 %% @param   Term term to test
@@ -106,7 +108,9 @@ latin1_char_list(_) ->
     field_width = undefined :: number() | undefined,
     precision = undefined :: number() | undefined,
     pad = undefined :: char() | undefined,
-    mod = undefined :: atom() | undefined,
+    unicode = false :: boolean(),
+    lists_as_strings = true :: boolean(),
+    ordered = false :: boolean(),
     control :: atom() | undefined
 }).
 
@@ -171,31 +175,79 @@ parse_format_precision(String, Format) ->
 
 %% @private
 parse_format_pad([Pad | Rest], Format) ->
-    parse_format_mod(Rest, Format#format{pad = Pad}).
+    parse_format_mod(Rest, Format#format{pad = Pad});
+parse_format_pad(_String, _Format) ->
+    error(badarg).
 
 %% @private
 parse_format_mod([$t | Rest], Format) ->
-    parse_format_control(Rest, Format#format{mod = t});
+    parse_format_mod(Rest, Format#format{unicode = true});
 parse_format_mod([$l | Rest], Format) ->
-    parse_format_control(Rest, Format#format{mod = l});
+    parse_format_mod(Rest, Format#format{lists_as_strings = false});
 parse_format_mod([$k | Rest], Format) ->
-    parse_format_control(Rest, Format#format{mod = k});
+    parse_format_mod(Rest, Format#format{ordered = true});
 parse_format_mod(String, Format) ->
     parse_format_control(String, Format).
 
 %% @private
-parse_format_control([$s | Rest], Format) -> {Format#format{control = s}, Rest};
-parse_format_control([$p | Rest], Format) -> {Format#format{control = p}, Rest};
-parse_format_control([$w | Rest], Format) -> {Format#format{control = w}, Rest};
-parse_format_control([$c | Rest], Format) -> {Format#format{control = c}, Rest};
-parse_format_control([$B | Rest], Format) -> {Format#format{control = 'B'}, Rest};
-parse_format_control([$b | Rest], Format) -> {Format#format{control = b}, Rest};
-parse_format_control([$# | Rest], Format) -> {Format#format{control = '#'}, Rest};
-parse_format_control([$+ | Rest], Format) -> {Format#format{control = '+'}, Rest};
-parse_format_control([$e | Rest], Format) -> {Format#format{control = e}, Rest};
-parse_format_control([$f | Rest], Format) -> {Format#format{control = f}, Rest};
-parse_format_control([$g | Rest], Format) -> {Format#format{control = g}, Rest};
-parse_format_control(_String, _Format) -> error({badarg, _String}).
+parse_format_control(
+    [$n | Rest],
+    #format{
+        precision = undefined,
+        pad = undefined,
+        unicode = false,
+        lists_as_strings = true,
+        ordered = false,
+        field_width = Width
+    }
+) when Width =:= undefined orelse (is_integer(Width) andalso Width >= 0) ->
+    N =
+        case Width of
+            undefined -> 1;
+            _ -> Width
+        end,
+    {{literal, lists:duplicate(N, $\n)}, Rest};
+parse_format_control(
+    [$~ | Rest],
+    #format{
+        precision = undefined,
+        pad = undefined,
+        unicode = false,
+        lists_as_strings = true,
+        ordered = false,
+        field_width = Width
+    }
+) when Width =:= undefined orelse (is_integer(Width) andalso Width >= 0) ->
+    N =
+        case Width of
+            undefined -> 1;
+            _ -> Width
+        end,
+    {{literal, lists:duplicate(N, $~)}, Rest};
+parse_format_control([$s | Rest], Format) ->
+    {Format#format{control = s}, Rest};
+parse_format_control([$p | Rest], Format) ->
+    {Format#format{control = p}, Rest};
+parse_format_control([$w | Rest], Format) ->
+    {Format#format{control = w}, Rest};
+parse_format_control([$c | Rest], Format) ->
+    {Format#format{control = c}, Rest};
+parse_format_control([$B | Rest], Format) ->
+    {Format#format{control = 'B'}, Rest};
+parse_format_control([$b | Rest], Format) ->
+    {Format#format{control = b}, Rest};
+parse_format_control([$# | Rest], Format) ->
+    {Format#format{control = '#'}, Rest};
+parse_format_control([$+ | Rest], Format) ->
+    {Format#format{control = '+'}, Rest};
+parse_format_control([$e | Rest], Format) ->
+    {Format#format{control = e}, Rest};
+parse_format_control([$f | Rest], Format) ->
+    {Format#format{control = f}, Rest};
+parse_format_control([$g | Rest], Format) ->
+    {Format#format{control = g}, Rest};
+parse_format_control(_String, _Format) ->
+    error(badarg).
 
 %% @private
 parse_integer([$- | Tail]) ->
@@ -229,6 +281,12 @@ format_term(#format{control = 'c'} = Format, T) ->
     trunc_or_pad(Format, format_char(Format, T)).
 
 %% @private
+trunc_or_pad(#format{control = p, field_width = Width}, _Str) when
+    Width =/= undefined andalso Width < 0
+->
+    error(badarg);
+trunc_or_pad(#format{control = p}, Str) ->
+    Str;
 trunc_or_pad(#format{field_width = undefined, pad = undefined}, Str) ->
     Str;
 trunc_or_pad(#format{field_width = Width, pad = Pad0}, Str0) when Width =/= undefined ->
@@ -271,49 +329,45 @@ format_spw(#format{control = s}, T) when is_atom(T) ->
     erlang:atom_to_list(T);
 format_spw(_Format, T) when is_atom(T) ->
     write_atom(T);
-format_spw(#format{control = s, mod = t} = Format, T) when is_binary(T) ->
-    case unicode:characters_to_list(T, utf8) of
-        L when is_list(L) -> L;
-        E when is_tuple(E) ->
-            format_spw(Format#format{mod = undefined}, T)
-    end;
-format_spw(#format{control = s, mod = undefined}, T) when is_binary(T) ->
-    erlang:binary_to_list(T);
-format_spw(#format{control = Control, mod = t} = Format, T) when is_binary(T) ->
-    case unicode:characters_to_list(T, utf8) of
-        L when is_list(L) ->
+format_spw(#format{control = s, unicode = Unicode}, T) when is_binary(T) ->
+    flatten_s(T, Unicode);
+format_spw(
+    #format{control = Control, unicode = Unicode, lists_as_strings = ListsAsStrings} = Format, T
+) when is_binary(T) ->
+    case Unicode of
+        true ->
+            case unicode:characters_to_list(T, utf8) of
+                L when is_list(L) ->
+                    FormattedStr =
+                        case {Control, ListsAsStrings, test_string_class(L)} of
+                            {p, true, latin1_printable} -> write_string(L, $");
+                            {p, true, unicode} -> [write_string(L, $"), "/utf8"];
+                            _ -> lists:join($,, [integer_to_list(B) || B <- L])
+                        end,
+                    [$<, $<, FormattedStr, $>, $>];
+                E when is_tuple(E) ->
+                    format_spw(Format#format{unicode = false}, T)
+            end;
+        false ->
+            L = erlang:binary_to_list(T),
             FormattedStr =
-                case {Control, test_string_class(L)} of
-                    {p, latin1_printable} -> write_string(L, $");
-                    {p, unicode} -> [write_string(L, $"), "/utf8"];
+                case {Control, ListsAsStrings, test_string_class(L)} of
+                    {p, true, latin1_printable} -> write_string(L, $");
                     _ -> lists:join($,, [integer_to_list(B) || B <- L])
                 end,
-            [$<, $<, FormattedStr, $>, $>];
-        E when is_tuple(E) ->
-            format_spw(Format#format{mod = undefined}, T)
+            [$<, $<, FormattedStr, $>, $>]
     end;
-format_spw(#format{control = Control, mod = undefined}, T) when is_binary(T) ->
-    L = erlang:binary_to_list(T),
-    FormattedStr =
-        case {Control, test_string_class(L)} of
-            {p, latin1_printable} -> write_string(L, $");
-            _ -> lists:join($,, [integer_to_list(B) || B <- L])
-        end,
-    [$<, $<, FormattedStr, $>, $>];
-format_spw(#format{control = s, mod = Mod}, L) when is_list(L) ->
-    Flatten = lists:flatten(L),
-    case {Mod, test_string_class(Flatten)} of
-        {_, not_a_string} -> error(badarg);
-        {undefined, unicode} -> error(badarg);
-        {_, _} -> Flatten
-    end;
-format_spw(#format{control = p} = Format, L) when is_list(L) ->
+format_spw(#format{control = s, unicode = Unicode}, L) when is_list(L) ->
+    flatten_s(L, Unicode);
+format_spw(#format{control = p, lists_as_strings = true} = Format, L) when is_list(L) ->
     case test_string_class(L) of
         latin1_printable -> write_string(L, $");
-        _ -> [$[, lists:join($,, [format_spw(Format, E) || E <- L]), $]]
+        _ -> [$[, format_list_elems(Format, L), $]]
     end;
+format_spw(#format{control = p} = Format, L) when is_list(L) ->
+    [$[, format_list_elems(Format, L), $]];
 format_spw(#format{control = w} = Format, L) when is_list(L) ->
-    [$[, lists:join($,, [format_spw(Format, E) || E <- L]), $]];
+    [$[, format_list_elems(Format, L), $]];
 format_spw(#format{control = s}, _) ->
     error(badarg);
 format_spw(_Format, T) when is_bitstring(T) ->
@@ -327,7 +381,7 @@ format_spw(_Format, T) when is_bitstring(T) ->
 format_spw(_Format, T) when is_integer(T) ->
     erlang:integer_to_list(T);
 format_spw(_Format, T) when is_float(T) ->
-    erlang:float_to_list(T);
+    erlang:float_to_list(T, [short]);
 format_spw(_Format, T) when is_pid(T) ->
     erlang:pid_to_list(T);
 format_spw(_Format, T) when is_port(T) ->
@@ -338,11 +392,11 @@ format_spw(_Format, T) when is_function(T) ->
     erlang:fun_to_list(T);
 format_spw(Format, T) when is_tuple(T) ->
     [${, lists:join($,, [format_spw(Format, E) || E <- tuple_to_list(T)]), $}];
-format_spw(#format{mod = Mod} = Format, T) when is_map(T) ->
+format_spw(#format{ordered = Ordered} = Format, T) when is_map(T) ->
     Order =
-        case Mod of
-            undefined -> undefined;
-            k -> ordered
+        case Ordered of
+            false -> undefined;
+            true -> ordered
         end,
     [
         $#,
@@ -353,6 +407,52 @@ format_spw(#format{mod = Mod} = Format, T) when is_map(T) ->
         ]),
         $}
     ].
+
+%% @private
+format_list_elems(_Format, []) ->
+    [];
+format_list_elems(Format, [H]) ->
+    [format_spw(Format, H)];
+format_list_elems(Format, [H | T]) when is_list(T) ->
+    [format_spw(Format, H), $, | format_list_elems(Format, T)];
+format_list_elems(Format, [H | T]) ->
+    [format_spw(Format, H), $|, format_spw(Format, T)].
+
+%% @private
+flatten_s(B, false) when is_binary(B) ->
+    erlang:binary_to_list(B);
+flatten_s(B, true) when is_binary(B) ->
+    case unicode:characters_to_list(B, utf8) of
+        L when is_list(L) -> L;
+        E when is_tuple(E) -> erlang:binary_to_list(B)
+    end;
+flatten_s(L, Unicode) when is_list(L) ->
+    flatten_s_list(L, Unicode);
+flatten_s(_, _) ->
+    error(badarg).
+
+%% @private
+flatten_s_list([], _Unicode) ->
+    [];
+flatten_s_list([H | T], Unicode) when is_integer(H) ->
+    case H >= 0 andalso (Unicode orelse H =< 255) of
+        true -> [H | flatten_s_tail(T, Unicode)];
+        false -> error(badarg)
+    end;
+flatten_s_list([H | T], Unicode) when is_list(H) orelse is_binary(H) ->
+    [flatten_s(H, Unicode) | flatten_s_tail(T, Unicode)];
+flatten_s_list(_, _) ->
+    error(badarg).
+
+%% @private
+flatten_s_tail([], _Unicode) ->
+    [];
+flatten_s_tail(L, Unicode) when is_list(L) ->
+    flatten_s_list(L, Unicode);
+flatten_s_tail(B, Unicode) when is_binary(B) ->
+    flatten_s(B, Unicode);
+flatten_s_tail(_, _) ->
+    error(badarg).
 
 -define(RESERVED_KEYWORDS, [
     'after',
@@ -369,6 +469,7 @@ format_spw(#format{mod = Mod} = Format, T) when is_map(T) ->
     'catch',
     'cond',
     'div',
+    'else',
     'end',
     'fun',
     'if',
@@ -386,44 +487,99 @@ format_spw(#format{mod = Mod} = Format, T) when is_map(T) ->
 ]).
 
 -spec write_atom(Atom :: atom()) -> chars().
-write_atom(Atom) ->
+write_atom(Atom) when is_atom(Atom) ->
     AtomStr = erlang:atom_to_list(Atom),
     case lists:member(Atom, ?RESERVED_KEYWORDS) of
         true -> [$', AtomStr, $'];
-        false -> write_atom_maybe_quote_escape(AtomStr)
+        false -> write_atom_str(AtomStr)
+    end;
+write_atom(_) ->
+    error(badarg).
+
+%% @private
+write_atom_str([]) ->
+    "''";
+write_atom_str([First | Rest] = AtomStr) ->
+    case is_atom_start_char(First) andalso lists:all(fun is_atom_char/1, Rest) of
+        true -> AtomStr;
+        false -> write_string(AtomStr, $')
     end.
 
 %% @private
-write_atom_maybe_quote_escape([C | _T] = AtomStr) when C < $a orelse C > $z ->
-    write_atom_maybe_quote_escape(AtomStr, true, []);
-write_atom_maybe_quote_escape(AtomStr) ->
-    write_atom_maybe_quote_escape(AtomStr, false, []).
+is_atom_start_char(C) ->
+    (C >= $a andalso C =< $z) orelse
+        (C >= 223 andalso C =< 246) orelse
+        (C >= 248 andalso C =< 255).
 
-write_atom_maybe_quote_escape([], false, Acc) ->
-    lists:reverse(Acc);
-write_atom_maybe_quote_escape([], true, Acc) ->
-    [$' | lists:reverse([$' | Acc])];
-write_atom_maybe_quote_escape([$@ | T], Quote, Acc) ->
-    write_atom_maybe_quote_escape(T, Quote, [$@ | Acc]);
-write_atom_maybe_quote_escape([$_ | T], Quote, Acc) ->
-    write_atom_maybe_quote_escape(T, Quote, [$_ | Acc]);
-write_atom_maybe_quote_escape([C | T], Quote, Acc) when C >= $A andalso C =< $Z ->
-    write_atom_maybe_quote_escape(T, Quote, [C | Acc]);
-write_atom_maybe_quote_escape([C | T], Quote, Acc) when C >= $0 andalso C =< $9 ->
-    write_atom_maybe_quote_escape(T, Quote, [C | Acc]);
-write_atom_maybe_quote_escape([C | T], Quote, Acc) when C >= $a andalso C =< $z ->
-    write_atom_maybe_quote_escape(T, Quote, [C | Acc]);
-write_atom_maybe_quote_escape([$' | T], _Quote, Acc) ->
-    write_atom_maybe_quote_escape(T, true, [$', $\\ | Acc]);
-write_atom_maybe_quote_escape([C | T], _Quote, Acc) ->
-    write_atom_maybe_quote_escape(T, true, [C | Acc]).
+%% @private
+is_atom_char(C) ->
+    is_atom_start_char(C) orelse
+        (C >= $A andalso C =< $Z) orelse
+        (C >= $0 andalso C =< $9) orelse
+        C =:= $_ orelse
+        C =:= $@ orelse
+        (C >= 192 andalso C =< 214) orelse
+        (C >= 216 andalso C =< 222).
 
--spec write_binary(Binary :: binary(), Depth :: integer(), CharLimit :: integer()) ->
-    {iodata(), binary()}.
-write_binary(T, _Depth, _CharLimit) ->
-    L = erlang:binary_to_list(T),
-    FormattedStr = lists:join($,, [integer_to_list(B) || B <- L]),
-    {[$<, $<, FormattedStr, $>, $>], <<>>}.
+-spec write_binary(Binary :: bitstring(), Depth :: integer(), CharLimit :: integer()) ->
+    {iodata(), bitstring()}.
+write_binary(<<>>, _Depth, _CharLimit) ->
+    {[$<, $<, [], $>, $>], <<>>};
+write_binary(Bin, Depth, CharLimit) when
+    is_bitstring(Bin), is_integer(Depth), is_integer(CharLimit)
+->
+    Rem0 =
+        if
+            CharLimit < 0 -> -1;
+            true -> CharLimit - 4
+        end,
+    {Parts, Rest} = write_binary_body(Bin, Depth, Rem0, true),
+    {[$<, $<, Parts, $>, $>], Rest};
+write_binary(_, _, _) ->
+    error(badarg).
+
+%% @private
+write_binary_body(Bin, D, Rem, First) when
+    D =:= 1 orelse (Rem =/= -1 andalso Rem =< 0)
+->
+    Ellipsis =
+        case First of
+            true -> ["..."];
+            false -> [$,, "..."]
+        end,
+    {Ellipsis, Bin};
+write_binary_body(<<Byte:8, Rest/bitstring>>, D, Rem, First) ->
+    Str = integer_to_list(Byte),
+    Prefix =
+        case First of
+            true -> Str;
+            false -> [$,, Str]
+        end,
+    case Rest of
+        <<>> ->
+            {[Prefix], <<>>};
+        _ ->
+            D1 =
+                if
+                    D > 0 -> D - 1;
+                    true -> D
+                end,
+            Rem1 =
+                if
+                    Rem =:= -1 -> -1;
+                    true -> Rem - length(Str) - 1
+                end,
+            {MoreParts, Leftover} = write_binary_body(Rest, D1, Rem1, false),
+            {[Prefix | MoreParts], Leftover}
+    end;
+write_binary_body(Bin, _D, _Rem, First) ->
+    Bits = bit_size(Bin),
+    <<Val:Bits>> = Bin,
+    Str = [integer_to_list(Val), $:, integer_to_list(Bits)],
+    case First of
+        true -> {[Str], <<>>};
+        false -> {[$,, Str], <<>>}
+    end.
 
 %% @private
 format_integer(#format{control = C, precision = Precision0}, T0) when
@@ -460,26 +616,45 @@ format_integer(_Format, _) ->
 %% @private
 format_float(#format{control = f, precision = undefined}, T) when is_float(T) ->
     float_to_list(T, [{decimals, 6}]);
-format_float(#format{control = f, precision = Precision}, T) when is_float(T) ->
+format_float(#format{control = f, precision = Precision}, T) when
+    is_float(T), is_integer(Precision), Precision >= 1
+->
     float_to_list(T, [{decimals, Precision}]);
-format_float(#format{control = g, precision = undefined}, T) when
-    is_float(T) andalso T >= 0.1 andalso T < 10000.0
-->
-    float_to_list(T, [{decimals, 5}]);
+format_float(#format{control = g, precision = undefined}, T) when is_float(T) ->
+    format_g(T, 6);
 format_float(#format{control = g, precision = Precision}, T) when
-    is_float(T) andalso T >= 0.1 andalso T < 10000.0
+    is_float(T), is_integer(Precision), Precision >= 1
 ->
-    float_to_list(T, [{decimals, Precision - 1}]);
-format_float(#format{control = C, precision = undefined}, T) when
-    is_float(T) andalso (C =:= e orelse C =:= g)
-->
+    format_g(T, Precision);
+format_float(#format{control = e, precision = undefined}, T) when is_float(T) ->
     format_scientific(T, 6, 0);
-format_float(#format{control = C, precision = Precision}, T) when
-    is_float(T) andalso (C =:= e orelse C =:= g)
+format_float(#format{control = e, precision = Precision}, T) when
+    is_float(T), is_integer(Precision), Precision >= 2
 ->
     format_scientific(T, Precision, 0);
 format_float(_Format, _) ->
     error(badarg).
+
+%% @private
+format_g(T, Precision) ->
+    AbsT = abs(T),
+    if
+        AbsT >= 0.1 andalso AbsT < 10000.0 ->
+            Dec =
+                if
+                    AbsT < 1.0 -> Precision;
+                    AbsT < 10.0 -> Precision - 1;
+                    AbsT < 100.0 -> Precision - 2;
+                    AbsT < 1000.0 -> Precision - 3;
+                    true -> Precision - 4
+                end,
+            if
+                Dec >= 1 -> float_to_list(T, [{decimals, Dec}]);
+                true -> format_scientific(T, max(Precision, 2), 0)
+            end;
+        true ->
+            format_scientific(T, max(Precision, 2), 0)
+    end.
 
 %% @private
 format_scientific(T, Precision, E) when (T < 1 andalso T > 0) orelse (T > -1 andalso T < 0) ->
@@ -496,10 +671,11 @@ format_char(#format{field_width = FieldWidth, precision = undefined} = Format, T
     FieldWidth =/= undefined
 ->
     format_char(Format#format{field_width = undefined, precision = FieldWidth}, T);
-format_char(#format{mod = undefined, precision = undefined}, T) when is_integer(T) ->
+format_char(#format{unicode = false, precision = undefined}, T) when is_integer(T) ->
     [T band 16#FF];
 % TODO: check T is valid unicode char
-format_char(#format{mod = t, precision = undefined}, T) when is_integer(T) -> [T];
+format_char(#format{unicode = true, precision = undefined}, T) when is_integer(T) ->
+    [T];
 format_char(#format{precision = Precision} = Format, T) when Precision =/= undefined ->
     [Ch] = format_char(Format#format{field_width = undefined, precision = undefined}, T),
     lists:duplicate(Precision, Ch);
@@ -539,11 +715,25 @@ test_string_class([], Class) ->
 test_string_class(_String, _Class) ->
     not_a_string.
 
-char_class(H) when H >= 0 andalso H < 8 -> unprintable;
-char_class(27) -> latin1_printable;
-char_class(H) when H >= 14 andalso H < 32 -> unprintable;
-char_class(H) when H < 256 -> latin1_printable;
-char_class(_H) -> unicode.
+char_class(H) when H >= 0 andalso H < 8 ->
+    unprintable;
+char_class(27) ->
+    latin1_printable;
+char_class(H) when H >= 14 andalso H < 32 ->
+    unprintable;
+char_class(H) when H >= 127 andalso H < 160 ->
+    unprintable;
+char_class(H) when H < 256 ->
+    latin1_printable;
+char_class(H) when
+    (H >= 16#D800 andalso H =< 16#DFFF) orelse
+        H =:= 16#FFFE orelse
+        H =:= 16#FFFF orelse
+        H > 16#10FFFF
+->
+    unprintable;
+char_class(_H) ->
+    unicode.
 
 %%-----------------------------------------------------------------------------
 %% @equiv write_string(String, $")
@@ -557,8 +747,8 @@ write_string(String) ->
 
 %% @private
 -spec write_string(string(), char()) -> chars().
-write_string(String, $") ->
-    format_p_string(String, $", []).
+write_string(String, Quote) when is_list(String), is_integer(Quote) ->
+    format_p_string(String, Quote, []).
 
 %% @private
 format_p_string([], Q, Acc) ->
@@ -577,8 +767,17 @@ format_p_string([13 | T], Q, Acc) ->
     format_p_string(T, Q, ["\\r" | Acc]);
 format_p_string([27 | T], Q, Acc) ->
     format_p_string(T, Q, ["\\e" | Acc]);
+format_p_string([127 | T], Q, Acc) ->
+    format_p_string(T, Q, ["\\d" | Acc]);
+format_p_string([$\\ | T], Q, Acc) ->
+    format_p_string(T, Q, ["\\\\" | Acc]);
 format_p_string([Q | T], Q, Acc) ->
-    format_p_string(T, Q, ["\\", Q | Acc]);
+    format_p_string(T, Q, [Q, $\\ | Acc]);
+format_p_string([C | T], Q, Acc) when
+    (C >= 0 andalso C < 32) orelse (C >= 128 andalso C < 160)
+->
+    Octal = [$\\, $0 + (C bsr 6), $0 + ((C bsr 3) band 7), $0 + (C band 7)],
+    format_p_string(T, Q, [Octal | Acc]);
 format_p_string([H | T], Q, Acc) ->
     format_p_string(T, Q, [H | Acc]).
 
@@ -601,7 +800,7 @@ printable_list(List) ->
 
 %% @private
 -spec chars_length(chars()) -> non_neg_integer().
-chars_length(S) ->
+chars_length(S) when is_list(S) orelse is_binary(S) ->
     try
         iolist_size(S)
     catch
