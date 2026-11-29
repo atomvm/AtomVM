@@ -648,6 +648,7 @@ struct Test tests[] = {
 
     TEST_CASE(test_raw_raise),
     TEST_CASE(test_oom_rethrow),
+    TEST_CASE(test_oom_exit_signal),
 
     TEST_CASE(test_ets),
     TEST_CASE(test_node),
