@@ -5869,7 +5869,343 @@ def cases():
         tup_probe("tuple_to_list_1", "{<<\"x\">>,<<\"y\">>}", mode="bit_slice", offset=off)
         tup_probe("list_to_tuple_1", "[<<\"x\">>,<<\"y\">>]", mode="bit_slice", offset=off)
 
+    # Deterministic crypto APIs and erlang:md5/1.
+    _append_crypto_ops_cases(selected)
+
     return selected
+
+
+def _append_crypto_ops_cases(selected):
+    crypto_seen = set()
+
+    def cr_probe(op, inp_text, extra_text="unused", mode="copy", offset=0, requires_psa=False):
+        expr = f"crypto_ops:observe({op},{mode},{offset},{inp_text},{extra_text})"
+        if expr in crypto_seen:
+            return
+        crypto_seen.add(expr)
+        entry = {
+            "expression": expr,
+            "otp_extension": "crypto_ops",
+            "crypto_ops": [op, mode, str(offset), inp_text, extra_text],
+        }
+        if requires_psa:
+            entry["requires_psa_crypto"] = True
+        selected.append(entry)
+
+    k16 = "<<0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15>>"
+    k24 = "<<0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23>>"
+    k32 = "<<0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31>>"
+    iv16 = "<<16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31>>"
+    iv12 = "<<1,2,3,4,5,6,7,8,9,10,11,12>>"
+    b16 = "<<\"0123456789abcdef\">>"
+    b32 = "<<\"0123456789abcdef0123456789abcdef\">>"
+    b35 = "<<\"0123456789abcdef0123456789abcdef123\">>"
+    long_msg = '<<"' + ("abcdef0123456789" * 9) + '">>'
+    long_key = "<<" + ",".join(["170"] * 131) + ">>"
+
+    ecb_ct = {
+        "aes_128_ecb": "<<40,21,103,171,47,76,240,215,61,49,152,34,91,139,131,147,40,21,103,171,47,76,240,215,61,49,152,34,91,139,131,147>>",
+        "aes_192_ecb": "<<210,167,13,83,209,132,147,197,96,229,161,213,5,210,226,60,210,167,13,83,209,132,147,197,96,229,161,213,5,210,226,60>>",
+        "aes_256_ecb": "<<216,201,87,88,227,53,62,83,15,165,43,209,14,115,185,134,216,201,87,88,227,53,62,83,15,165,43,209,14,115,185,134>>",
+    }
+    iv_ct = {
+        "aes_128_cbc": "<<235,158,91,164,27,144,45,184,37,41,130,170,26,35,244,190,145,103,101,178,156,163,162,226,114,142,67,46,103,15,73,109>>",
+        "aes_192_cbc": "<<147,199,136,243,48,147,44,105,124,215,10,166,139,208,26,130,100,57,91,69,33,59,8,173,87,105,83,44,205,5,24,125>>",
+        "aes_256_cbc": "<<135,154,219,148,185,158,53,246,246,217,104,5,72,187,113,209,175,239,213,223,106,100,155,133,68,185,71,54,26,187,30,54>>",
+        "aes_128_cfb128": "<<111,155,131,24,142,245,116,1,226,98,138,48>>",
+        "aes_192_cfb128": "<<251,203,87,19,240,226,159,122,239,105,194,136>>",
+        "aes_256_cfb128": "<<129,166,131,230,221,20,36,137,130,24,248,247>>",
+        "aes_128_ctr": "<<111,155,131,24,142,245,116,1,226,98,138,48>>",
+        "aes_192_ctr": "<<251,203,87,19,240,226,159,122,239,105,194,136>>",
+        "aes_256_ctr": "<<129,166,131,230,221,20,36,137,130,24,248,247>>",
+        "aes_128_ofb": "<<111,155,131,24,142,245,116,1,226,98,138,48>>",
+        "aes_192_ofb": "<<251,203,87,19,240,226,159,122,239,105,194,136>>",
+        "aes_256_ofb": "<<129,166,131,230,221,20,36,137,130,24,248,247>>",
+    }
+    cbc_pkcs_ct = {
+        "<<>>": "<<10,148,11,181,65,110,240,69,241,195,148,88,198,83,234,90>>",
+        "<<\"hello\">>": "<<50,246,214,234,30,200,135,45,235,204,234,133,150,217,195,195>>",
+        b16: "<<235,158,91,164,27,144,45,184,37,41,130,170,26,35,244,190,80,199,97,238,136,44,9,3,96,235,146,104,134,83,99,95>>",
+        b35: "<<235,158,91,164,27,144,45,184,37,41,130,170,26,35,244,190,145,103,101,178,156,163,162,226,114,142,67,46,103,15,73,109,103,230,196,198,204,206,79,54,240,190,140,202,96,42,195,72>>",
+        "b18": "<<63,191,74,40,154,156,63,112,50,199,72,113,232,54,230,58,53,96,193,228,214,71,38,126,31,132,170,23,192,99,211,3>>",
+    }
+    aead_def = {
+        "aes_128_gcm": ("<<78,96,4,74,92,213,8,170,74,48,105,100>>", "<<138,221,176,147,214,40,82,218,192,47,249,23,171,230,187,170>>"),
+        "aes_192_gcm": ("<<52,29,112,137,188,213,92,99,120,104,19,28>>", "<<87,228,135,25,0,186,133,182,44,153,211,160,228,176,138,47>>"),
+        "aes_256_gcm": ("<<77,143,54,185,131,180,167,233,62,206,7,102>>", "<<227,138,72,125,67,102,219,102,245,22,207,15,28,77,233,161>>"),
+        "aes_128_ccm": ("<<74,148,49,103,230,47,147,29,66,251,26,51>>", "<<190,162,246,206,253,55,174,138,96,25,59,120>>"),
+        "aes_192_ccm": ("<<223,32,139,176,59,23,53,54,145,49,222,5>>", "<<89,9,125,66,252,63,248,53,135,80,3,34>>"),
+        "aes_256_ccm": ("<<181,233,151,51,234,130,230,116,95,171,113,24>>", "<<183,165,216,23,42,205,11,255,35,237,166,0>>"),
+        "chacha20_poly1305": ("<<44,237,40,6,102,114,243,220,58,133,33,102>>", "<<150,130,76,12,207,219,179,39,223,96,1,21,40,231,228,14>>"),
+    }
+    aead_custom = {
+        ("aes_128_gcm", 12): ("<<78,96,4,74,92,212>>", "<<251,127,157,19,134,60,55,125,248,207,43,102>>"),
+        ("aes_128_ccm", 8): ("<<74,148,49,103,230,46>>", "<<144,207,248,25,4,69,228,170>>"),
+        ("aes_128_ccm", 16): ("<<74,148,49,103,230,46>>", "<<214,61,254,237,39,14,252,59,53,198,24,26,197,203,35,212>>"),
+    }
+
+    # 1. erlang:md5/1
+    for inp in [
+        "<<>>", "<<\"abc\">>", "\"abc\"", "<<\"message digest\">>",
+        "[<<\"a\">>,[$b,<<\"c\">>]]", "[<<\"ab\">>|<<\"c\">>]",
+        "[<<>>,[[<<\"a\">>],\"bc\"]]", long_msg,
+        "123", "foo", "<<1:1>>", "[256]", "[-1]", "[1 bsl 100]", "[<<\"a\">>|98]",
+    ]:
+        cr_probe("md5_1", inp)
+    cr_probe("md5_1", "<<\"abc\">>", mode="part_slice")
+    for off in range(8):
+        cr_probe("md5_1", "<<\"abc\">>", mode="bit_slice", offset=off)
+
+    # 2. crypto:hash/2
+    for algo in ["md5", "sha", "sha224", "sha256", "sha384", "sha512"]:
+        for inp in ["<<>>", "<<\"abc\">>", "[<<\"a\">>,[$b,<<\"c\">>]]", long_msg]:
+            cr_probe("hash_2", inp, algo)
+    cr_probe("hash_2", "[<<\"ab\">>|<<\"c\">>]", "sha256")
+    for off in range(8):
+        cr_probe("hash_2", "<<\"abc\">>", "sha256", mode="bit_slice", offset=off)
+    cr_probe("hash_2", "<<\"abc\">>", "sha512", mode="part_slice")
+    cr_probe("hash_2", "[<<\"a\">>,<<\"bc\">>]", "md5", mode="part_slice")
+    for algo, inp in [
+        ("bogus", "<<\"abc\">>"), ("123", "<<\"abc\">>"),
+        ("sha256", "123"), ("sha256", "<<1:1>>"), ("sha256", "[256]"),
+        ("sha256", "[-1]"), ("sha256", "[1 bsl 100]"), ("sha256", "[<<\"a\">>|98]"),
+    ]:
+        cr_probe("hash_2", inp, algo)
+
+    # 3. Streaming hash_init/1, hash_update/2, hash_final/1 (PSA)
+    for algo in ["md5", "sha", "sha224", "sha256", "sha384", "sha512"]:
+        cr_probe("hash_stream", "[]", algo, requires_psa=True)
+        cr_probe("hash_stream", "[<<\"a\">>,[<<\"b\">>,$c],<<\"def\">>]", algo, requires_psa=True)
+        cr_probe("hash_stream_branch", "{<<\"pre:\">>,<<\"one\">>,<<\"two\">>}", algo, requires_psa=True)
+    cr_probe("hash_stream", "[<<\"abc\">>,<<\"def\">>]", "sha256", mode="bit_slice", offset=3, requires_psa=True)
+    cr_probe("hash_stream", "[<<\"abc\">>,<<\"def\">>]", "sha512", mode="part_slice", requires_psa=True)
+    cr_probe("hash_stream_branch", "{<<\"p\">>,<<\"a\">>,<<\"b\">>}", "md5", mode="bit_slice", offset=5, requires_psa=True)
+    for err_mode, inp in [
+        ("init", "bogus"), ("init", "123"),
+        ("update_state", "not_a_ref"),
+        ("update_data", "123"), ("update_data", "<<1:1>>"), ("update_data", "[256]"),
+        ("final_state", "not_a_ref"),
+    ]:
+        cr_probe("hash_stream_err", inp, err_mode, requires_psa=True)
+
+    # 4. crypto:mac/4 and streaming mac_init/3, mac_update/2, mac_final/1, mac_finalN/2 (PSA)
+    for sub in ["md5", "sha", "sha224", "sha256", "sha384", "sha512"]:
+        cr_probe("mac_4", "<<\"data\">>", f"{{hmac,{sub},<<\"key\">>}}", requires_psa=True)
+        cr_probe("mac_4", "<<>>", f"{{hmac,{sub},<<>>}}", requires_psa=True)
+    cr_probe("mac_4", "[<<\"da\">>,$t,<<\"a\">>]", f"{{hmac,sha256,[<<\"k\">>,\"ey\"]}}", requires_psa=True)
+    cr_probe("mac_4", "<<\"data\">>", f"{{hmac,sha256,{long_key}}}", requires_psa=True)
+    cr_probe("mac_4", "[<<\"a\">>|<<\"bc\">>]", "{hmac,sha256,<<\"k\">>}", requires_psa=True)
+    cr_probe("mac_4", "<<\"data\">>", "{hmac,sha256,<<\"key\">>}", mode="bit_slice", offset=5, requires_psa=True)
+    cr_probe("mac_4", "<<\"data\">>", "{hmac,sha512,<<\"key\">>}", mode="part_slice", requires_psa=True)
+
+    for cipher, key in [("aes_128_cbc", k16), ("aes_192_cbc", k24), ("aes_256_cbc", k32)]:
+        cr_probe("mac_4", "<<>>", f"{{cmac,{cipher},{key}}}", requires_psa=True)
+        cr_probe("mac_4", "<<\"hello\">>", f"{{cmac,{cipher},{key}}}", requires_psa=True)
+        cr_probe("mac_4", b16, f"{{cmac,{cipher},{key}}}", requires_psa=True)
+        cr_probe("mac_4", b35, f"{{cmac,{cipher},{key}}}", requires_psa=True)
+    cr_probe("mac_4", "<<\"hello\">>", f"{{cmac,aes_128_cbc,{k16}}}", mode="bit_slice", offset=3, requires_psa=True)
+    cr_probe("mac_4", "<<\"data\">>", "{cmac,aes_128_cbc,<<\"short\">>}", requires_psa=True)
+    cr_probe("mac_4", "<<\"data\">>", "{bogus,sha256,<<\"k\">>}", requires_psa=True)
+    cr_probe("mac_4", "<<\"data\">>", "{hmac,bogus,<<\"k\">>}", requires_psa=True)
+
+    for outlen in ["full", "0", "1", "8", "16", "32"]:
+        cr_probe("mac_stream", "[<<\"da\">>,<<\"ta\">>]", f"{{hmac,sha256,<<\"key\">>,{outlen}}}", requires_psa=True)
+    cr_probe("mac_stream", "[<<\"da\">>,\"ta\"]", "{hmac,sha256,<<>>,full}", requires_psa=True)
+    cr_probe("mac_stream", "[<<\"da\">>,<<\"ta\">>]", "{hmac,sha512,<<\"k\">>,20}", requires_psa=True)
+    for outlen in ["full", "0", "8", "16"]:
+        cr_probe("mac_stream", "[<<\"0123\">>,<<\"456789abcdef\">>,<<\"x\">>]", f"{{cmac,aes_128_cbc,{k16},{outlen}}}", requires_psa=True)
+    cr_probe("mac_stream", "[<<\"ab\">>,<<\"c\">>]", "{hmac,sha256,<<\"k\">>,full}", mode="bit_slice", offset=7, requires_psa=True)
+    cr_probe("mac_stream", "[<<\"ab\">>,<<\"c\">>]", f"{{cmac,aes_128_cbc,{k16},12}}", mode="part_slice", requires_psa=True)
+
+    for err_extra, inp in [
+        ("{init,bogus,sha256}", "<<\"k\">>"),
+        ("{init,hmac,bogus}", "<<\"k\">>"),
+        ("{init,cmac,aes_128_cbc}", "<<\"short\">>"),
+        ("update_state", "not_a_ref"),
+        ("update_data", "123"),
+        ("final_state", "not_a_ref"),
+        ("finalN_state", "not_a_ref"),
+        ("{finalN_len,sha256,<<\"k\">>}", "33"),
+        ("{finalN_len,sha256,<<\"k\">>}", "-1"),
+        ("{finalN_len,sha256,<<\"k\">>}", "foo"),
+        (f"{{finalN_cmac_len,{k16}}}", "17"),
+    ]:
+        cr_probe("mac_stream_err", inp, err_extra, requires_psa=True)
+
+    # 5. crypto:pbkdf2_hmac/5
+    for digest, pw, salt, it, klen in [
+        ("sha", "<<\"password\">>", "<<\"salt\">>", 1, 20),
+        ("sha", "<<\"password\">>", "<<\"salt\">>", 2, 20),
+        ("sha224", "<<\"pw\">>", "<<\"sa\">>", 3, 28),
+        ("sha256", "<<\"passwd\">>", "<<\"salt\">>", 1, 64),
+        ("sha256", "<<>>", "<<>>", 1, 16),
+        ("sha256", "<<\"pass\">>", "<<\"salt\">>", 5, 1),
+        ("sha384", "<<\"pw\">>", "<<\"sa\">>", 2, 48),
+        ("sha512", "<<\"pw\">>", "<<\"sa\">>", 2, 64),
+        ("sha", "<<\"passwordPASSWORDpassword\">>", "<<\"saltSALTsaltSALTsaltSALTsaltSALTsalt\">>", 4, 25),
+    ]:
+        cr_probe("pbkdf2_hmac_5", pw, f"{{{digest},{salt},{it},{klen}}}")
+    for off in [1, 4, 7]:
+        cr_probe("pbkdf2_hmac_5", "<<\"pass\">>", "{sha256,<<\"salt\">>,2,16}", mode="bit_slice", offset=off)
+    cr_probe("pbkdf2_hmac_5", "<<\"pass\">>", "{sha256,<<\"salt\">>,2,16}", mode="part_slice")
+    for pw, extra in [
+        ("<<\"p\">>", "{bogus,<<\"s\">>,1,16}"),
+        ("<<\"p\">>", "{sha256,<<\"s\">>,0,16}"),
+        ("<<\"p\">>", "{sha256,<<\"s\">>,-1,16}"),
+        ("<<\"p\">>", "{sha256,<<\"s\">>,1,0}"),
+        ("<<\"p\">>", "{sha256,<<\"s\">>,1,-1}"),
+        ("123", "{sha256,<<\"s\">>,1,16}"),
+        ("<<\"p\">>", "{sha256,123,1,16}"),
+        ("<<1:1>>", "{sha256,<<\"s\">>,1,16}"),
+    ]:
+        cr_probe("pbkdf2_hmac_5", pw, extra)
+
+    # 6. crypto:hash_equals/2
+    for a, b in [
+        ("<<>>", "<<>>"),
+        ("<<42>>", "<<42>>"),
+        ("<<42>>", "<<43>>"),
+        ("<<\"abc\">>", "<<\"abc\">>"),
+        ("<<\"abc\">>", "<<\"xbc\">>"),
+        ("<<\"abc\">>", "<<\"axc\">>"),
+        ("<<\"abc\">>", "<<\"abd\">>"),
+        ("<<0:256>>", "<<0:256>>"),
+        ("<<0:256>>", "<<1:256>>"),
+        ("<<\"a\">>", "<<\"ab\">>"),
+        ("foo", "<<\"a\">>"),
+        ("<<\"a\">>", "foo"),
+        ("\"a\"", "\"a\""),
+        ("<<1:1>>", "<<1:1>>"),
+    ]:
+        cr_probe("hash_equals_2", a, b)
+    for off in [0, 3, 7]:
+        cr_probe("hash_equals_2", "<<\"hello world\">>", "<<\"hello world\">>", mode="bit_slice", offset=off)
+    cr_probe("hash_equals_2", "<<\"hello world\">>", "<<\"hello worlx\">>", mode="part_slice")
+
+    # 7. crypto:crypto_one_time/4,5
+    ecb_ciphers = [("aes_128_ecb", k16), ("aes_192_ecb", k24), ("aes_256_ecb", k32)]
+    iv_ciphers = [
+        ("aes_128_cbc", k16), ("aes_192_cbc", k24), ("aes_256_cbc", k32),
+        ("aes_128_cfb128", k16), ("aes_192_cfb128", k24), ("aes_256_cfb128", k32),
+        ("aes_128_ctr", k16), ("aes_192_ctr", k24), ("aes_256_ctr", k32),
+        ("aes_128_ofb", k16), ("aes_192_ofb", k24), ("aes_256_ofb", k32),
+    ]
+    for cname, key in ecb_ciphers:
+        cr_probe("crypto_one_time_4", b16, f"{{{cname},{key},true}}")
+        cr_probe("crypto_one_time_4", b32, f"{{{cname},{key},true}}")
+        cr_probe("crypto_one_time_4", b35, f"{{{cname},{key},true}}")
+        cr_probe("crypto_one_time_4", "<<>>", f"{{{cname},{key},true}}")
+        cr_probe("crypto_one_time_4", ecb_ct[cname], f"{{{cname},{key},false}}")
+    cr_probe("crypto_one_time_4", b16, f"{{aes_128_ecb,{k16},[{ '{' }encrypt,true{ '}' },{ '{' }padding,none{ '}' }]}}")
+    cr_probe("crypto_one_time_4", "<<\"short\">>", f"{{aes_128_ecb,{k16},[{ '{' }encrypt,true{ '}' },{ '{' }padding,none{ '}' }]}}")
+    cr_probe("crypto_one_time_4", b16, f"{{aes_128_ecb,{k16},[]}}")
+    cr_probe("crypto_one_time_5", b16, f"{{aes_128_ecb,{k16},{iv16},false}}")
+
+    for cname, key in iv_ciphers:
+        pt = b32 if cname.endswith("_cbc") else "<<\"hello world!\">>"
+        cr_probe("crypto_one_time_5", pt, f"{{{cname},{key},{iv16},true}}")
+        cr_probe("crypto_one_time_5", iv_ct[cname], f"{{{cname},{key},{iv16},false}}")
+    for pt in ["<<>>", "<<\"hello\">>", b16, b35]:
+        cr_probe("crypto_one_time_5", pt, f"{{aes_128_cbc,{k16},{iv16},[{ '{' }encrypt,true{ '}' },{ '{' }padding,pkcs_padding{ '}' }]}}")
+        cr_probe("crypto_one_time_5",
+                 cbc_pkcs_ct[pt],
+                 f"{{aes_128_cbc,{k16},{iv16},[{ '{' }encrypt,false{ '}' },{ '{' }padding,pkcs_padding{ '}' }]}}")
+    cr_probe("crypto_one_time_5", "<<\"short\">>", f"{{aes_128_cbc,{k16},{iv16},true}}")
+    cr_probe("crypto_one_time_5", "<<\"short\">>", f"{{aes_128_cbc,{k16},{iv16},[{ '{' }encrypt,true{ '}' },{ '{' }padding,none{ '}' }]}}")
+    cr_probe("crypto_one_time_5", b16, f"{{aes_128_cbc,{k16},{iv16},[{ '{' }encrypt,false{ '}' },{ '{' }padding,pkcs_padding{ '}' }]}}")
+    cr_probe("crypto_one_time_5", "<<\"hi\">>", f"{{aes_128_cbc,{k16},{iv16},[{ '{' }padding,pkcs_padding{ '}' }]}}")
+    cr_probe("crypto_one_time_5", "[<<\"01234567\">>,\"89abcdef\"]",
+             f"{{aes_128_cbc,[<<0,1,2,3,4,5,6,7>>,<<8,9,10,11,12,13,14,15>>],[<<16,17,18,19,20,21,22,23>>,<<24,25,26,27,28,29,30,31>>],true}}")
+    for off in [1, 5, 7]:
+        cr_probe("crypto_one_time_5", b16, f"{{aes_128_cbc,{k16},{iv16},true}}", mode="bit_slice", offset=off)
+    cr_probe("crypto_one_time_5", "<<\"hello\">>", f"{{aes_128_ctr,{k16},{iv16},true}}", mode="part_slice")
+    for extra in [
+        f"{{bogus,{k16},{iv16},true}}",
+        f"{{aes_128_cbc,<<\"short\">>,{iv16},true}}",
+        f"{{aes_128_cbc,{k16},<<\"short\">>,true}}",
+        f"{{aes_128_cbc,{k16},{iv16},[{ '{' }encrypt,true{ '}' },{ '{' }bogus,1{ '}' }]}}",
+        f"{{aes_128_cbc,{k16},{iv16},[{ '{' }encrypt,true{ '}' }|bogus]}}",
+        f"{{aes_128_cbc,{k16},{iv16},123}}",
+    ]:
+        cr_probe("crypto_one_time_5", b16, extra)
+    cr_probe("crypto_one_time_5", "<<1:1>>", f"{{aes_128_ctr,{k16},{iv16},true}}")
+    cr_probe("crypto_one_time_4", b16, f"{{aes_128_cbc,{k16},true}}")
+
+    # 8. crypto:crypto_one_time_aead/6,7 (PSA)
+    aead_ciphers = [
+        ("aes_128_gcm", k16), ("aes_192_gcm", k24), ("aes_256_gcm", k32),
+        ("aes_128_ccm", k16), ("aes_192_ccm", k24), ("aes_256_ccm", k32),
+        ("chacha20_poly1305", k32),
+    ]
+    for cname, key in aead_ciphers:
+        ct_lit, tag_lit = aead_def[cname]
+        cr_probe("aead_6", "<<\"Hello World!\">>", f"{{{cname},{key},{iv12},<<\"aad\">>,true}}", requires_psa=True)
+        cr_probe("aead_7",
+                 ct_lit,
+                 f"{{{cname},{key},{iv12},<<\"aad\">>,{tag_lit},false}}",
+                 requires_psa=True)
+        # Tamper AAD -> atom error
+        cr_probe("aead_7",
+                 ct_lit,
+                 f"{{{cname},{key},{iv12},<<\"bad\">>,{tag_lit},false}}",
+                 requires_psa=True)
+    for cname, key, tlen in [("aes_128_gcm", k16, 12), ("aes_128_ccm", k16, 8), ("aes_128_ccm", k16, 16)]:
+        ct_lit, tag_lit = aead_custom[(cname, tlen)]
+        cr_probe("aead_7", "<<\"Hello!\">>", f"{{{cname},{key},{iv12},<<\"aad\">>,{tlen},true}}", requires_psa=True)
+        cr_probe("aead_7",
+                 ct_lit,
+                 f"{{{cname},{key},{iv12},<<\"aad\">>,{tag_lit},false}}",
+                 requires_psa=True)
+    for pt, aad in [("<<>>", "<<\"aad\">>"), ("<<\"x\">>", "<<>>"), (b35, "[<<\"a\">>,\"ad\"]")]:
+        cr_probe("aead_6", pt, f"{{aes_128_gcm,{k16},{iv12},{aad},true}}", requires_psa=True)
+    cr_probe("aead_6", "<<\"hello\">>", f"{{aes_128_gcm,{k16},{iv16},<<\"aad\">>,true}}", requires_psa=True)
+    cr_probe("aead_6", "<<\"abc\">>", f"{{aes_128_gcm,{k16},{iv12},<<\"aad\">>,true}}", mode="bit_slice", offset=3, requires_psa=True)
+    cr_probe("aead_6", "<<\"abc\">>", f"{{chacha20_poly1305,{k32},{iv12},<<\"aad\">>,true}}", mode="part_slice", requires_psa=True)
+    for err_inp, err_extra in [
+        ("<<\"hi\">>", f"{{bogus,{k16},{iv12},<<\"a\">>,true}}"),
+        ("<<\"hi\">>", f"{{aes_128_gcm,<<\"short\">>,{iv12},<<\"a\">>,true}}"),
+        ("<<\"hi\">>", f"{{aes_128_gcm,123,{iv12},<<\"a\">>,true}}"),
+        ("<<\"hi\">>", f"{{aes_128_gcm,{k16},123,<<\"a\">>,true}}"),
+        ("123", f"{{aes_128_gcm,{k16},{iv12},<<\"a\">>,true}}"),
+        ("<<\"hi\">>", f"{{aes_128_gcm,{k16},{iv12},123,true}}"),
+    ]:
+        cr_probe("aead_6", err_inp, err_extra, requires_psa=True)
+    for tlen in ["0", "17"]:
+        cr_probe("aead_7", "<<\"hi\">>", f"{{aes_128_gcm,{k16},{iv12},<<\"a\">>,{tlen},true}}", requires_psa=True)
+    cr_probe("aead_7", "<<\"hi\">>", f"{{aes_128_gcm,{k16},{iv12},<<\"a\">>,16,foo}}", requires_psa=True)
+    cr_probe("aead_7", "<<\"hi\">>", f"{{aes_128_gcm,{k16},{iv12},<<\"a\">>,<<>>,false}}", requires_psa=True)
+
+    # 9. Streaming crypto_init/3,4, crypto_update/2, crypto_final/1 (PSA)
+    for cname, key in ecb_ciphers:
+        cr_probe("cipher_stream_3", "[<<\"0123\">>,<<\"456789abcdef0123\">>,<<\"4567\">>,<<\"89abcdef\">>]", f"{{{cname},{key},true}}", requires_psa=True)
+    cr_probe("cipher_stream_3", "[<<\"short\">>]", f"{{aes_128_ecb,{k16},true}}", requires_psa=True)
+    cr_probe("cipher_stream_3", "[<<\"short\">>]", f"{{aes_128_ecb,{k16},[{ '{' }encrypt,true{ '}' },{ '{' }padding,none{ '}' }]}}", requires_psa=True)
+    cr_probe("cipher_stream_3", "[<<\"0123456789abcdef\">>]", f"{{aes_128_cbc,{k16},true}}", requires_psa=True)
+
+    for cname, key in iv_ciphers:
+        chunks = "[<<\"0123\">>,<<\"456789abcdef\">>,<<\"0123456789abcdef\">>]" if cname.endswith("_cbc") else "[<<\"hel\">>,<<>>,<<\"lo w\">>,[$o,\"rld!\"]]"
+        cr_probe("cipher_stream_4", chunks, f"{{{cname},{key},{iv16},true}}", requires_psa=True)
+    cr_probe("cipher_stream_4", "[<<\"1234567\">>,<<\"89abcdef\">>,<<\"ghi\">>]", f"{{aes_128_cbc,{k16},{iv16},[{ '{' }encrypt,true{ '}' },{ '{' }padding,pkcs_padding{ '}' }]}}", requires_psa=True)
+    cr_probe("cipher_stream_4",
+             f"[{cbc_pkcs_ct['b18']}]",
+             f"{{aes_128_cbc,{k16},{iv16},[{ '{' }encrypt,false{ '}' },{ '{' }padding,pkcs_padding{ '}' }]}}",
+             requires_psa=True)
+    cr_probe("cipher_stream_4", f"[{b16}]", f"{{aes_128_cbc,{k16},{iv16},[{ '{' }encrypt,false{ '}' },{ '{' }padding,pkcs_padding{ '}' }]}}", requires_psa=True)
+    cr_probe("cipher_stream_4", "[<<\"hi\">>]", f"{{aes_128_cbc,{k16},{iv16},[{ '{' }padding,pkcs_padding{ '}' }]}}", requires_psa=True)
+    cr_probe("cipher_stream_4", f"[{b16}]", f"{{aes_128_cbc,{k16},{iv16},[]}}", requires_psa=True)
+    cr_probe("cipher_stream_4", "[<<\"hel\">>,<<\"lo\">>]", f"{{aes_128_ctr,{k16},{iv16},true}}", mode="bit_slice", offset=5, requires_psa=True)
+    cr_probe("cipher_stream_4", "[<<\"hel\">>,<<\"lo\">>]", f"{{aes_128_ofb,{k16},{iv16},true}}", mode="part_slice", requires_psa=True)
+    for err_extra, err_inp in [
+        ("update_state", "not_a_ref"),
+        ("update_data", "123"),
+        ("final_state", "not_a_ref"),
+    ]:
+        cr_probe("cipher_stream_err", err_inp, err_extra, requires_psa=True)
+    cr_probe("cipher_stream_4", "[<<\"a\">>]", f"{{bogus,{k16},{iv16},true}}", requires_psa=True)
+    cr_probe("cipher_stream_4", "[<<\"a\">>]", f"{{aes_128_ctr,<<\"short\">>,{iv16},true}}", requires_psa=True)
+    cr_probe("cipher_stream_4", "[<<\"a\">>]", f"{{aes_128_ctr,{k16},<<\"short\">>,true}}", requires_psa=True)
+    cr_probe("cipher_stream_4", "[<<\"a\">>]", f"{{aes_128_ctr,{k16},{iv16},[{ '{' }encrypt,true{ '}' },{ '{' }bogus,1{ '}' }]}}", requires_psa=True)
+
 
 
 def _encode_atom(name):

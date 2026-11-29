@@ -457,6 +457,21 @@ separately with extended ordinary regressions in
 `tests/erlang_tests/test_make_tuple.erl`; see the batch notes for results and
 limits.
 
+The [Deterministic `crypto` APIs and `erlang:md5/1` batch](PLAN.md#deterministic-crypto-apis-and-erlangmd51)
+adds 335 recipes (`174` non-PSA + `161` PSA-crypto gated by `HAVE_PSA_CRYPTO`)
+covering 18 deterministic exports across `erlang:md5/1` and `crypto` via
+standalone helper `crypto_ops:observe/5`, bringing the corpus to 20,031.
+Independent pure-Elixir RFC/FIPS/NIST implementations (`CRYPTO_OPS_MODEL`,
+using no `:crypto` or `:erlang.md5` calls) check all 6 digests, streaming hash
+branching, HMAC/CMAC/`mac_finalN`, PBKDF2-HMAC, `hash_equals`, 15 symmetric
+ciphers, 7 AEAD ciphers, chunked streaming ciphers, `part_slice` refc
+sub-binaries, bit offsets 0–7, error tags, and GC retention. Probing exposed
+seven compatibility defects across `libs/estdlib/src/erlang.erl`,
+`libs/estdlib/src/crypto.erl`, and `src/libAtomVM/otp_crypto.c`, fixed
+separately with extended regressions in `tests/erlang_tests/test_crypto*.erl`
+and `tests/libs/estdlib/test_crypto.erl`; see the batch notes for results and
+limits.
+
 Seed `20261113` matches all 1,000 mixed cases against OTP 29 in both host
 interpreter and aarch64 precompiled execution, including 112 binary sequences
 with 3,497 operations. There are zero failures or unverified references. Thirteen
@@ -1408,6 +1423,11 @@ Additional target and representation modes:
   `.github/workflows/lynx-differential.yaml` exercises this build via
   `linux-x86_64-no-stacktraces` (`--lean-runtime lynx --seed 20261114
   --generated 32 --portable-only --expected-failures tools/test/lynx/expected_failures.json --jobs 4`).
+- PSA Crypto disabled (`HAVE_PSA_CRYPTO` unset, e.g. MbedTLS 2.x builds):
+  `run.json` records `"have_psa_crypto": false`, and the 161 `requires_psa_crypto`
+  recipes (streaming hash/MAC, `crypto:mac/4`, AEAD, and streaming ciphers) are
+  automatically omitted while the remaining 174 non-PSA `crypto_ops` recipes
+  continue to run.
 
 Scheduler interleavings, GC stress, and bare-metal embedded boards remain outside
 the CLI runner. `.github/workflows/lynx-differential.yaml` pins upstream Lynx

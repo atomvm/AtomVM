@@ -104,6 +104,7 @@ def resolve_target(build, host_build_arg):
     precompiled = config.get("AVM_ENABLE_PRECOMPILED", "OFF") == "ON"
     float32_mode = config.get("AVM_USE_32BIT_FLOAT", "OFF") == "ON"
     stacktraces = config.get("AVM_CREATE_STACKTRACES", "ON") == "ON"
+    psa_crypto = config.get("HAVE_PSA_CRYPTO", "") in ("1", "ON", "TRUE")
     float_bits = 32 if float32_mode else 64
     if jit and precompiled:
         execution_mode = "jit+precompiled"
@@ -147,6 +148,7 @@ def resolve_target(build, host_build_arg):
         "precompiled": precompiled,
         "float32_mode": float32_mode,
         "stacktraces": stacktraces,
+        "psa_crypto": psa_crypto,
         "execution_mode": execution_mode,
         "native": native,
         "arch": arch,
@@ -276,6 +278,7 @@ def validate(args, work):
             "avm_enable_precompiled": target["precompiled"],
             "avm_use_32bit_float": target["float32_mode"],
             "avm_create_stacktraces": target["stacktraces"],
+            "have_psa_crypto": target["psa_crypto"],
         },
         "runtime": str(target["runtime_path"]),
         "runtime_sha256": hashlib.sha256(target["runtime_path"].read_bytes()).hexdigest(),
@@ -302,6 +305,15 @@ def validate(args, work):
         selected += generate(args.seed, args.generated, args.float_encoding)
     if not selected:
         raise RuntimeError("No cases selected; use --generated, --replay, --lynx, --lean-runtime, or --float32")
+    if not target["psa_crypto"]:
+        before = len(selected)
+        selected = [entry for entry in selected if not entry.get("requires_psa_crypto")]
+        omitted_psa = before - len(selected)
+        if omitted_psa:
+            print(
+                f"Omitted {omitted_psa} PSA-crypto cases (target built without HAVE_PSA_CRYPTO).",
+                flush=True,
+            )
     if args.portable_only:
         oracle_word_size = (
             query_otp_word_size()
@@ -347,7 +359,7 @@ def validate(args, work):
         (work / "lean-coverage.json").write_text(json.dumps(report, indent=2))
         print("Lean-inspired public-API samples; no Lean proofs or schedule coverage implied.", flush=True)
     (work / "cases.json").write_text(json.dumps(entries))
-    helpers = [work / name for name in ["differential.erl", "queue_callbacks.erl", "set_callbacks.erl", "list_folds.erl", "list_callbacks.erl", "list_zipwith.erl", "list_ordering.erl", "list_keys.erl", "ets_tables.erl", "unicode_conv.erl", "int_atom_conv.erl", "string_ops.erl", "float_conv.erl", "base64_ops.erl", "binary_match.erl", "tuple_ops.erl"]]
+    helpers = [work / name for name in ["differential.erl", "queue_callbacks.erl", "set_callbacks.erl", "list_folds.erl", "list_callbacks.erl", "list_zipwith.erl", "list_ordering.erl", "list_keys.erl", "ets_tables.erl", "unicode_conv.erl", "int_atom_conv.erl", "string_ops.erl", "float_conv.erl", "base64_ops.erl", "binary_match.erl", "tuple_ops.erl", "crypto_ops.erl"]]
     for helper_source in helpers:
         shutil.copyfile(Path(__file__).with_name(helper_source.name), helper_source)
     command(

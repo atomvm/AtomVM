@@ -16,7 +16,7 @@ runner semantics in [README.md](README.md).
   latest upstream refresh below.
 - `fixtures.py` selects 2,351 calls with metadata for all 203 exports in 13
   translation-fixture modules. This is direct-call coverage, not branch coverage.
-- `lean_runtime.py` selects 19,696 public-behavior recipes inspired by Lean tests
+- `lean_runtime.py` selects 20,031 public-behavior recipes inspired by Lean tests
   and upstream examples (`377` of `478` Lean test sites across all 28 files). Source
   attribution is not an assertion of theorem premises or proof coverage.
 - `--lynx` freshly checks nine fixture laws. Nineteen finite instances require
@@ -41,6 +41,102 @@ and `Modules/PersistentTerm.lean`. New model files do not imply runtime support:
 `persistent_term` remains an observed API gap. Local `erlang:exit_signal/2` is
 implemented with the separate regression and differential batch below.
 Fixture validation does not establish complete runtime-model support.
+
+## Deterministic `crypto` APIs and `erlang:md5/1`
+
+Add 335 direct recipes (`174` non-PSA + `161` PSA-crypto gated via
+`requires_psa_crypto` in `validate.py` when `HAVE_PSA_CRYPTO` is unset, e.g.
+Ubuntu MbedTLS 2.x builds) covering 18 deterministic exports (`erlang:md5/1`,
+`crypto:hash/2`, `hash_init/1`, `hash_update/2`, `hash_final/1`, `mac/4`,
+`mac_init/3`, `mac_update/2`, `mac_final/1`, `mac_finalN/2`, `pbkdf2_hmac/5`,
+`hash_equals/2`, `crypto_one_time/4,5`, `crypto_one_time_aead/6,7`,
+`crypto_init/3,4`, `crypto_update/2`, `crypto_final/1`; `libs/estdlib/src/erlang.erl`,
+`libs/estdlib/src/crypto.erl`, and `src/libAtomVM/otp_crypto.c`) via standalone
+helper `crypto_ops:observe/5`, preserving all 19,696 preceding recipes and
+metadata; total 20,031. Non-deterministic or key/signature/optional exports
+(`strong_rand_bytes/1`, `generate_key/2`, `compute_key/4`, `sign/4`, `verify/5`,
+`encapsulate_key/2`, `decapsulate_key/3`, `info_lib/0`, plus unimplemented
+post-final reuse of cipher state and non-CBC `pkcs_padding`) remain excluded.
+Fixture counts and Lean attribution are unchanged; no new
+`expected_failures.json` entries and no new Lean proofs are added.
+
+- Check `erlang:md5/1` and `crypto:hash/2` across `md5`, `sha`, `sha224`,
+  `sha256`, `sha384`, `sha512`, empty inputs, multi-block inputs, nested
+  iolists, improper binary tails, invalid elements (`123`, `<<1:1>>`, `256`,
+  `-1`, `1 bsl 100`, `[<<"a">>|98]`), unknown/non-atom algorithms, `part_slice`
+  refc sub-binaries, bit-sliced leaves (`bit_slice` `0..7`), and GC retention.
+- Check streaming hashing (`hash_init/1`, `hash_update/2`, `hash_final/1`)
+  including non-mutating branch cloning, repeatable `hash_final/1`, empty
+  streams, and invalid state/data errors (`requires_psa_crypto`).
+- Check `crypto:mac/4` and streaming `mac_init/3`/`mac_update/2`/`mac_final/1`/
+  `mac_finalN/2` across HMAC (`md5`, `sha`, `sha224`, `sha256`, `sha384`,
+  `sha512`) including empty `<<>>` and `131`-byte keys, AES-CMAC (`aes_128_cbc`,
+  `aes_192_cbc`, `aes_256_cbc`), `mac_finalN` lengths (`0`, `1`, `8`, `16`,
+  `32`, `-1`, out-of-range, non-integer), and error paths (`requires_psa_crypto`).
+- Check `crypto:pbkdf2_hmac/5` (flat binary inputs, `sha`..`sha512`, truncation
+  and multi-block derived keys, `0`/`-1` iteration & key-length errors) and
+  `crypto:hash_equals/2` (`<<>>`, 32-byte digests, mismatch/length/type errors).
+- Check `crypto:crypto_one_time/4,5` and streaming `crypto_init/3,4`/
+  `crypto_update/2`/`crypto_final/1` across all 15 ciphers
+  (`aes_{128,192,256}_{ecb,cbc,cfb128,ctr,ofb}`), multi-block ECB, `{padding,
+  none}` partial-block error tags, CBC `{padding, pkcs_padding}` encrypt/decrypt
+  + invalid padding error tags, proplist option defaults/errors, and chunk
+  buffering.
+- Check `crypto:crypto_one_time_aead/6,7` across all 7 AEAD ciphers
+  (`aes_{128,192,256}_{gcm,ccm}`, `chacha20_poly1305`), 6-arity default tags
+  (16-byte GCM/ChaCha20-Poly1305 and 12-byte CCM), custom tag lengths,
+  non-12-byte GCM IV, tamper authentication failure returning `error`, and
+  invalid tag/flag/key/IV errors (`requires_psa_crypto`).
+- `CRYPTO_OPS_MODEL` implements RFC 1321 MD5, FIPS 180-4 SHA-1/224/256/384/512,
+  RFC 2104 HMAC, RFC 8018 PBKDF2-HMAC, FIPS 197 AES-128/192/256
+  (ECB/CBC/CFB128/CTR/OFB + streaming), RFC 4493 AES-CMAC, NIST SP 800-38D
+  AES-GCM, RFC 3610 AES-CCM, and RFC 8439 ChaCha20-Poly1305 directly in pure
+  Elixir without calling `:crypto` or `:erlang.md5`, checking complete
+  observations on both VMs.
+- **Resolved runtime/stdlib defects (kept cleanly separable):** probing exposed
+  seven compatibility defects across `libs/estdlib/src/erlang.erl`,
+  `libs/estdlib/src/crypto.erl`, and `src/libAtomVM/otp_crypto.c`: (1)
+  `erlang:md5/1` guarded `when erlang:is_binary(Data)`, rejecting iodata and
+  raising `function_clause` instead of hashing iodata / raising `badarg`; (2)
+  `crypto:crypto_init/3` self-called `crypto_init/4` without `?MODULE:`, raising
+  `undef`; (3) `nif_crypto_crypto_one_time` dropped multi-block ECB output,
+  ignored `aes_{128,192,256}_ofb` (when `MBEDTLS_CIPHER_MODE_OFB` is defined),
+  accepted `{padding, none}` on partial blocks and raised `badarg` instead of
+  `error` on padding errors, and failed to reuse strict `parse_cipher_flag_or_options`;
+  (4) `nif_crypto_mac` and `nif_crypto_mac_init` rejected empty HMAC keys `<<>>`
+  in `psa_import_key` (zero-padded via 1-byte `{0}` per RFC 2104); (5)
+  `nif_crypto_mac_finalN` rejected `0` and silently clamped `> mac_size`
+  instead of raising `badarg` (`nif_crypto_crypto_final` also mapped
+  `PSA_ERROR_INVALID_PADDING` to `badarg` instead of `error`); (6) `psa_aead_table`
+  used 16-byte default CCM tags instead of 12-byte OTP defaults, allowed
+  6-arity `false` into `memcpy(..., NULL, 0)`, and raised `badarg` instead of
+  `error` / atom `error` on out-of-range encrypt/decrypt tag lengths; and (7)
+  `nif_crypto_pbkdf2_hmac` accepted `Iterations = 0` returning uninitialized
+  stack memory. Fixed all seven, extended
+  `tests/erlang_tests/{test_crypto.erl,test_crypto_pbkdf2_hmac.erl,test_crypto_mac.erl,test_crypto_aead.erl,test_crypto_crypto.erl}`
+  and added `tests/libs/estdlib/test_crypto.erl` (passing OTP `27/28/29` and
+  failing unchanged AtomVM before the fix) plus a `CHANGELOG.md` entry.
+
+Interpreter (`build`) and AArch64 precompiled (`.amp/in/build-native`) runs each
+match 335/335 against OTP. Reordered on-demand JIT replay
+(`.amp/in/build-on-demand --jobs 4 --timeout 180`) matches 142/142 covering all
+17 `crypto_ops` operations, all modes (`copy`, `part_slice`, `bit_slice` `0..7`),
+and all cipher/AEAD/hash/MAC/PBKDF2 families, with zero failures or unverified
+cases. Pure-Elixir `CRYPTO_OPS_MODEL` contracts pass on all three VMs (`335/335`
+interpreter, `335/335` precompiled, `142/142` JIT), complete native and JIT
+observations equal interpreter results, and sixteen negative wrong-result
+controls are rejected. Observer-only host controls match all 335 OTP reference
+observations on OTP `27.3.4.12`, `28.3.1`, and `29.1.3` and match
+`CRYPTO_OPS_MODEL`. All 7 `tests/erlang_tests/test_crypto*.erl` suites plus
+`tests/libs/estdlib/test_crypto.erl` pass on OTP `27/28/29` and all three AtomVM
+modes, and full `./build/tests/test-erlang` passes (`Success.`). Targeted CLI
+tests (`test_crypto_ops_and_replay`, `test_tuple_ops_and_replay`,
+`test_expected_failures_manifest_and_strict_checking`, and
+`test_remaining_behavioral_probes_have_independent_oracles`) pass
+(`Ran 4 tests in 138.366s -> OK`).
+
+Inputs, before-fix failure logs, sources, manifests, results, reproducible
+checks and source hashes are saved under `.amp/in/artifacts/lynx-crypto/`.
 
 ## Tuple manipulation NIFs (`erlang`)
 

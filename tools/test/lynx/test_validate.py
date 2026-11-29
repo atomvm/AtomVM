@@ -4453,6 +4453,1116 @@ end
 """
 
 
+# Pure-Elixir cryptographic oracle (MD5, SHA-1/224/256/384/512, HMAC, PBKDF2,
+# AES-ECB/CBC/CFB128/CTR/OFB, AES-CMAC, AES-GCM, AES-CCM, ChaCha20-Poly1305).
+# Deliberately uses zero calls to :crypto or :erlang.md5.
+CRYPTO_OPS_MODEL = """
+defmodule PureCrypto do
+  import Bitwise
+
+  @m32 0xFFFFFFFF
+  @m64 0xFFFFFFFFFFFFFFFF
+
+  defp rol32(x, n), do: ((x <<< n) ||| (x >>> (32 - n))) &&& @m32
+  defp ror32(x, n), do: ((x >>> n) ||| (x <<< (32 - n))) &&& @m32
+  defp ror64(x, n), do: ((x >>> n) ||| (x <<< (64 - n))) &&& @m64
+
+  # --- RFC 1321 MD5 ---
+  @md5_s {
+    7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+    5, 9,14,20,5, 9,14,20,5, 9,14,20,5, 9,14,20,
+    4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+    6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21
+  }
+  @md5_k {
+    0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,
+    0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,
+    0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,
+    0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,
+    0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,
+    0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
+    0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,
+    0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391
+  }
+
+  def md5(msg) do
+    bit_len = bit_size(msg)
+    pad_len = rem(56 - rem(byte_size(msg) + 1, 64) + 64, 64)
+    padded = <<msg::binary, 0x80, 0::unit(8)-size(pad_len), bit_len::64-little>>
+    state = Enum.reduce(for(<<blk::binary-64 <- padded>>, do: blk), {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476}, fn blk, {a0, b0, c0, d0} ->
+      m = for(<<w::32-little <- blk>>, do: w) |> List.to_tuple()
+      {a, b, c, d} = Enum.reduce(0..63, {a0, b0, c0, d0}, fn i, {a, b, c, d} ->
+        {f, g} = cond do
+          i < 16 -> {(b &&& c) ||| (bnot(b) &&& d), i}
+          i < 32 -> {(d &&& b) ||| (bnot(d) &&& c), rem(5 * i + 1, 16)}
+          i < 48 -> {bxor(bxor(b, c), d), rem(3 * i + 5, 16)}
+          true -> {bxor(c, b ||| bnot(d)), rem(7 * i, 16)}
+        end
+        tmp = (a + f + elem(@md5_k, i) + elem(m, g)) &&& @m32
+        {d, (b + rol32(tmp, elem(@md5_s, i))) &&& @m32, b, c}
+      end)
+      {(a0 + a) &&& @m32, (b0 + b) &&& @m32, (c0 + c) &&& @m32, (d0 + d) &&& @m32}
+    end)
+    {a, b, c, d} = state
+    <<a::32-little, b::32-little, c::32-little, d::32-little>>
+  end
+
+  # --- FIPS 180-4 SHA-1 ---
+  def sha1(msg) do
+    bit_len = bit_size(msg)
+    pad_len = rem(56 - rem(byte_size(msg) + 1, 64) + 64, 64)
+    padded = <<msg::binary, 0x80, 0::unit(8)-size(pad_len), bit_len::64-big>>
+    init = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0}
+    {h0, h1, h2, h3, h4} = Enum.reduce(for(<<blk::binary-64 <- padded>>, do: blk), init, fn blk, {a0, b0, c0, d0, e0} ->
+      ws0 = for(<<w::32-big <- blk>>, do: w)
+      w = Enum.reduce(16..79, List.to_tuple(ws0 ++ List.duplicate(0, 64)), fn i, acc ->
+        val = rol32(bxor(bxor(elem(acc, i - 3), elem(acc, i - 8)), bxor(elem(acc, i - 14), elem(acc, i - 16))), 1)
+        put_elem(acc, i, val)
+      end)
+      {a, b, c, d, e} = Enum.reduce(0..79, {a0, b0, c0, d0, e0}, fn i, {a, b, c, d, e} ->
+        {f, k} = cond do
+          i < 20 -> {(b &&& c) ||| (bnot(b) &&& d), 0x5A827999}
+          i < 40 -> {bxor(bxor(b, c), d), 0x6ED9EBA1}
+          i < 60 -> {(b &&& c) ||| (b &&& d) ||| (c &&& d), 0x8F1BBCDC}
+          true -> {bxor(bxor(b, c), d), 0xCA62C1D6}
+        end
+        temp = (rol32(a, 5) + f + e + k + elem(w, i)) &&& @m32
+        {temp, a, rol32(b, 30), c, d}
+      end)
+      {(a0 + a) &&& @m32, (b0 + b) &&& @m32, (c0 + c) &&& @m32, (d0 + d) &&& @m32, (e0 + e) &&& @m32}
+    end)
+    <<h0::32-big, h1::32-big, h2::32-big, h3::32-big, h4::32-big>>
+  end
+
+  # --- FIPS 180-4 SHA-224 & SHA-256 ---
+  @sha256_k {
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  }
+  @sha224_init {0xc1059ed8,0x367cd507,0x3070dd17,0xf70e5939,0xffc00b31,0x68581511,0x64f98fa7,0xbefa4fa4}
+  @sha256_init {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19}
+
+  defp sha256_core(msg, init_h, out_bytes) do
+    bit_len = bit_size(msg)
+    pad_len = rem(56 - rem(byte_size(msg) + 1, 64) + 64, 64)
+    padded = <<msg::binary, 0x80, 0::unit(8)-size(pad_len), bit_len::64-big>>
+    res = Enum.reduce(for(<<blk::binary-64 <- padded>>, do: blk), init_h, fn blk, h ->
+      ws0 = for(<<w::32-big <- blk>>, do: w)
+      w = Enum.reduce(16..63, List.to_tuple(ws0 ++ List.duplicate(0, 48)), fn i, acc ->
+        w15 = elem(acc, i - 15)
+        w2 = elem(acc, i - 2)
+        s0 = bxor(bxor(ror32(w15, 7), ror32(w15, 18)), w15 >>> 3)
+        s1 = bxor(bxor(ror32(w2, 17), ror32(w2, 19)), w2 >>> 10)
+        put_elem(acc, i, (elem(acc, i - 16) + s0 + elem(acc, i - 7) + s1) &&& @m32)
+      end)
+      {a, b, c, d, e, f, g, hh} = Enum.reduce(0..63, h, fn i, {a, b, c, d, e, f, g, hh} ->
+        s1 = bxor(bxor(ror32(e, 6), ror32(e, 11)), ror32(e, 25))
+        ch = bxor(e &&& f, bnot(e) &&& g)
+        t1 = (hh + s1 + ch + elem(@sha256_k, i) + elem(w, i)) &&& @m32
+        s0 = bxor(bxor(ror32(a, 2), ror32(a, 13)), ror32(a, 22))
+        maj = bxor(bxor(a &&& b, a &&& c), b &&& c)
+        t2 = (s0 + maj) &&& @m32
+        {((t1 + t2) &&& @m32), a, b, c, ((d + t1) &&& @m32), e, f, g}
+      end)
+      {h0, h1, h2, h3, h4, h5, h6, h7} = h
+      {(h0 + a) &&& @m32, (h1 + b) &&& @m32, (h2 + c) &&& @m32, (h3 + d) &&& @m32,
+       (h4 + e) &&& @m32, (h5 + f) &&& @m32, (h6 + g) &&& @m32, (h7 + hh) &&& @m32}
+    end)
+    full = for x <- Tuple.to_list(res), into: <<>>, do: <<x::32-big>>
+    binary_part(full, 0, out_bytes)
+  end
+
+  def sha224(msg), do: sha256_core(msg, @sha224_init, 28)
+  def sha256(msg), do: sha256_core(msg, @sha256_init, 32)
+
+  # --- FIPS 180-4 SHA-384 & SHA-512 ---
+  @sha512_k {
+    0x428a2f98d728ae22,0x7137449123ef65cd,0xb5c0fbcfec4d3b2f,0xe9b5dba58189dbbc,
+    0x3956c25bf348b538,0x59f111f1b605d019,0x923f82a4af194f9b,0xab1c5ed5da6d8118,
+    0xd807aa98a3030242,0x12835b0145706fbe,0x243185be4ee4b28c,0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f,0x80deb1fe3b1696b1,0x9bdc06a725c71235,0xc19bf174cf692694,
+    0xe49b69c19ef14ad2,0xefbe4786384f25e3,0x0fc19dc68b8cd5b5,0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275,0x4a7484aa6ea6e483,0x5cb0a9dcbd41fbd4,0x76f988da831153b5,
+    0x983e5152ee66dfab,0xa831c66d2db43210,0xb00327c898fb213f,0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2,0xd5a79147930aa725,0x06ca6351e003826f,0x142929670a0e6e70,
+    0x27b70a8546d22ffc,0x2e1b21385c26c926,0x4d2c6dfc5ac42aed,0x53380d139d95b3df,
+    0x650a73548baf63de,0x766a0abb3c77b2a8,0x81c2c92e47edaee6,0x92722c851482353b,
+    0xa2bfe8a14cf10364,0xa81a664bbc423001,0xc24b8b70d0f89791,0xc76c51a30654be30,
+    0xd192e819d6ef5218,0xd69906245565a910,0xf40e35855771202a,0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8,0x1e376c085141ab53,0x2748774cdf8eeb99,0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63,0x4ed8aa4ae3418acb,0x5b9cca4f7763e373,0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc,0x78a5636f43172f60,0x84c87814a1f0ab72,0x8cc702081a6439ec,
+    0x90befffa23631e28,0xa4506cebde82bde9,0xbef9a3f7b2c67915,0xc67178f2e372532b,
+    0xca273eceea26619c,0xd186b8c721c0c207,0xeada7dd6cde0eb1e,0xf57d4f7fee6ed178,
+    0x06f067aa72176fba,0x0a637dc5a2c898a6,0x113f9804bef90dae,0x1b710b35131c471b,
+    0x28db77f523047d84,0x32caab7b40c72493,0x3c9ebe0a15c9bebc,0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6,0x597f299cfc657e2a,0x5fcb6fab3ad6faec,0x6c44198c4a475817
+  }
+  @sha384_init {0xcbbb9d5dc1059ed8,0x629a292a367cd507,0x9159015a3070dd17,0x152fecd8f70e5939,
+                0x67332667ffc00b31,0x8eb44a8768581511,0xdb0c2e0d64f98fa7,0x47b5481dbefa4fa4}
+  @sha512_init {0x6a09e667f3bcc908,0xbb67ae8584caa73b,0x3c6ef372fe94f82b,0xa54ff53a5f1d36f1,
+                0x510e527fade682d1,0x9b05688c2b3e6c1f,0x1f83d9abfb41bd6b,0x5be0cd19137e2179}
+
+  defp sha512_core(msg, init_h, out_bytes) do
+    bit_len = bit_size(msg)
+    pad_len = rem(112 - rem(byte_size(msg) + 1, 128) + 128, 128)
+    padded = <<msg::binary, 0x80, 0::unit(8)-size(pad_len), bit_len::128-big>>
+    res = Enum.reduce(for(<<blk::binary-128 <- padded>>, do: blk), init_h, fn blk, h ->
+      ws0 = for(<<w::64-big <- blk>>, do: w)
+      w = Enum.reduce(16..79, List.to_tuple(ws0 ++ List.duplicate(0, 64)), fn i, acc ->
+        w15 = elem(acc, i - 15)
+        w2 = elem(acc, i - 2)
+        s0 = bxor(bxor(ror64(w15, 1), ror64(w15, 8)), w15 >>> 7)
+        s1 = bxor(bxor(ror64(w2, 19), ror64(w2, 61)), w2 >>> 6)
+        put_elem(acc, i, (elem(acc, i - 16) + s0 + elem(acc, i - 7) + s1) &&& @m64)
+      end)
+      {a, b, c, d, e, f, g, hh} = Enum.reduce(0..79, h, fn i, {a, b, c, d, e, f, g, hh} ->
+        s1 = bxor(bxor(ror64(e, 14), ror64(e, 18)), ror64(e, 41))
+        ch = bxor(e &&& f, bnot(e) &&& g)
+        t1 = (hh + s1 + ch + elem(@sha512_k, i) + elem(w, i)) &&& @m64
+        s0 = bxor(bxor(ror64(a, 28), ror64(a, 34)), ror64(a, 39))
+        maj = bxor(bxor(a &&& b, a &&& c), b &&& c)
+        t2 = (s0 + maj) &&& @m64
+        {((t1 + t2) &&& @m64), a, b, c, ((d + t1) &&& @m64), e, f, g}
+      end)
+      {h0, h1, h2, h3, h4, h5, h6, h7} = h
+      {(h0 + a) &&& @m64, (h1 + b) &&& @m64, (h2 + c) &&& @m64, (h3 + d) &&& @m64,
+       (h4 + e) &&& @m64, (h5 + f) &&& @m64, (h6 + g) &&& @m64, (h7 + hh) &&& @m64}
+    end)
+    full = for x <- Tuple.to_list(res), into: <<>>, do: <<x::64-big>>
+    binary_part(full, 0, out_bytes)
+  end
+
+  def sha384(msg), do: sha512_core(msg, @sha384_init, 48)
+  def sha512(msg), do: sha512_core(msg, @sha512_init, 64)
+
+  def hash(:md5, msg), do: {:ok, md5(msg)}
+  def hash(:sha, msg), do: {:ok, sha1(msg)}
+  def hash(:sha224, msg), do: {:ok, sha224(msg)}
+  def hash(:sha256, msg), do: {:ok, sha256(msg)}
+  def hash(:sha384, msg), do: {:ok, sha384(msg)}
+  def hash(:sha512, msg), do: {:ok, sha512(msg)}
+  def hash(_, _), do: :badarg
+
+  def hash_info(alg) do
+    case alg do
+      :md5 -> {:ok, {64, 16}}
+      :sha -> {:ok, {64, 20}}
+      :sha224 -> {:ok, {64, 28}}
+      :sha256 -> {:ok, {64, 32}}
+      :sha384 -> {:ok, {128, 48}}
+      :sha512 -> {:ok, {128, 64}}
+      _ -> :badarg
+    end
+  end
+
+  def xor_bins(a, b) do
+    for {x, y} <- Enum.zip(:binary.bin_to_list(a), :binary.bin_to_list(b)), into: <<>>, do: <<bxor(x, y)::8>>
+  end
+
+  def hmac(alg, key, msg) do
+    with {:ok, {bsz, _}} <- hash_info(alg) do
+      k0 = if byte_size(key) > bsz do
+        {:ok, d} = hash(alg, key)
+        d
+      else
+        key
+      end
+      pad = bsz - byte_size(k0)
+      k_blk = <<k0::binary, 0::unit(8)-size(pad)>>
+      ipad = xor_bins(k_blk, :binary.copy(<<0x36>>, bsz))
+      opad = xor_bins(k_blk, :binary.copy(<<0x5C>>, bsz))
+      {:ok, inner} = hash(alg, ipad <> msg)
+      hash(alg, opad <> inner)
+    end
+  end
+
+  def pbkdf2_hmac(alg, pw, salt, iter, dk_len) do
+    with {:ok, {_, hlen}} <- hash_info(alg) do
+      blocks = div(dk_len + hlen - 1, hlen)
+      derived = Enum.map(1..blocks, fn i ->
+        {:ok, u1} = hmac(alg, pw, <<salt::binary, i::32-big>>)
+        {_, acc} = Enum.reduce(2..max(iter, 1)//1, {u1, u1}, fn _j, {u_prev, acc} ->
+          if iter < 2 do
+            {u_prev, acc}
+          else
+            {:ok, u_next} = hmac(alg, pw, u_prev)
+            {u_next, xor_bins(acc, u_next)}
+          end
+        end)
+        acc
+      end) |> IO.iodata_to_binary()
+      binary_part(derived, 0, dk_len)
+    end
+  end
+
+  # --- FIPS 197 AES-128 / AES-192 / AES-256 ---
+  @sbox {
+    0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+    0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+    0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+    0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+    0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+    0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+    0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+    0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+    0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+    0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+    0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+    0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+    0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+    0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+    0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+    0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
+  }
+  @inv_sbox {
+    0x52,0x09,0x6a,0xd5,0x30,0x36,0xa5,0x38,0xbf,0x40,0xa3,0x9e,0x81,0xf3,0xd7,0xfb,
+    0x7c,0xe3,0x39,0x82,0x9b,0x2f,0xff,0x87,0x34,0x8e,0x43,0x44,0xc4,0xde,0xe9,0xcb,
+    0x54,0x7b,0x94,0x32,0xa6,0xc2,0x23,0x3d,0xee,0x4c,0x95,0x0b,0x42,0xfa,0xc3,0x4e,
+    0x08,0x2e,0xa1,0x66,0x28,0xd9,0x24,0xb2,0x76,0x5b,0xa2,0x49,0x6d,0x8b,0xd1,0x25,
+    0x72,0xf8,0xf6,0x64,0x86,0x68,0x98,0x16,0xd4,0xa4,0x5c,0xcc,0x5d,0x65,0xb6,0x92,
+    0x6c,0x70,0x48,0x50,0xfd,0xed,0xb9,0xda,0x5e,0x15,0x46,0x57,0xa7,0x8d,0x9d,0x84,
+    0x90,0xd8,0xab,0x00,0x8c,0xbc,0xd3,0x0a,0xf7,0xe4,0x58,0x05,0xb8,0xb3,0x45,0x06,
+    0xd0,0x2c,0x1e,0x8f,0xca,0x3f,0x0f,0x02,0xc1,0xaf,0xbd,0x03,0x01,0x13,0x8a,0x6b,
+    0x3a,0x91,0x11,0x41,0x4f,0x67,0xdc,0xea,0x97,0xf2,0xcf,0xce,0xf0,0xb4,0xe6,0x73,
+    0x96,0xac,0x74,0x22,0xe7,0xad,0x35,0x85,0xe2,0xf9,0x37,0xe8,0x1c,0x75,0xdf,0x6e,
+    0x47,0xf1,0x1a,0x71,0x1d,0x29,0xc5,0x89,0x6f,0xb7,0x62,0x0e,0xaa,0x18,0xbe,0x1b,
+    0xfc,0x56,0x3e,0x4b,0xc6,0xd2,0x79,0x20,0x9a,0xdb,0xc0,0xfe,0x78,0xcd,0x5a,0xf4,
+    0x1f,0xdd,0xa8,0x33,0x88,0x07,0xc7,0x31,0xb1,0x12,0x10,0x59,0x27,0x80,0xec,0x5f,
+    0x60,0x51,0x7f,0xa9,0x19,0xb5,0x4a,0x0d,0x2d,0xe5,0x7a,0x9f,0x93,0xc9,0x9c,0xef,
+    0xa0,0xe0,0x3b,0x4d,0xae,0x2a,0xf5,0xb0,0xc8,0xeb,0xbb,0x3c,0x83,0x53,0x99,0x61,
+    0x17,0x2b,0x04,0x7e,0xba,0x77,0xd6,0x26,0xe1,0x69,0x14,0x63,0x55,0x21,0x0c,0x7d
+  }
+  @rcon {0x00,0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36}
+
+  defp sub_word(w) do
+    b0 = elem(@sbox, (w >>> 24) &&& 0xFF)
+    b1 = elem(@sbox, (w >>> 16) &&& 0xFF)
+    b2 = elem(@sbox, (w >>> 8) &&& 0xFF)
+    b3 = elem(@sbox, w &&& 0xFF)
+    (b0 <<< 24) ||| (b1 <<< 16) ||| (b2 <<< 8) ||| b3
+  end
+
+  defp aes_key_expansion(key) do
+    nk = div(byte_size(key), 4)
+    nr = nk + 6
+    total = 4 * (nr + 1)
+    init = for(<<w::32-big <- key>>, do: w) |> List.to_tuple()
+    w = Enum.reduce(nk..(total - 1), init, fn i, acc ->
+      prev = elem(acc, i - 1)
+      temp = cond do
+        rem(i, nk) == 0 ->
+          rot = ((prev <<< 8) ||| (prev >>> 24)) &&& @m32
+          bxor(sub_word(rot), elem(@rcon, div(i, nk)) <<< 24)
+        nk > 6 and rem(i, nk) == 4 ->
+          sub_word(prev)
+        true ->
+          prev
+      end
+      Tuple.insert_at(acc, tuple_size(acc), bxor(elem(acc, i - nk), temp))
+    end)
+    rks = for r <- 0..nr do
+      {elem(w, 4 * r), elem(w, 4 * r + 1), elem(w, 4 * r + 2), elem(w, 4 * r + 3)}
+    end
+    List.to_tuple(rks)
+  end
+
+  defp xt(a) do
+    b = (a <<< 1) &&& 0xFF
+    if (a &&& 0x80) != 0, do: bxor(b, 0x1B), else: b
+  end
+
+  defp gmul(a, b) do
+    Enum.reduce(0..7, {0, a, b}, fn _, {p, aa, bb} ->
+      p2 = if (bb &&& 1) != 0, do: bxor(p, aa), else: p
+      {p2, xt(aa), bb >>> 1}
+    end) |> elem(0)
+  end
+
+  defp mix_col(c0, c1, c2, c3, mix?) do
+    if not mix? do
+      {c0, c1, c2, c3}
+    else
+      {
+        bxor(bxor(xt(c0), bxor(xt(c1), c1)), bxor(c2, c3)),
+        bxor(bxor(c0, xt(c1)), bxor(bxor(xt(c2), c2), c3)),
+        bxor(bxor(c0, c1), bxor(xt(c2), bxor(xt(c3), c3))),
+        bxor(bxor(bxor(xt(c0), c0), c1), bxor(c2, xt(c3)))
+      }
+    end
+  end
+
+  defp inv_mix_col(c0, c1, c2, c3) do
+    {
+      bxor(bxor(gmul(14, c0), gmul(11, c1)), bxor(gmul(13, c2), gmul(9, c3))),
+      bxor(bxor(gmul(9, c0), gmul(14, c1)), bxor(gmul(11, c2), gmul(13, c3))),
+      bxor(bxor(gmul(13, c0), gmul(9, c1)), bxor(gmul(14, c2), gmul(11, c3))),
+      bxor(bxor(gmul(11, c0), gmul(13, c1)), bxor(gmul(9, c2), gmul(14, c3)))
+    }
+  end
+
+  defp rk_bytes({w0, w1, w2, w3}) do
+    {(w0 >>> 24) &&& 0xFF, (w0 >>> 16) &&& 0xFF, (w0 >>> 8) &&& 0xFF, w0 &&& 0xFF,
+     (w1 >>> 24) &&& 0xFF, (w1 >>> 16) &&& 0xFF, (w1 >>> 8) &&& 0xFF, w1 &&& 0xFF,
+     (w2 >>> 24) &&& 0xFF, (w2 >>> 16) &&& 0xFF, (w2 >>> 8) &&& 0xFF, w2 &&& 0xFF,
+     (w3 >>> 24) &&& 0xFF, (w3 >>> 16) &&& 0xFF, (w3 >>> 8) &&& 0xFF, w3 &&& 0xFF}
+  end
+
+  defp add_rk(s, rk) do
+    k = rk_bytes(rk)
+    for i <- 0..15 do bxor(elem(s, i), elem(k, i)) end |> List.to_tuple()
+  end
+
+  def aes_encrypt_block(key, <<b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,b10,b11,b12,b13,b14,b15>>) do
+    rks = aes_key_expansion(key)
+    nr = tuple_size(rks) - 1
+    s0 = add_rk({b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,b10,b11,b12,b13,b14,b15}, elem(rks, 0))
+    s_final = Enum.reduce(1..nr, s0, fn r, s ->
+      sb = for i <- 0..15 do elem(@sbox, elem(s, i)) end |> List.to_tuple()
+      # ShiftRows (col-major indexing: col c, row r -> 4*c + r)
+      {a0,a1,a2,a3} = mix_col(elem(sb, 0), elem(sb, 5), elem(sb, 10), elem(sb, 15), r < nr)
+      {a4,a5,a6,a7} = mix_col(elem(sb, 4), elem(sb, 9), elem(sb, 14), elem(sb, 3), r < nr)
+      {a8,a9,a10,a11} = mix_col(elem(sb, 8), elem(sb, 13), elem(sb, 2), elem(sb, 7), r < nr)
+      {a12,a13,a14,a15} = mix_col(elem(sb, 12), elem(sb, 1), elem(sb, 6), elem(sb, 11), r < nr)
+      add_rk({a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15}, elem(rks, r))
+    end)
+    for i <- 0..15, into: <<>>, do: <<elem(s_final, i)::8>>
+  end
+
+  def aes_decrypt_block(key, <<b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,b10,b11,b12,b13,b14,b15>>) do
+    rks = aes_key_expansion(key)
+    nr = tuple_size(rks) - 1
+    s0 = add_rk({b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,b10,b11,b12,b13,b14,b15}, elem(rks, nr))
+    s_final = Enum.reduce((nr - 1)..0//-1, s0, fn r, s ->
+      # InvShiftRows + InvSubBytes
+      t = {
+        elem(@inv_sbox, elem(s, 0)), elem(@inv_sbox, elem(s, 13)), elem(@inv_sbox, elem(s, 10)), elem(@inv_sbox, elem(s, 7)),
+        elem(@inv_sbox, elem(s, 4)), elem(@inv_sbox, elem(s, 1)),  elem(@inv_sbox, elem(s, 14)), elem(@inv_sbox, elem(s, 11)),
+        elem(@inv_sbox, elem(s, 8)), elem(@inv_sbox, elem(s, 5)),  elem(@inv_sbox, elem(s, 2)),  elem(@inv_sbox, elem(s, 15)),
+        elem(@inv_sbox, elem(s, 12)),elem(@inv_sbox, elem(s, 9)),  elem(@inv_sbox, elem(s, 6)),  elem(@inv_sbox, elem(s, 3))
+      }
+      t2 = add_rk(t, elem(rks, r))
+      if r == 0 do
+        t2
+      else
+        {a0,a1,a2,a3} = inv_mix_col(elem(t2, 0), elem(t2, 1), elem(t2, 2), elem(t2, 3))
+        {a4,a5,a6,a7} = inv_mix_col(elem(t2, 4), elem(t2, 5), elem(t2, 6), elem(t2, 7))
+        {a8,a9,a10,a11} = inv_mix_col(elem(t2, 8), elem(t2, 9), elem(t2, 10), elem(t2, 11))
+        {a12,a13,a14,a15} = inv_mix_col(elem(t2, 12), elem(t2, 13), elem(t2, 14), elem(t2, 15))
+        {a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15}
+      end
+    end)
+    for i <- 0..15, into: <<>>, do: <<elem(s_final, i)::8>>
+  end
+
+  defp cipher_spec(cipher) do
+    case cipher do
+      :aes_128_ecb -> {:ok, {:ecb, 16}}
+      :aes_192_ecb -> {:ok, {:ecb, 24}}
+      :aes_256_ecb -> {:ok, {:ecb, 32}}
+      :aes_128_cbc -> {:ok, {:cbc, 16}}
+      :aes_192_cbc -> {:ok, {:cbc, 24}}
+      :aes_256_cbc -> {:ok, {:cbc, 32}}
+      :aes_128_cfb128 -> {:ok, {:cfb128, 16}}
+      :aes_192_cfb128 -> {:ok, {:cfb128, 24}}
+      :aes_256_cfb128 -> {:ok, {:cfb128, 32}}
+      :aes_128_ctr -> {:ok, {:ctr, 16}}
+      :aes_192_ctr -> {:ok, {:ctr, 24}}
+      :aes_256_ctr -> {:ok, {:ctr, 32}}
+      :aes_128_ofb -> {:ok, {:ofb, 16}}
+      :aes_192_ofb -> {:ok, {:ofb, 24}}
+      :aes_256_ofb -> {:ok, {:ofb, 32}}
+      _ -> :badarg
+    end
+  end
+
+  defp parse_cipher_opts(true), do: {:ok, true, :default}
+  defp parse_cipher_opts(false), do: {:ok, false, :default}
+  defp parse_cipher_opts(opts) when is_list(opts) do
+    walk = fn
+      [], enc, pad, _self -> {:ok, enc, pad}
+      [{:encrypt, b} | t], _enc, pad, self when is_boolean(b) -> self.(t, b, pad, self)
+      [{:padding, :none} | t], enc, _pad, self -> self.(t, enc, :none, self)
+      [{:padding, :pkcs_padding} | t], enc, _pad, self -> self.(t, enc, :pkcs_padding, self)
+      _, _, _, _ -> :badarg
+    end
+    walk.(opts, true, :default, walk)
+  end
+  defp parse_cipher_opts(_), do: :badarg
+
+  defp pkcs7_pad(data) do
+    p = 16 - rem(byte_size(data), 16)
+    data <> :binary.copy(<<p::8>>, p)
+  end
+
+  defp pkcs7_unpad(<<>>), do: :error
+  defp pkcs7_unpad(data) when rem(byte_size(data), 16) != 0, do: :error
+  defp pkcs7_unpad(data) do
+    p = :binary.last(data)
+    if p < 1 or p > 16 do
+      :error
+    else
+      n = byte_size(data) - p
+      <<body::binary-size(^n), pad::binary-size(^p)>> = data
+      if pad == :binary.copy(<<p::8>>, p), do: {:ok, body}, else: :error
+    end
+  end
+
+  defp inc128(iv) do
+    <<v::128-big>> = iv
+    <<v + 1::128-big>>
+  end
+
+  defp stream_xor_step(next_block_fn, state, buf_ks, chunk) do
+    Enum.reduce(:binary.bin_to_list(chunk), {state, buf_ks, []}, fn byte, {st, ks, acc} ->
+      {st2, [k | rest]} = case ks do
+        [] ->
+          {blk, nst} = next_block_fn.(st)
+          {nst, :binary.bin_to_list(blk)}
+        _ -> {st, ks}
+      end
+      {st2, rest, [bxor(byte, k) | acc]}
+    end) |> then(fn {st, ks, acc} -> {st, ks, :binary.list_to_bin(Enum.reverse(acc))} end)
+  end
+
+  defp cfb_step5(key, state, encrypting, chunk) do
+    {iv_r, pos, ks_b, seg} = state
+    Enum.reduce(:binary.bin_to_list(chunk), {iv_r, pos, ks_b, seg, []}, fn byte, {ir, p, kb, sg, acc} ->
+      {kb2, p2} = if p == 0, do: {aes_encrypt_block(key, ir), 0}, else: {kb, p}
+      out_byte = bxor(byte, :binary.at(kb2, p2))
+      ct_byte = if encrypting, do: out_byte, else: byte
+      sg2 = <<sg::binary, ct_byte::8>>
+      if byte_size(sg2) == 16 do
+        {sg2, 0, <<>>, <<>>, [out_byte | acc]}
+      else
+        {ir, p2 + 1, kb2, sg2, [out_byte | acc]}
+      end
+    end) |> then(fn {ir, p, kb, sg, acc} -> {{ir, p, kb, sg}, :binary.list_to_bin(Enum.reverse(acc))} end)
+  end
+
+  def crypto_stream_sim(has_iv?, cipher, key, iv, opts_term, chunks) do
+    with {:ok, {mode, klen}} <- cipher_spec(cipher),
+         true <- is_binary(key) and byte_size(key) == klen,
+         true <- (if has_iv?, do: is_binary(iv) and (mode == :ecb or byte_size(iv) == 16), else: mode == :ecb and is_binary(iv)),
+         {:ok, enc?, pad} <- parse_cipher_opts(opts_term) do
+      if pad == :pkcs_padding and mode != :cbc do
+        {:exception, :error, :badarg}
+      else
+        init_st = case mode do
+          :ecb -> <<>>
+          :cbc -> {iv, <<>>}
+          :cfb128 -> {iv, 0, <<>>, <<>>}
+          :ctr -> {iv, []}
+          :ofb -> {iv, []}
+        end
+        walk_chunks = fn
+          [], st, outs, _self -> {:ok, {Enum.reverse(outs), st}}
+          [ch | rest], st, outs, self ->
+            case PureCrypto.flatten_iodata(ch) do
+              :badarg -> {:exception, :error, :badarg}
+              {:ok, bin} ->
+                {st2, out} = case mode do
+                  :ecb ->
+                    buf = st <> bin
+                    nfull = div(byte_size(buf), 16) * 16
+                    <<blocks::binary-size(^nfull), rem_buf::binary>> = buf
+                    ct = for(<<blk::binary-16 <- blocks>>, into: <<>>, do: if(enc?, do: aes_encrypt_block(key, blk), else: aes_decrypt_block(key, blk)))
+                    {rem_buf, ct}
+                  :cbc ->
+                    {prev, buf} = st
+                    combined = buf <> bin
+                    cond do
+                      not enc? and pad == :pkcs_padding ->
+                        if byte_size(combined) <= 16 do
+                          {{prev, combined}, <<>>}
+                        else
+                          # Hold back last 1..16 bytes (so >=16 aligned if multiple of 16)
+                          keep = if rem(byte_size(combined), 16) == 0, do: 16, else: rem(byte_size(combined), 16)
+                          emit_len = byte_size(combined) - keep
+                          <<to_dec::binary-size(^emit_len), rem_buf::binary>> = combined
+                          {np, pt} = Enum.reduce(for(<<blk::binary-16 <- to_dec>>, do: blk), {prev, <<>>}, fn blk, {p, acc} ->
+                            {blk, acc <> xor_bins(aes_decrypt_block(key, blk), p)}
+                          end)
+                          {{np, rem_buf}, pt}
+                        end
+                      true ->
+                        nfull = div(byte_size(combined), 16) * 16
+                        <<to_proc::binary-size(^nfull), rem_buf::binary>> = combined
+                        {np, res} = Enum.reduce(for(<<blk::binary-16 <- to_proc>>, do: blk), {prev, <<>>}, fn blk, {p, acc} ->
+                          if enc? do
+                            c = aes_encrypt_block(key, xor_bins(blk, p))
+                            {c, acc <> c}
+                          else
+                            {blk, acc <> xor_bins(aes_decrypt_block(key, blk), p)}
+                          end
+                        end)
+                        {{np, rem_buf}, res}
+                    end
+                  :cfb128 ->
+                    cfb_step5(key, st, enc?, bin)
+                  :ctr ->
+                    {ctr, ks} = st
+                    {c2, ks2, out_b} = stream_xor_step(fn c -> {aes_encrypt_block(key, c), inc128(c)} end, ctr, ks, bin)
+                    {{c2, ks2}, out_b}
+                  :ofb ->
+                    {o_prev, ks} = st
+                    {o2, ks2, out_b} = stream_xor_step(fn o -> o2 = aes_encrypt_block(key, o); {o2, o2} end, o_prev, ks, bin)
+                    {{o2, ks2}, out_b}
+                end
+                self.(rest, st2, [out | outs], self)
+            end
+        end
+        case walk_chunks.(chunks, init_st, [], walk_chunks) do
+          {:exception, _, _} = exc -> exc
+          {:ok, {outs, fin_st}} ->
+            case mode do
+              :ecb ->
+                if byte_size(fin_st) > 0 and pad == :none do
+                  {:exception, :error, :error}
+                else
+                  {:ok, {outs, <<>>}}
+                end
+              :cbc ->
+                {prev, rem_buf} = fin_st
+                case {enc?, pad} do
+                  {true, :pkcs_padding} ->
+                    padded = pkcs7_pad(rem_buf)
+                    {_, fin} = Enum.reduce(for(<<blk::binary-16 <- padded>>, do: blk), {prev, <<>>}, fn blk, {p, acc} ->
+                      c = aes_encrypt_block(key, xor_bins(blk, p))
+                      {c, acc <> c}
+                    end)
+                    {:ok, {outs, fin}}
+                  {false, :pkcs_padding} ->
+                    if rem(byte_size(rem_buf), 16) != 0 or byte_size(rem_buf) == 0 do
+                      {:exception, :error, :error}
+                    else
+                      {_, plain} = Enum.reduce(for(<<blk::binary-16 <- rem_buf>>, do: blk), {prev, <<>>}, fn blk, {p, acc} ->
+                        {blk, acc <> xor_bins(aes_decrypt_block(key, blk), p)}
+                      end)
+                      case pkcs7_unpad(plain) do
+                        :error -> {:exception, :error, :error}
+                        {:ok, unp} -> {:ok, {outs, unp}}
+                      end
+                    end
+                  {_, :none} ->
+                    if byte_size(rem_buf) > 0, do: {:exception, :error, :error}, else: {:ok, {outs, <<>>}}
+                  {_, :default} ->
+                    {:ok, {outs, <<>>}}
+                end
+              _ ->
+                {:ok, {outs, <<>>}}
+            end
+        end
+      end
+    else
+      _ -> {:exception, :error, :badarg}
+    end
+  end
+
+  def crypto_one_time(has_iv?, cipher, key_io, iv_io, data_io, opts_term) do
+    with {:ok, {mode, klen}} <- cipher_spec(cipher),
+         {:ok, key} <- flatten_iodata(key_io),
+         {:ok, iv} <- (if has_iv?, do: flatten_iodata(iv_io), else: {:ok, <<>>}),
+         {:ok, data} <- flatten_iodata(data_io),
+         true <- byte_size(key) == klen,
+         true <- (if has_iv?, do: mode == :ecb or byte_size(iv) == 16, else: mode == :ecb),
+         {:ok, enc?, pad} <- parse_cipher_opts(opts_term) do
+      if pad == :pkcs_padding and mode != :cbc do
+        {:exception, :error, :badarg}
+      else
+        case mode do
+          :ecb ->
+            if pad == :none and rem(byte_size(data), 16) != 0 do
+              {:exception, :error, :error}
+            else
+              nfull = div(byte_size(data), 16) * 16
+              <<blocks::binary-size(^nfull), _::binary>> = data
+              out = for(<<blk::binary-16 <- blocks>>, into: <<>>, do: if(enc?, do: aes_encrypt_block(key, blk), else: aes_decrypt_block(key, blk)))
+              {:ok, out}
+            end
+          :cbc ->
+            cond do
+              enc? and pad == :pkcs_padding ->
+                padded = pkcs7_pad(data)
+                {_, out} = Enum.reduce(for(<<blk::binary-16 <- padded>>, do: blk), {iv, <<>>}, fn blk, {p, acc} ->
+                  c = aes_encrypt_block(key, xor_bins(blk, p))
+                  {c, acc <> c}
+                end)
+                {:ok, out}
+              not enc? and pad == :pkcs_padding ->
+                if byte_size(data) == 0 or rem(byte_size(data), 16) != 0 do
+                  {:exception, :error, :error}
+                else
+                  {_, plain} = Enum.reduce(for(<<blk::binary-16 <- data>>, do: blk), {iv, <<>>}, fn blk, {p, acc} ->
+                    {blk, acc <> xor_bins(aes_decrypt_block(key, blk), p)}
+                  end)
+                  case pkcs7_unpad(plain) do
+                    :error -> {:exception, :error, :error}
+                    {:ok, unp} -> {:ok, unp}
+                  end
+                end
+              pad == :none and rem(byte_size(data), 16) != 0 ->
+                {:exception, :error, :error}
+              true ->
+                nfull = div(byte_size(data), 16) * 16
+                <<blocks::binary-size(^nfull), _::binary>> = data
+                {_, out} = Enum.reduce(for(<<blk::binary-16 <- blocks>>, do: blk), {iv, <<>>}, fn blk, {p, acc} ->
+                  if enc? do
+                    c = aes_encrypt_block(key, xor_bins(blk, p))
+                    {c, acc <> c}
+                  else
+                    {blk, acc <> xor_bins(aes_decrypt_block(key, blk), p)}
+                  end
+                end)
+                {:ok, out}
+            end
+          :cfb128 ->
+            {_, out} = cfb_step5(key, {iv, 0, <<>>, <<>>}, enc?, data)
+            {:ok, out}
+          :ctr ->
+            {_, _, out} = stream_xor_step(fn c -> {aes_encrypt_block(key, c), inc128(c)} end, iv, [], data)
+            {:ok, out}
+          :ofb ->
+            {_, _, out} = stream_xor_step(fn o -> o2 = aes_encrypt_block(key, o); {o2, o2} end, iv, [], data)
+            {:ok, out}
+        end
+      end
+    else
+      _ -> {:exception, :error, :badarg}
+    end
+  end
+
+  # --- RFC 4493 AES-CMAC ---
+  defp shift_left_128(<<_top::1, rest::127>>) do
+    <<rest::127, 0::1>>
+  end
+
+  defp cmac_subkeys(key) do
+    l = aes_encrypt_block(key, <<0::128>>)
+    k1 = case l do
+      <<1::1, _::127>> -> xor_bins(shift_left_128(l), <<0::120, 0x87::8>>)
+      _ -> shift_left_128(l)
+    end
+    k2 = case k1 do
+      <<1::1, _::127>> -> xor_bins(shift_left_128(k1), <<0::120, 0x87::8>>)
+      _ -> shift_left_128(k1)
+    end
+    {k1, k2}
+  end
+
+  def cmac(key, msg) do
+    {k1, k2} = cmac_subkeys(key)
+    len = byte_size(msg)
+    n = if len == 0, do: 1, else: div(len + 15, 16)
+    complete? = len > 0 and rem(len, 16) == 0
+    prefix_len = (n - 1) * 16
+    <<prefix::binary-size(^prefix_len), tail::binary>> = msg
+    m_last = if complete? do
+      xor_bins(tail, k1)
+    else
+      pad_zeros = 15 - byte_size(tail)
+      padded = <<tail::binary, 0x80, 0::unit(8)-size(pad_zeros)>>
+      xor_bins(padded, k2)
+    end
+    blocks = for(<<blk::binary-16 <- prefix>>, do: blk) ++ [m_last]
+    Enum.reduce(blocks, <<0::128>>, fn blk, x -> aes_encrypt_block(key, xor_bins(x, blk)) end)
+  end
+
+  # --- NIST SP 800-38D AES-GCM ---
+  defp gf128_mul(<<x::128-big>>, <<y::128-big>>) do
+    r = 0xE1000000000000000000000000000000
+    {z, _} = Enum.reduce(127..0//-1, {0, y}, fn i, {z, v} ->
+      z2 = if ((x >>> i) &&& 1) == 1, do: bxor(z, v), else: z
+      v2 = if (v &&& 1) == 1, do: bxor(v >>> 1, r), else: (v >>> 1)
+      {z2, v2}
+    end)
+    <<z::128-big>>
+  end
+
+  defp ghash(h, aad, ct) do
+    pad16 = fn b ->
+      r = rem(byte_size(b), 16)
+      if r == 0, do: b, else: b <> <<0::unit(8)-size(16 - r)>>
+    end
+    stream = pad16.(aad) <> pad16.(ct) <> <<bit_size(aad)::64-big, bit_size(ct)::64-big>>
+    Enum.reduce(for(<<blk::binary-16 <- stream>>, do: blk), <<0::128>>, fn blk, y ->
+      gf128_mul(xor_bins(y, blk), h)
+    end)
+  end
+
+  defp gctr(_key, _icb, <<>>), do: <<>>
+  defp gctr(key, icb, data) do
+    inc32 = fn <<prefix::binary-12, c::32-big>> -> <<prefix::binary, (c + 1) &&& @m32::32-big>> end
+    n = byte_size(data)
+    full = div(n + 15, 16)
+    {_, ks} = Enum.reduce(1..full, {icb, <<>>}, fn _, {cb, acc} ->
+      {inc32.(cb), acc <> aes_encrypt_block(key, cb)}
+    end)
+    xor_bins(data, binary_part(ks, 0, n))
+  end
+
+  defp aes_gcm(key, iv, aad, intext, tag_or_len, enc?) do
+    h = aes_encrypt_block(key, <<0::128>>)
+    j0 = if byte_size(iv) == 12 do
+      iv <> <<1::32-big>>
+    else
+      ghash(h, <<>>, iv)
+    end
+    <<j0_p::binary-12, j0_c::32-big>> = j0
+    j1 = <<j0_p::binary, (j0_c + 1) &&& @m32::32-big>>
+    if enc? do
+      ct = gctr(key, j1, intext)
+      s = ghash(h, aad, ct)
+      tag = xor_bins(aes_encrypt_block(key, j0), s)
+      {ct, binary_part(tag, 0, tag_or_len)}
+    else
+      s = ghash(h, aad, intext)
+      exp_tag = xor_bins(aes_encrypt_block(key, j0), s)
+      tlen = byte_size(tag_or_len)
+      if binary_part(exp_tag, 0, tlen) == tag_or_len do
+        gctr(key, j1, intext)
+      else
+        :error
+      end
+    end
+  end
+
+  # --- RFC 3610 AES-CCM ---
+  defp aes_ccm(key, iv, aad, intext, tag_or_len, enc?) do
+    tlen = if enc?, do: tag_or_len, else: byte_size(tag_or_len)
+    q = 15 - byte_size(iv)
+    flags = (if(byte_size(aad) > 0, do: 64, else: 0)) ||| ((div(tlen - 2, 2) &&& 7) <<< 3) ||| ((q - 1) &&& 7)
+    b0 = <<flags::8, iv::binary, byte_size(intext)::unit(8)-size(q)>>
+    aad_enc = if byte_size(aad) == 0 do
+      <<>>
+    else
+      al = byte_size(aad)
+      hdr = if al < 0xFF00, do: <<al::16-big>>, else: <<0xFF, 0xFE, al::32-big>>
+      raw = hdr <> aad
+      r = rem(byte_size(raw), 16)
+      if r == 0, do: raw, else: raw <> <<0::unit(8)-size(16 - r)>>
+    end
+    pad16 = fn b ->
+      r = rem(byte_size(b), 16)
+      if r == 0, do: b, else: b <> <<0::unit(8)-size(16 - r)>>
+    end
+    ctr_block = fn i -> <<q - 1::8, iv::binary, i::unit(8)-size(q)>> end
+    s0 = aes_encrypt_block(key, ctr_block.(0))
+    {_, ks} = if byte_size(intext) == 0 do
+      {1, <<>>}
+    else
+      full = div(byte_size(intext) + 15, 16)
+      Enum.reduce(1..full, {1, <<>>}, fn i, {_, acc} -> {i + 1, acc <> aes_encrypt_block(key, ctr_block.(i))} end)
+    end
+    ks_cut = binary_part(ks, 0, byte_size(intext))
+    if enc? do
+      mac_in = b0 <> aad_enc <> pad16.(intext)
+      t_full = Enum.reduce(for(<<blk::binary-16 <- mac_in>>, do: blk), <<0::128>>, fn blk, x -> aes_encrypt_block(key, xor_bins(x, blk)) end)
+      tag = xor_bins(binary_part(t_full, 0, tlen), binary_part(s0, 0, tlen))
+      ct = xor_bins(intext, ks_cut)
+      {ct, tag}
+    else
+      pt = xor_bins(intext, ks_cut)
+      mac_in = b0 <> aad_enc <> pad16.(pt)
+      t_full = Enum.reduce(for(<<blk::binary-16 <- mac_in>>, do: blk), <<0::128>>, fn blk, x -> aes_encrypt_block(key, xor_bins(x, blk)) end)
+      exp_tag = xor_bins(binary_part(t_full, 0, tlen), binary_part(s0, 0, tlen))
+      if exp_tag == tag_or_len, do: pt, else: :error
+    end
+  end
+
+  # --- RFC 8439 ChaCha20-Poly1305 ---
+  defp qr(st, {a, b, c, d}) do
+    va = elem(st, a); vb = elem(st, b); vc = elem(st, c); vd = elem(st, d)
+    va = (va + vb) &&& @m32; vd = rol32(bxor(vd, va), 16)
+    vc = (vc + vd) &&& @m32; vb = rol32(bxor(vb, vc), 12)
+    va = (va + vb) &&& @m32; vd = rol32(bxor(vd, va), 8)
+    vc = (vc + vd) &&& @m32; vb = rol32(bxor(vb, vc), 7)
+    st |> put_elem(a, va) |> put_elem(b, vb) |> put_elem(c, vc) |> put_elem(d, vd)
+  end
+
+  defp chacha20_block(key, counter, nonce) do
+    ks = for(<<w::32-little <- key>>, do: w)
+    ns = for(<<w::32-little <- nonce>>, do: w)
+    init = List.to_tuple([0x61707865, 0x3320646E, 0x79622D32, 0x6B206574] ++ ks ++ [counter] ++ ns)
+    final_s = Enum.reduce(1..10, init, fn _, s ->
+      s |> qr({0,4,8,12}) |> qr({1,5,9,13}) |> qr({2,6,10,14}) |> qr({3,7,11,15})
+        |> qr({0,5,10,15}) |> qr({1,6,11,12}) |> qr({2,7,8,13}) |> qr({3,4,9,14})
+    end)
+    for i <- 0..15, into: <<>>, do: <<(elem(final_s, i) + elem(init, i)) &&& @m32::32-little>>
+  end
+
+  defp chacha20_xor(key, counter, nonce, data) do
+    n = byte_size(data)
+    if n == 0 do
+      <<>>
+    else
+      blocks = div(n + 63, 64)
+      ks = for i <- 0..(blocks - 1), into: <<>>, do: chacha20_block(key, counter + i, nonce)
+      xor_bins(data, binary_part(ks, 0, n))
+    end
+  end
+
+  defp poly1305_mac(msg, otk32) do
+    <<r_raw::binary-16, s_raw::binary-16>> = otk32
+    <<r_int::128-little>> = r_raw
+    r = r_int &&& 0x0FFFFFFC0FFFFFFC0FFFFFFC0FFFFFFF
+    <<s::128-little>> = s_raw
+    p = (1 <<< 130) - 5
+    acc = Enum.reduce(0..div(max(byte_size(msg) - 1, -1), 16)//1, 0, fn idx, a ->
+      if byte_size(msg) == 0 do
+        a
+      else
+        off = idx * 16
+        len = min(16, byte_size(msg) - off)
+        blk = binary_part(msg, off, len) <> <<1>>
+        bits = bit_size(blk)
+        <<n::size(^bits)-little>> = blk
+        rem((a + n) * r, p)
+      end
+    end)
+    tag_int = (acc + s) &&& ((1 <<< 128) - 1)
+    <<tag_int::128-little>>
+  end
+
+  defp chacha_poly(key, iv, aad, intext, tag_or_len, enc?) do
+    otk = binary_part(chacha20_block(key, 0, iv), 0, 32)
+    pad16 = fn b ->
+      r = rem(byte_size(b), 16)
+      if r == 0, do: b, else: b <> <<0::unit(8)-size(16 - r)>>
+    end
+    if enc? do
+      ct = chacha20_xor(key, 1, iv, intext)
+      mac_data = pad16.(aad) <> pad16.(ct) <> <<byte_size(aad)::64-little, byte_size(ct)::64-little>>
+      tag = poly1305_mac(mac_data, otk)
+      {ct, binary_part(tag, 0, tag_or_len)}
+    else
+      mac_data = pad16.(aad) <> pad16.(intext) <> <<byte_size(aad)::64-little, byte_size(intext)::64-little>>
+      exp_tag = poly1305_mac(mac_data, otk)
+      tlen = byte_size(tag_or_len)
+      if binary_part(exp_tag, 0, tlen) == tag_or_len do
+        chacha20_xor(key, 1, iv, intext)
+      else
+        :error
+      end
+    end
+  end
+
+  def aead_sim(cipher, key, iv, intext_io, aad_io, tag_or_len, flag, has_extra_arg?) do
+    spec = case cipher do
+      :aes_128_gcm -> {:gcm, 16, 16}
+      :aes_192_gcm -> {:gcm, 24, 16}
+      :aes_256_gcm -> {:gcm, 32, 16}
+      :aes_128_ccm -> {:ccm, 16, 12}
+      :aes_192_ccm -> {:ccm, 24, 12}
+      :aes_256_ccm -> {:ccm, 32, 12}
+      :chacha20_poly1305 -> {:chacha, 32, 16}
+      _ -> :badarg
+    end
+    with {family, klen, def_tlen} <- spec,
+         true <- is_boolean(flag),
+         true <- is_binary(key) and byte_size(key) == klen,
+         true <- is_binary(iv),
+         {:ok, intext} <- flatten_iodata(intext_io),
+         {:ok, aad} <- flatten_iodata(aad_io) do
+      eff_tlen = if has_extra_arg?, do: tag_or_len, else: def_tlen
+      cond do
+        flag and (not is_integer(eff_tlen) or eff_tlen <= 0 or eff_tlen > 16) ->
+          {:exception, :error, :error}
+        (not flag) and (not is_binary(eff_tlen)) ->
+          {:exception, :error, :badarg}
+        (not flag) and (byte_size(eff_tlen) == 0 or byte_size(eff_tlen) > 16) ->
+          {:ok, :error}
+        true ->
+          res = case family do
+            :gcm -> aes_gcm(key, iv, aad, intext, eff_tlen, flag)
+            :ccm -> aes_ccm(key, iv, aad, intext, eff_tlen, flag)
+            :chacha -> chacha_poly(key, iv, aad, intext, eff_tlen, flag)
+          end
+          {:ok, res}
+      end
+    else
+      _ -> {:exception, :error, :badarg}
+    end
+  end
+
+  def flatten_iodata(term) when is_binary(term), do: {:ok, term}
+  def flatten_iodata(term) when is_list(term) do
+    walk = fn
+      [], acc, _self -> {:ok, IO.iodata_to_binary(Enum.reverse(acc))}
+      b, acc, _self when is_binary(b) -> {:ok, IO.iodata_to_binary(Enum.reverse([b | acc]))}
+      [h | t], acc, self ->
+        cond do
+          is_integer(h) and h >= 0 and h <= 255 -> self.(t, [<<h::8>> | acc], self)
+          is_binary(h) -> self.(t, [h | acc], self)
+          is_list(h) ->
+            case self.(h, [], self) do
+              {:ok, sub} -> self.(t, [sub | acc], self)
+              :badarg -> :badarg
+            end
+          true -> :badarg
+        end
+      _, _acc, _self -> :badarg
+    end
+    walk.(term, [], walk)
+  end
+  def flatten_iodata(_), do: :badarg
+
+  def eval_erl(text) do
+    {:ok, tokens, _} = :erl_scan.string(String.to_charlist(text <> "."))
+    {:ok, exprs} = :erl_parse.parse_exprs(tokens)
+    {:value, value, _} = :erl_eval.exprs(exprs, [])
+    value
+  end
+
+  def model(op, input, extra) do
+    case op do
+      "md5_1" ->
+        case flatten_iodata(input) do
+          {:ok, bin} -> {:ok, md5(bin)}
+          :badarg -> {:exception, :error, :badarg}
+        end
+      "hash_2" ->
+        case {hash_info(extra), flatten_iodata(input)} do
+          {{:ok, _}, {:ok, bin}} -> {:ok, elem(hash(extra, bin), 1)}
+          _ -> {:exception, :error, :badarg}
+        end
+      "hash_stream" ->
+        with {:ok, _} <- hash_info(extra) do
+          Enum.reduce_while(input, {:ok, <<>>}, fn ch, {:ok, acc} ->
+            case flatten_iodata(ch) do
+              {:ok, b} -> {:cont, {:ok, acc <> b}}
+              :badarg -> {:halt, :badarg}
+            end
+          end) |> case do
+            {:ok, all} -> {:ok, elem(hash(extra, all), 1)}
+            :badarg -> {:exception, :error, :badarg}
+          end
+        else
+          _ -> {:exception, :error, :badarg}
+        end
+      "hash_stream_branch" ->
+        {pre, a, b} = input
+        {:ok, p} = flatten_iodata(pre); {:ok, ba} = flatten_iodata(a); {:ok, bb} = flatten_iodata(b)
+        {:ok, d1} = hash(extra, p)
+        {:ok, da} = hash(extra, p <> ba)
+        {:ok, db} = hash(extra, p <> bb)
+        {:ok, {d1, da, db, da}}
+      "hash_stream_err" ->
+        {:exception, :error, :badarg}
+      "mac_4" ->
+        {type, sub, key_io} = extra
+        with {:ok, key} <- flatten_iodata(key_io),
+             {:ok, data} <- flatten_iodata(input) do
+          case type do
+            :hmac ->
+              case hmac(sub, key, data) do
+                {:ok, d} -> {:ok, d}
+                :badarg -> {:exception, :error, :badarg}
+              end
+            :cmac ->
+              clen = case sub do
+                :aes_128_cbc -> 16
+                :aes_192_cbc -> 24
+                :aes_256_cbc -> 32
+                _ -> -1
+              end
+              if byte_size(key) == clen, do: {:ok, cmac(key, data)}, else: {:exception, :error, :badarg}
+            _ -> {:exception, :error, :badarg}
+          end
+        else
+          _ -> {:exception, :error, :badarg}
+        end
+      "mac_stream" ->
+        {type, sub, key_io, out_len} = extra
+        with {:ok, key} <- flatten_iodata(key_io),
+             {:ok, data} <- Enum.reduce_while(input, {:ok, <<>>}, fn ch, {:ok, acc} ->
+               case flatten_iodata(ch) do
+                 {:ok, b} -> {:cont, {:ok, acc <> b}}
+                 :badarg -> {:halt, :badarg}
+               end
+             end),
+             {:ok, full} <- model("mac_4", data, {type, sub, key}) do
+          case out_len do
+            :full -> {:ok, full}
+            n when is_integer(n) and n >= 0 and n <= byte_size(full) -> {:ok, binary_part(full, 0, n)}
+            _ -> {:exception, :error, :badarg}
+          end
+        else
+          _ -> {:exception, :error, :badarg}
+        end
+      "mac_stream_err" ->
+        {:exception, :error, :badarg}
+      "pbkdf2_hmac_5" ->
+        {alg, salt, iter, dk_len} = extra
+        with {:ok, _} <- hash_info(alg),
+             true <- is_binary(input) and is_binary(salt) and is_integer(iter) and iter > 0 and is_integer(dk_len) and dk_len > 0 do
+          {:ok, pbkdf2_hmac(alg, input, salt, iter, dk_len)}
+        else
+          _ -> {:exception, :error, :badarg}
+        end
+      "hash_equals_2" ->
+        if is_binary(input) and is_binary(extra) and byte_size(input) == byte_size(extra) do
+          {:ok, input === extra}
+        else
+          {:exception, :error, :badarg}
+        end
+      "crypto_one_time_4" ->
+        {cipher, key, opts} = extra
+        crypto_one_time(false, cipher, key, <<>>, input, opts)
+      "crypto_one_time_5" ->
+        {cipher, key, iv, opts} = extra
+        crypto_one_time(true, cipher, key, iv, input, opts)
+      "aead_6" ->
+        {cipher, key, iv, aad, flag} = extra
+        aead_sim(cipher, key, iv, input, aad, nil, flag, false)
+      "aead_7" ->
+        {cipher, key, iv, aad, tol, flag} = extra
+        aead_sim(cipher, key, iv, input, aad, tol, flag, true)
+      "cipher_stream_3" ->
+        {cipher, key, opts} = extra
+        crypto_stream_sim(false, cipher, key, <<>>, opts, input)
+      "cipher_stream_4" ->
+        {cipher, key, iv, opts} = extra
+        crypto_stream_sim(true, cipher, key, iv, opts, input)
+      "cipher_stream_err" ->
+        {:exception, :error, :badarg}
+    end
+  end
+end
+
+[path] = System.argv()
+read = fn name -> JSON.decode!(File.read!(Path.join(path, name))) end
+cases = read.("cases.json")
+expected = Enum.map(cases, fn c ->
+  [op, _mode, off_text, inp_text, extra_text] = c["crypto_ops"]
+  offset = PureCrypto.eval_erl(off_text)
+  input = PureCrypto.eval_erl(inp_text)
+  extra = PureCrypto.eval_erl(extra_text)
+  outcome = PureCrypto.model(op, input, extra)
+  {:ok, {outcome, input, offset, extra, {:captured, input, offset, extra, <<5::3>>}}}
+end)
+
+for {vm, rows} <- [otp: read.("manifest.json")["expected"],
+                   atomvm: Enum.map(read.("actuals.json"), fn row ->
+                     "ok" = row["status"]
+                     row["value"]
+                   end)] do
+  true = length(rows) === length(expected)
+  failures = Enum.zip([cases, expected, rows]) |> Enum.filter(fn {_c, want, row} ->
+    :erlang.binary_to_term(Base.decode64!(row)) !== want
+  end)
+  if failures !== [], do: raise(inspect({vm, hd(failures)}, limit: 10))
+  IO.puts("#{vm}: #{length(rows)} independent crypto contracts")
+end
+"""
+
+
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = Path(__file__).with_name("validate.py")
 
@@ -5347,6 +6457,43 @@ class ValidationTests(unittest.TestCase):
                                      [c["tuple_ops"] for c in cases])
                     check = subprocess.run(["elixir", "-e", TUPLE_OPS_MODEL, str(output)],
                                            capture_output=True, text=True, timeout=30)
+                    self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_crypto_ops_and_replay(self):
+        self.assertNotIn(":crypto", CRYPTO_OPS_MODEL)
+        self.assertNotIn(":erlang.md5", CRYPTO_OPS_MODEL)
+        selected = [case for case in lean_runtime.cases() if "crypto_ops" in case]
+        self.assertEqual(len(selected), 335)
+        import validate
+        with tempfile.TemporaryDirectory() as td:
+            fake_cache = Path(td) / "CMakeCache.txt"
+            fake_cache.write_text("HAVE_PSA_CRYPTO:INTERNAL=\n")
+            self.assertEqual(validate.parse_cmake_cache(fake_cache).get("HAVE_PSA_CRYPTO", ""), "")
+            fake_cache.write_text("HAVE_PSA_CRYPTO:INTERNAL=1\n")
+            self.assertEqual(validate.parse_cmake_cache(fake_cache).get("HAVE_PSA_CRYPTO", ""), "1")
+        cache_text = (ROOT / "build/CMakeCache.txt").read_text()
+        has_psa = validate.parse_cmake_cache(ROOT / "build/CMakeCache.txt").get("HAVE_PSA_CRYPTO", "") in ("1", "ON", "TRUE")
+        expected_cases = lambda pool: (
+            pool if has_psa else [c for c in pool if not c.get("requires_psa_crypto")]
+        )
+        # Verify capability filtering omits PSA cases when HAVE_PSA_CRYPTO is off.
+        self.assertEqual(len([c for c in selected if not c.get("requires_psa_crypto")]), 174)
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source = work / "input.json"
+            for name, cases in [("all", selected), ("replay", selected[::-9])]:
+                with self.subTest(name=name):
+                    source.write_text(json.dumps(cases))
+                    output = work / name
+                    kept = expected_cases(cases)
+                    self.assertEqual(self.invoke(output, "--replay", source),
+                                     {"laws": 0, "passed": len(kept), "failed": 0,
+                                      "unverified": 0, "uncovered": 0})
+                    saved = json.loads((output / "cases.json").read_text())
+                    self.assertEqual([c["crypto_ops"] for c in saved],
+                                     [c["crypto_ops"] for c in kept])
+                    check = subprocess.run(["elixir", "-e", CRYPTO_OPS_MODEL, str(output)],
+                                           capture_output=True, text=True, timeout=60)
                     self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
 
     def test_queue_sequences_match_list_model_and_reordered_replay(self):
@@ -7863,7 +9010,7 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
 
     def test_remaining_behavioral_probes_have_independent_oracles(self):
-        self.assertEqual(len(lean_runtime.cases()), 19696)
+        self.assertEqual(len(lean_runtime.cases()), 20031)
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             source = work / "behavioral_oracles.json"

@@ -1037,24 +1037,56 @@ See [PLAN.md](PLAN.md#tuple-manipulation-nifs-erlang) for evidence and limits.
 full runtime corpus, full CLI/JIT matrices, complete older-host harness, Lean
 fixture laws and embedded/32-bit/float32 targets remain outside this batch.
 
+### Deterministic `crypto` APIs and `erlang:md5/1`
+
+- [x] Add 335 direct recipes (`174` non-PSA + `161` PSA-crypto gated on
+  `HAVE_PSA_CRYPTO`) covering 18 deterministic exports (`erlang:md5/1`,
+  `crypto:hash/2`, `hash_init/1`, `hash_update/2`, `hash_final/1`, `mac/4`,
+  `mac_init/3`, `mac_update/2`, `mac_final/1`, `mac_finalN/2`, `pbkdf2_hmac/5`,
+  `hash_equals/2`, `crypto_one_time/4,5`, `crypto_one_time_aead/6,7`,
+  `crypto_init/3,4`, `crypto_update/2`, `crypto_final/1`) via
+  `tools/test/lynx/crypto_ops.erl`, preserving all 19,696 preceding recipes
+  (total 20,031). Keep non-deterministic / key / signature / optional exports
+  excluded.
+- [x] Check `md5`..`sha512`, streaming hash cloning, HMAC (empty & long keys) and
+  AES-CMAC + `mac_finalN`, PBKDF2-HMAC, `hash_equals`, all 15 block/stream
+  ciphers (`ecb`/`cbc`/`cfb128`/`ctr`/`ofb`, `{padding, none}` & `pkcs_padding`),
+  all 7 AEAD ciphers (GCM, CCM 12-byte default tag, ChaCha20-Poly1305, tamper
+  `error`), `part_slice` refc sub-binaries, bit offsets `0..7`, and GC retention.
+- [x] Fix all seven runtime/stdlib compatibility defects (`erlang:md5/1` iodata &
+  `badarg`, `crypto:crypto_init/3` `?MODULE:` dispatch, `crypto_one_time`
+  multi-block ECB/OFB/padding/strict options, empty HMAC keys, `mac_finalN/2`
+  bounds, CCM 12-byte default tag & AEAD tag bounds + `crypto_final` invalid
+  padding tag, and `pbkdf2_hmac/5` zero iterations) across `erlang.erl`,
+  `crypto.erl`, and `otp_crypto.c`, with extended standalone regressions and a
+  `CHANGELOG.md` entry; preserve before-fix failure logs.
+- [x] Match 335/335 in interpreter and AArch64 precompiled modes, plus 142/142
+  in reordered JIT replay (`--jobs 4 --timeout 180`) covering all 17 ops and
+  all modes/algorithm families.
+- [x] Check complete observations against pure-Elixir `CRYPTO_OPS_MODEL` without
+  calling `:crypto` or `:erlang.md5`, validate cross-mode equality (`native=335`,
+  `jit=142`), and reject sixteen wrong-result controls.
+- [x] Match all 335 observer-only host controls on OTP `27.3.4.12`/`28.3.1`/
+  `29.1.3`; pass all 7 `test_crypto*` Erlang suites plus
+  `tests/libs/estdlib/test_crypto.erl` on those hosts and all three AtomVM
+  modes plus full `./build/tests/test-erlang` (`Success.`), alongside targeted
+  CLI checks (`Ran 4 tests in 138.366s -> OK`).
+
+See [PLAN.md](PLAN.md#deterministic-crypto-apis-and-erlangmd51) for evidence and
+limits. Non-deterministic/PK/KEM exports (`strong_rand_bytes/1`,
+`generate_key/2`, `compute_key/4`, `sign/4`, `verify/5`, `encapsulate_key/2`,
+`decapsulate_key/3`, `info_lib/0`), PBKDF2 iolist inputs, non-CBC `pkcs_padding`,
+post-final cipher state reuse, full runtime corpus, full CLI/JIT matrices,
+complete older-host harness, Lean fixture laws and embedded/32-bit/float32
+targets remain outside this batch.
+
 ## Remaining supported-behavior coverage gaps
 
 Audit of the current supported, deterministic runtime surface beyond completed
-batches (`erlang` integer/atom/float/tuple conversions, `string`, `base64` and
-`binary:match/2,3` are already covered above):
+batches (`erlang` integer/atom/float/tuple conversions & `md5/1`, `crypto`,
+`string`, `base64` and `binary:match/2,3` are already covered above):
 
-### 1. Deterministic `crypto` APIs and `erlang:md5/1`
-
-- [ ] Cover deterministic exports in `libs/estdlib/src/crypto.erl` and
-  `src/libAtomVM/otp_crypto.c` (0/27 `crypto` exports and 0 refs for
-  `erlang:md5/1`): `hash/2`, streaming `hash_init/1`/`hash_update/2`/
-  `hash_final/1`, `mac/4` and streaming MAC, `pbkdf2_hmac/5`, `hash_equals/2`,
-  `crypto_one_time/4,5`, `crypto_one_time_aead/6,7`, and
-  `crypto_init/3,4`/`crypto_update/2`/`crypto_final/1` (including iodata/bigint
-  validation edges). Keep non-deterministic key/random generation
-  (`strong_rand_bytes/1`, `generate_key/2`) excluded or capability-gated.
-
-### 2. Zero-coverage pure `estdlib` and C-NIF modules
+### 1. Zero-coverage pure `estdlib` and C-NIF modules
 
 - [ ] `filename` (0/9 exports): `basename/1,2`, `dirname/1`, `extension/1`,
   `join/1,2`, `rootname/1,2` and `split/1`.
@@ -1066,7 +1098,7 @@ batches (`erlang` integer/atom/float/tuple conversions, `string`, `base64` and
   `libm` ULP tolerance.
 - [ ] `zlib:compress/1` (0/1 export): roundtrip and invalid-input validation.
 
-### 3. Thinly covered modules without dedicated batches or oracles
+### 2. Thinly covered modules without dedicated batches or oracles
 
 - [ ] `maps`: remaining 6/34 unreferenced exports (`new/0`, `values/1`,
   `update_with/3,4`, `with/2` and `without/2`).
