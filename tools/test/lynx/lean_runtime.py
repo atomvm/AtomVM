@@ -5521,6 +5521,235 @@ def cases():
     b64_probe("encode_1", "<<>>", mode="bit_slice", offset=3)
     b64_probe("decode_1", "<<>>", mode="bit_slice", offset=3)
 
+    # binary:match/2,3 (nif_binary_match): single/multi-pattern precedence,
+    # {scope,{Start,Len}}, improper option tails, sub-binaries & bit offsets 0..7.
+    bm_seen = set()
+
+    def bm_probe(op, inp_text, extra_text="unused", mode="copy", offset=0):
+        expr = f"binary_match:observe({op},{mode},{offset},{inp_text},{extra_text})"
+        if expr in bm_seen:
+            return
+        bm_seen.add(expr)
+        selected.append({
+            "expression": expr,
+            "otp_extension": "binary_match",
+            "binary_match": [op, mode, str(offset), inp_text, extra_text],
+        })
+
+    # 1. Single-pattern match_2 & match_3 ([])
+    single_cases = [
+        ("<<>>", "<<\"a\">>"),
+        ("<<\"a\">>", "<<\"a\">>"),
+        ("<<\"a\">>", "<<\"b\">>"),
+        ("<<\"ab\">>", "<<\"abc\">>"),
+        ("<<\"aa\">>", "<<\"a\">>"),
+        ("<<\"aba\">>", "<<\"ab\">>"),
+        ("<<\"aaaaaa\">>", "<<\"aa\">>"),
+        ("<<\"zababcab\">>", "<<\"ab\">>"),
+        ("<<\"zababcab\">>", "<<\"xyz\">>"),
+        ("<<\"abcdef\">>", "<<\"a\">>"),
+        ("<<\"abcdef\">>", "<<\"cd\">>"),
+        ("<<\"abcdef\">>", "<<\"ef\">>"),
+        ("<<0,1,0,2,255,0>>", "<<0,2>>"),
+        ("<<0,1,0,2,255,0>>", "<<255,0>>"),
+        ("<<0,1,0,2,255,0>>", "<<0,3>>"),
+    ]
+    for subj, pat in single_cases:
+        pair = f"{{{subj},{pat}}}"
+        bm_probe("match_2", pair)
+        bm_probe("match_3", pair, "[]")
+
+    # Large refc seq_bin payloads ({0, 99} and {0, 255})
+    for end_b, pat, opts in [
+        (99, "<<0,1,2>>", "[]"),
+        (99, "<<50,51,52>>", "[{scope,{40,30}}]"),
+        (99, "<<97,98,99>>", "[{scope,{100,-10}}]"),
+        (99, "<<50,51>>", "[{scope,{0,40}}]"),
+        (255, "<<0,1,2>>", "[]"),
+        (255, "[<<128,129>>,<<127,128,129>>]", "[{scope,{120,20}}]"),
+        (255, "<<253,254,255>>", "[{scope,{256,-5}}]"),
+        (255, "<<10,20>>", "[]"),
+    ]:
+        spec = f"{{{{0,{end_b}}},{pat}}}"
+        if opts == "[]":
+            bm_probe("match_2", spec, mode="seq_bin")
+        bm_probe("match_3", spec, opts, mode="seq_bin")
+
+    # 2. Multi-pattern overlap & tie-breaking precedence
+    multi_cases = [
+        ("<<\"aa\">>", "[<<\"a\">>,<<\"aa\">>]"),
+        ("<<\"aa\">>", "[<<\"aa\">>,<<\"a\">>]"),
+        ("<<\"aba\">>", "[<<\"a\">>,<<\"ab\">>]"),
+        ("<<\"aba\">>", "[<<\"ab\">>,<<\"a\">>]"),
+        ("<<\"ababa\">>", "[<<\"ba\">>,<<\"aba\">>]"),
+        ("<<\"xababc\">>", "[<<\"babc\">>,<<\"ab\">>]"),
+        ("<<\"xababc\">>", "[<<\"ab\">>,<<\"abc\">>]"),
+        ("<<\"xabc\">>", "[<<\"ab\">>,<<\"abc\">>,<<\"a\">>]"),
+        ("<<\"xabc\">>", "[<<\"a\">>,<<\"abc\">>,<<\"ab\">>]"),
+        ("<<\"aaaa\">>", "[<<\"aa\">>,<<\"aaa\">>,<<\"aaaa\">>]"),
+        ("<<\"aaaa\">>", "[<<\"aaa\">>,<<\"aaaa\">>,<<\"aa\">>]"),
+        ("<<\"aaaaab\">>", "[<<\"a\">>,<<\"aa\">>,<<\"aaa\">>,<<\"aaaa\">>,<<\"aaaaab\">>]"),
+        ("<<\"aaab\">>", "[<<\"aaac\">>,<<\"ab\">>,<<\"aa\">>]"),
+        ("<<\"ushers\">>", "[<<\"he\">>,<<\"she\">>,<<\"his\">>,<<\"hers\">>]"),
+        ("<<\"ushers\">>", "[<<\"hers\">>,<<\"his\">>,<<\"she\">>,<<\"he\">>]"),
+        ("<<\"abc\">>", "[<<\"b\">>,<<\"b\">>,<<\"bc\">>]"),
+        ("<<\"a\">>", "[<<\"a\">>]"),
+        ("<<\"a\">>", "[<<\"b\">>,<<\"c\">>]"),
+        ("<<>>", "[<<\"a\">>]"),
+        ("<<0,1,0,2,255,0>>", "[<<2,255>>,<<0,2,255>>]"),
+    ]
+    for subj, pats in multi_cases:
+        pair = f"{{{subj},{pats}}}"
+        bm_probe("match_2", pair)
+        bm_probe("match_3", pair, "[]")
+
+    # 3. {scope, {Start, Len}} valid boundaries, negative lengths, multi-scope & improper tails
+    scope_cases = [
+        ("<<>>", "<<\"a\">>", "[{scope,{0,0}}]"),
+        ("<<\"a\">>", "<<\"a\">>", "[{scope,{0,0}}]"),
+        ("<<\"a\">>", "<<\"a\">>", "[{scope,{1,0}}]"),
+        ("<<\"a\">>", "<<\"a\">>", "[{scope,{0,1}}]"),
+        ("<<\"bab\">>", "<<\"b\">>", "[{scope,{1,0}}]"),
+        ("<<\"bab\">>", "<<\"b\">>", "[{scope,{1,2}}]"),
+        ("<<\"bab\">>", "<<\"b\">>", "[{scope,{1,-1}}]"),
+        ("<<\"abc\">>", "<<\"a\">>", "[{scope,{0,0}}]"),
+        ("<<\"abc\">>", "<<\"c\">>", "[{scope,{3,0}}]"),
+        ("<<\"abc\">>", "<<\"c\">>", "[{scope,{3,-1}}]"),
+        ("<<\"abc\">>", "<<\"b\">>", "[{scope,{3,-2}}]"),
+        ("<<\"abc\">>", "<<\"a\">>", "[{scope,{3,-3}}]"),
+        ("<<\"abc\">>", "<<\"b\">>", "[{scope,{1,-1}}]"),
+        ("<<\"abc\">>", "<<\"a\">>", "[{scope,{1,-1}}]"),
+        ("<<\"abc\">>", "<<\"ab\">>", "[{scope,{1,2}}]"),
+        ("<<\"abc\">>", "<<\"bc\">>", "[{scope,{1,2}}]"),
+        ("<<\"abc\">>", "<<\"bc\">>", "[{scope,{2,-2}}]"),
+        ("<<\"abcdef\">>", "<<\"cd\">>", "[{scope,{0,3}}]"),
+        ("<<\"abcdef\">>", "<<\"cd\">>", "[{scope,{3,3}}]"),
+        ("<<\"abcdef\">>", "<<\"cd\">>", "[{scope,{2,2}}]"),
+        ("<<\"abcdef\">>", "<<\"cd\">>", "[{scope,{1,3}}]"),
+        ("<<\"abcdef\">>", "<<\"cd\">>", "[{scope,{2,1}}]"),
+        ("<<\"abcdef\">>", "<<\"cd\">>", "[{scope,{4,-2}}]"),
+        ("<<\"abcdef\">>", "<<\"cd\">>", "[{scope,{3,-2}}]"),
+        ("<<\"abcdef\">>", "<<\"cd\">>", "[{scope,{4,-1}}]"),
+        ("<<\"abcd\">>", "<<\"abc\">>", "[{scope,{0,2}}]"),
+        ("<<\"abcd\">>", "[<<\"abc\">>,<<\"bc\">>]", "[{scope,{1,2}}]"),
+        ("<<\"abcd\">>", "[<<\"abc\">>,<<\"ab\">>]", "[{scope,{0,2}}]"),
+        ("<<\"zababcab\">>", "<<\"ab\">>", "[{scope,{0,3}},{scope,{3,3}}]"),
+        ("<<\"zababcab\">>", "<<\"ab\">>", "[{scope,{3,3}},{scope,{0,3}}]"),
+        ("<<\"zababcab\">>", "<<\"ab\">>", "[{scope,{0,0}},{scope,{0,8}}]"),
+        ("<<\"zababcab\">>", "<<\"ab\">>", "[{scope,{0,8}},{scope,{0,0}}]"),
+        ("<<\"abc\">>", "<<\"a\">>", "[{scope,{0,0}},{scope,{3,0}}]"),
+        ("<<\"abc\">>", "<<\"c\">>", "[{scope,{0,0}},{scope,{3,-1}}]"),
+        ("<<\"zababcab\">>", "[<<\"ab\">>,<<\"abc\">>]", "[{scope,{0,5}}]"),
+        ("<<\"zababcab\">>", "[<<\"ab\">>,<<\"abc\">>]", "[{scope,{8,-5}}]"),
+        # Improper option tails (OTP-compatible: BEAM stops when tail is not cons)
+        ("<<\"a\">>", "<<\"a\">>", "[{scope,{1,0}}|badopt]"),
+        ("<<\"abc\">>", "<<\"b\">>", "[{scope,{0,3}}|tail]"),
+    ]
+    for subj, pat, opts in scope_cases:
+        bm_probe("match_3", f"{{{subj},{pat}}}", opts)
+
+    # Invalid scopes & out-of-bounds combinations
+    bad_scopes = [
+        ("<<>>", "<<\"a\">>", "[{scope,{0,1}}]"),
+        ("<<>>", "<<\"a\">>", "[{scope,{0,-1}}]"),
+        ("<<>>", "<<\"a\">>", "[{scope,{1,0}}]"),
+        ("<<>>", "<<\"a\">>", "[{scope,{-1,0}}]"),
+        ("<<\"a\">>", "<<\"a\">>", "[{scope,{0,2}}]"),
+        ("<<\"a\">>", "<<\"a\">>", "[{scope,{0,-1}}]"),
+        ("<<\"a\">>", "<<\"a\">>", "[{scope,{-1,1}}]"),
+        ("<<\"abc\">>", "<<\"a\">>", "[{scope,{0,4}}]"),
+        ("<<\"abc\">>", "<<\"a\">>", "[{scope,{3,-4}}]"),
+        ("<<\"abc\">>", "<<\"a\">>", "[{scope,{4,-1}}]"),
+        ("<<\"abc\">>", "<<\"a\">>", "[{scope,{4,-2}}]"),
+        ("<<\"abc\">>", "<<\"a\">>", "[{scope,{4,0}}]"),
+        ("<<\"abc\">>", "<<\"a\">>", "[{scope,{-1,2}}]"),
+        ("<<\"abc\">>", "<<\"a\">>", "[{scope,{2,-3}}]"),
+        ("<<\"zababcab\">>", "<<\"ab\">>", "[{scope,{0,99}},{scope,{0,3}}]"),
+        ("<<\"zababcab\">>", "<<\"ab\">>", "[{scope,{0,3}},{scope,{0,99}}]"),
+        ("<<\"zababcab\">>", "<<\"ab\">>", "[{scope,{0,-1}},{scope,{3,3}}]"),
+        ("<<\"zababcab\">>", "<<\"ab\">>", "[{scope,not_tuple},{scope,{3,3}}]"),
+        ("<<\"abc\">>", "<<\"b\">>", "[{scope,{0,99}}|tail]"),
+        ("<<\"abc\">>", "<<\"b\">>", "[bad|tail]"),
+        ("<<\"abc\">>", "<<\"b\">>", "[{scope,{0,1}},bad|tail]"),
+        ("<<\"abc\">>", "<<\"a\">>", f"[{{scope,{{1 bsl 58,-(1 bsl 58)}}}}]"),
+        ("<<\"abc\">>", "<<\"a\">>", f"[{{scope,{{2,1 bsl 58}}}}]"),
+        ("<<\"abc\">>", "<<\"b\">>", f"[{{scope,{{1 bsl 64,0}}}}]"),
+        ("<<\"abc\">>", "<<\"b\">>", f"[{{scope,{{0,1 bsl 64}}}}]"),
+        ("<<\"abc\">>", "<<\"b\">>", f"[{{scope,{{0,-(1 bsl 64)}}}}]"),
+        ("<<\"abc\">>", "<<\"b\">>", f"[{{scope,{{-(1 bsl 64),1}}}}]"),
+        ("<<\"abc\">>", "<<\"b\">>", "[{scope,{1,(1 bsl 63)-1}}]"),
+        ("<<\"abc\">>", "<<\"b\">>", "[{scope,{1,-(1 bsl 63)}}]"),
+        ("<<\"abc\">>", "<<\"b\">>", "[{scope,{(1 bsl 63)-1,-((1 bsl 63)-1)}}]"),
+        ("<<\"abc\">>", "<<\"b\">>", "[{scope,{0.0,1}}]"),
+        ("<<\"abc\">>", "<<\"b\">>", "[{scope,{0,1.0}}]"),
+        ("<<\"abc\">>", "<<\"b\">>", "[{scope,{a,1}}]"),
+        ("<<\"abc\">>", "<<\"b\">>", "[{scope,{0,b}}]"),
+    ]
+    for subj, pat, opts in bad_scopes:
+        bm_probe("match_3", f"{{{subj},{pat}}}", opts)
+
+    # 4. Invalid subjects, patterns & options
+    bad_subj_pat = [
+        ("foo", "<<\"a\">>"),
+        ("\"abc\"", "<<\"a\">>"),
+        ("123", "<<\"a\">>"),
+        ("{}", "<<\"a\">>"),
+        ("<<1:1>>", "<<\"a\">>"),
+        ("<<\"abc\",1:1>>", "<<\"a\">>"),
+        ("<<>>", "<<>>"),
+        ("<<>>", "[]"),
+        ("<<>>", "[<<>>]"),
+        ("<<>>", "not_bin"),
+        ("<<\"a\">>", "<<>>"),
+        ("<<\"a\">>", "[]"),
+        ("<<\"a\">>", "[<<>>]"),
+        ("<<\"abc\">>", "[<<\"a\">>,<<>>]"),
+        ("<<\"a\">>", "not_bin"),
+        ("<<\"abc\">>", "\"a\""),
+        ("<<\"abc\">>", "[\"a\"]"),
+        ("<<\"abc\">>", "[<<\"a\">>,foo]"),
+        ("<<\"a\">>", "[<<\"a\">>|<<\"a\">>]"),
+        ("<<\"abc\">>", "[<<\"a\">>|<<\"b\">>]"),
+        ("<<\"abc\">>", "<<1:1>>"),
+        ("<<\"abc\">>", "[<<\"a\">>,<<1:1>>]"),
+    ]
+    for subj, pat in bad_subj_pat:
+        pair = f"{{{subj},{pat}}}"
+        bm_probe("match_2", pair)
+        bm_probe("match_3", pair, "[]")
+
+    bad_opts = [
+        "not_list", "{scope,{0,1}}", "[global]", "[trim]", "[{}]",
+        "[{other,{0,1}}]", "[{scope,not_tuple}]", "[{scope,{0}}]",
+        "[{scope,{0,1,2}}]", "[{scope,{0,1},extra}]",
+        "[{scope,{1,0}},badopt]",
+    ]
+    for opts in bad_opts:
+        bm_probe("match_3", "{<<\"abc\">>,<<\"b\">>}", opts)
+    bm_probe("match_3", "{<<>>,<<\"a\">>}", "not_list")
+    bm_probe("match_3", "{<<>>,<<\"a\">>}", "[badopt]")
+
+    # 5. Non-zero byte-offset refc sub-binaries (part_slice) & bit-slices (0..7)
+    for subj, pat, opts in [
+        ("<<\"zababcab\">>", "<<\"ab\">>", "[]"),
+        ("<<\"zababcab\">>", "[<<\"ab\">>,<<\"abc\">>]", "[{scope,{0,5}}]"),
+        ("<<\"zababcab\">>", "[<<\"ab\">>,<<\"abc\">>]", "[{scope,{8,-5}}]"),
+        ("<<\"zababcab\">>", "<<\"xyz\">>", "[]"),
+        ("<<>>", "<<\"a\">>", "[]"),
+    ]:
+        pair = f"{{{subj},{pat}}}"
+        if opts == "[]":
+            bm_probe("match_2", pair, mode="part_slice")
+        bm_probe("match_3", pair, opts, mode="part_slice")
+
+    for off in range(8):
+        bm_probe("match_2", "{<<\"zababc\">>,<<\"ab\">>}", mode="bit_slice", offset=off)
+        bm_probe("match_2", "{<<\"zababc\">>,[<<\"ab\">>,<<\"abc\">>]}", mode="bit_slice", offset=off)
+        bm_probe("match_2", "{<<\"zababc\">>,<<\"xyz\">>}", mode="bit_slice", offset=off)
+        bm_probe("match_3", "{<<\"zababc\">>,[<<\"ab\">>,<<\"abc\">>]}", "[{scope,{3,3}}]", mode="bit_slice", offset=off)
+        bm_probe("match_3", "{<<\"zababc\">>,[<<\"ab\">>,<<\"abc\">>]}", "[{scope,{6,-4}}]", mode="bit_slice", offset=off)
+    bm_probe("match_2", "{<<>>,<<\"a\">>}", mode="bit_slice", offset=3)
+
     return selected
 
 

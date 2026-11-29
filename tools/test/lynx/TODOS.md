@@ -973,21 +973,42 @@ uniform `error:badarg` vs OTP internal error reasons, `mime_decode*` omissions,
 full runtime corpus, full CLI/JIT matrices, complete older-host harness, Lean
 fixture laws and embedded/32-bit/float32 targets remain outside this batch.
 
+### Binary matching (`binary:match/2,3`)
+
+- [x] Add 259 direct recipes for `binary:match/2,3` (`nif_binary_match` in
+  `src/libAtomVM/nifs.c`) via `tools/test/lynx/binary_match.erl`, preserving
+  all 19,152 preceding recipes (total 19,411).
+- [x] Check earliest/longest multi-pattern overlap precedence in both pattern
+  orders, prefix chains and failure-link traps, `{scope, {Start, Len}}`
+  (positive, negative, zero-width, multiple scopes, and out-of-bounds/64-bit
+  bounds), OTP-compatible improper option tails, invalid/empty/improper
+  patterns, partial bitstrings, `part_slice` refc sub-binaries, `99`/`256`-byte
+  `seq_bin` subjects, bit offsets `0..7`, and GC retention, with zero runtime
+  defects.
+- [x] Match 259/259 in interpreter and AArch64 precompiled modes, plus 104/104
+  in reordered JIT replay (`--jobs 4 --timeout 180`) covering `match_2` and
+  `match_3`, all 4 modes (`copy`/`part_slice`/`seq_bin`/`bit_slice` `0..7`),
+  overlap tie-breaking, scope edge cases, improper tails, and invalid inputs.
+- [x] Check complete observations against pure-Elixir `BINARY_MATCH_MODEL`
+  without calling `:binary.match`, `:binary.matches`, `:binary.split`,
+  `:binary.replace`, `String.contains?`, or `Regex`, validate cross-mode
+  equality (`native=259`, `jit=104`) and reject sixteen wrong-result controls.
+- [x] Match all 259 observer-only host controls on OTP `27.3.4.12`/`28.3.1`/
+  `29.1.3`; pass `test_binary_match` on all three AtomVM modes alongside
+  targeted CLI checks (`Ran 4 tests in 198.774s -> OK`).
+
+See [PLAN.md](PLAN.md#binary-matching-binarymatch23) for evidence and limits.
+`binary:compile_pattern/1` compiled-pattern handles, `binary:matches/2,3`,
+full runtime corpus, full CLI/JIT matrices, complete older-host harness, Lean
+fixture laws and embedded/32-bit/float32 targets remain outside this batch.
+
 ## Remaining supported-behavior coverage gaps
 
 Audit of the current supported, deterministic runtime surface beyond completed
-batches (`erlang` integer/atom/float conversions, `string` and `base64` are
-already covered above):
+batches (`erlang` integer/atom/float conversions, `string`, `base64` and
+`binary:match/2,3` are already covered above):
 
-### 1. Binary matching (`binary:match/2,3`)
-
-- [ ] Cover `binary:match/2,3` (`nif_binary_match` in `src/libAtomVM/nifs.c`;
-  currently 1 ref, the last remaining uncovered `binary` C NIF).
-- [ ] Exercise `{scope, {Start, Len}}` (including negative lengths and bounds),
-  single vs pattern-list matching, earliest/longest overlap precedence, empty
-  patterns, invalid options, and bit-sliced binaries (`0..7`).
-
-### 2. Tuple manipulation NIFs (`erlang`: 6 C NIFs)
+### 1. Tuple manipulation NIFs (`erlang`: 6 C NIFs)
 
 - [ ] Cover `make_tuple/2`, `insert_element/3`, `delete_element/2`,
   `setelement/3`, `tuple_to_list/1` and `list_to_tuple/1` (`src/libAtomVM/nifs.c`;
@@ -996,7 +1017,7 @@ already covered above):
 - [ ] Exercise zero-element tuples, index bounds (`0`, `N + 1`, negative and
   bigint indices), improper lists, and boxed/sub-binary retention across GC.
 
-### 3. Deterministic `crypto` APIs and `erlang:md5/1`
+### 2. Deterministic `crypto` APIs and `erlang:md5/1`
 
 - [ ] Cover deterministic exports in `libs/estdlib/src/crypto.erl` and
   `src/libAtomVM/otp_crypto.c` (0/27 `crypto` exports and 0 refs for
@@ -1007,7 +1028,7 @@ already covered above):
   validation edges). Keep non-deterministic key/random generation
   (`strong_rand_bytes/1`, `generate_key/2`) excluded or capability-gated.
 
-### 4. Zero-coverage pure `estdlib` and C-NIF modules
+### 3. Zero-coverage pure `estdlib` and C-NIF modules
 
 - [ ] `filename` (0/9 exports): `basename/1,2`, `dirname/1`, `extension/1`,
   `join/1,2`, `rootname/1,2` and `split/1`.
@@ -1019,7 +1040,7 @@ already covered above):
   `libm` ULP tolerance.
 - [ ] `zlib:compress/1` (0/1 export): roundtrip and invalid-input validation.
 
-### 5. Thinly covered modules without dedicated batches or oracles
+### 4. Thinly covered modules without dedicated batches or oracles
 
 - [ ] `maps`: remaining 6/34 unreferenced exports (`new/0`, `values/1`,
   `update_with/3,4`, `with/2` and `without/2`).

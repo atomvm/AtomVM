@@ -4144,6 +4144,169 @@ for {vm, rows} <- [otp: read.("manifest.json")["expected"],
 end
 """
 
+# Pure-Elixir binary:match/2,3 model without calling :binary.match, :binary.matches,
+# :binary.split, :binary.replace, String.contains?, or Regex.
+BINARY_MATCH_MODEL = """
+[path] = System.argv()
+read = fn name -> JSON.decode!(File.read!(Path.join(path, name))) end
+eval_erl = fn text ->
+  {:ok, tokens, _} = :erl_scan.string(String.to_charlist(text <> "."))
+  {:ok, exprs} = :erl_parse.parse_exprs(tokens)
+  {:value, value, _} = :erl_eval.exprs(exprs, [])
+  value
+end
+
+to_bytes = fn term ->
+  if is_binary(term) and rem(bit_size(term), 8) == 0 do
+    {:ok, for(<<b::8 <- term>>, do: b)}
+  else
+    :badarg
+  end
+end
+
+validate_patterns = fn pat ->
+  if is_binary(pat) do
+    case to_bytes.(pat) do
+      {:ok, bs} when bs !== [] -> {:ok, [bs]}
+      _ -> :badarg
+    end
+  else
+    if is_list(pat) and pat !== [] do
+      walk = fn
+        [], acc, _self -> {:ok, Enum.reverse(acc)}
+        [h | t], acc, self when is_list(t) ->
+          case to_bytes.(h) do
+            {:ok, bs} when bs !== [] -> self.(t, [bs | acc], self)
+            _ -> :badarg
+          end
+        _, _acc, _self -> :badarg
+      end
+      walk.(pat, [], walk)
+    else
+      :badarg
+    end
+  end
+end
+
+normalize_scope = fn size, pos, len ->
+  if is_integer(pos) and is_integer(len) do
+    {p, l} = if len < 0, do: {pos + len, -len}, else: {pos, len}
+    if p >= 0 and p <= size and p + l <= size, do: {:ok, p, l}, else: :badarg
+  else
+    :badarg
+  end
+end
+
+parse_opts = fn opts, size ->
+  if not is_list(opts) do
+    :badarg
+  else
+    walk = fn
+      [h | t], _scope, self ->
+        case h do
+          {:scope, {pos, len}} ->
+            case normalize_scope.(size, pos, len) do
+              {:ok, p, l} ->
+                if is_list(t), do: self.(t, {p, l}, self), else: {:ok, {p, l}}
+              :badarg -> :badarg
+            end
+          _ -> :badarg
+        end
+      _, scope, _self -> {:ok, scope}
+    end
+    walk.(opts, {0, size}, walk)
+  end
+end
+
+has_prefix = fn
+  _hay, [], _self -> true
+  [h | ht], [p | pt], self when h === p -> self.(ht, pt, self)
+  _, _, _self -> false
+end
+
+find_pat = fn window_bytes, scope_pos, pat_bytes ->
+  plen = length(pat_bytes)
+  wlen = length(window_bytes)
+  if plen > wlen do
+    :nomatch
+  else
+    scan = fn
+      [], _idx, _rem_len, _self -> :nomatch
+      cur, idx, rem_len, self ->
+        if rem_len < plen do
+          :nomatch
+        else
+          if has_prefix.(cur, pat_bytes, has_prefix) do
+            {scope_pos + idx, plen}
+          else
+            [_ | tail] = cur
+            self.(tail, idx + 1, rem_len - 1, self)
+          end
+        end
+    end
+    scan.(window_bytes, 0, wlen, scan)
+  end
+end
+
+pick_best = fn a, b ->
+  case {a, b} do
+    {x, :nomatch} -> x
+    {:nomatch, y} -> y
+    {{p1, l1}, {p2, l2}} ->
+      cond do
+        p2 < p1 -> {p2, l2}
+        p2 == p1 and l2 > l1 -> {p2, l2}
+        true -> {p1, l1}
+      end
+  end
+end
+
+match_model = fn subject, pattern, opts ->
+  with {:ok, sbytes} <- to_bytes.(subject),
+       {:ok, {spos, slen}} <- parse_opts.(opts, length(sbytes)),
+       {:ok, pats} <- validate_patterns.(pattern) do
+    window = sbytes |> Enum.drop(spos) |> Enum.take(slen)
+    best = Enum.reduce(pats, :nomatch, fn pat_bytes, acc ->
+      pick_best.(acc, find_pat.(window, spos, pat_bytes))
+    end)
+    {:ok, best}
+  else
+    _ -> {:exception, :error, :badarg}
+  end
+end
+
+cases = read.("cases.json")
+expected = Enum.map(cases, fn c ->
+  [op, mode, off_text, inp_text, extra_text] = c["binary_match"]
+  offset = eval_erl.(off_text)
+  raw_in = eval_erl.(inp_text)
+  {subject, pattern} = case mode do
+    "seq_bin" ->
+      {{s, e}, pat} = raw_in
+      subj = if s > e, do: <<>>, else: (for x <- s..e, into: <<>>, do: <<Bitwise.band(x, 255)::8>>)
+      {subj, pat}
+    _ -> raw_in
+  end
+  extra = eval_erl.(extra_text)
+  opts = if op == "match_3", do: extra, else: []
+  outcome = match_model.(subject, pattern, opts)
+  {:ok, {outcome, subject, pattern, offset, extra, {:captured, subject, pattern, offset, extra, <<5::3>>}}}
+end)
+
+for {vm, rows} <- [otp: read.("manifest.json")["expected"],
+                   atomvm: Enum.map(read.("actuals.json"), fn row ->
+                     "ok" = row["status"]
+                     row["value"]
+                   end)] do
+  true = length(rows) === length(expected)
+  failures = Enum.zip([cases, expected, rows]) |> Enum.filter(fn {_c, want, row} ->
+    :erlang.binary_to_term(Base.decode64!(row)) !== want
+  end)
+  if failures !== [], do: raise(inspect({vm, failures}, limit: 10))
+  IO.puts("#{vm}: #{length(rows)} independent binary match contracts")
+end
+"""
+
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = Path(__file__).with_name("validate.py")
@@ -4998,6 +5161,26 @@ class ValidationTests(unittest.TestCase):
                     self.assertEqual([c["base64_ops"] for c in saved],
                                      [c["base64_ops"] for c in cases])
                     check = subprocess.run(["elixir", "-e", BASE64_MODEL, str(output)],
+                                           capture_output=True, text=True, timeout=30)
+                    self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_binary_match_and_replay(self):
+        selected = [case for case in lean_runtime.cases() if "binary_match" in case]
+        self.assertEqual(len(selected), 259)
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source = work / "input.json"
+            for name, cases in [("all", selected), ("replay", selected[::-7])]:
+                with self.subTest(name=name):
+                    source.write_text(json.dumps(cases))
+                    output = work / name
+                    self.assertEqual(self.invoke(output, "--replay", source),
+                                     {"laws": 0, "passed": len(cases), "failed": 0,
+                                      "unverified": 0, "uncovered": 0})
+                    saved = json.loads((output / "cases.json").read_text())
+                    self.assertEqual([c["binary_match"] for c in saved],
+                                     [c["binary_match"] for c in cases])
+                    check = subprocess.run(["elixir", "-e", BINARY_MATCH_MODEL, str(output)],
                                            capture_output=True, text=True, timeout=30)
                     self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
 
@@ -7515,7 +7698,7 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
 
     def test_remaining_behavioral_probes_have_independent_oracles(self):
-        self.assertEqual(len(lean_runtime.cases()), 19152)
+        self.assertEqual(len(lean_runtime.cases()), 19411)
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             source = work / "behavioral_oracles.json"

@@ -430,6 +430,18 @@ exposed trailing-`=` padding length and validation defects in `base64_decode`
 in `tests/erlang_tests/test_base64.erl`; see the batch notes for results and
 limits.
 
+The [Binary matching batch](PLAN.md#binary-matching-binarymatch23) adds 259
+recipes for `binary:match/2,3` (`nif_binary_match` in `src/libAtomVM/nifs.c`)
+via standalone helper `binary_match:observe/5`, bringing the corpus to 19,411.
+Independent pure-Elixir byte-list, improper-option-tail, scope-normalization,
+and earliest/longest pattern search expectations check single and multi-pattern
+overlap precedence, positive/negative/zero/multiple scopes, improper tails,
+64-bit/bigint bounds, `part_slice` refc sub-binaries, `99`/`256`-byte `seq_bin`
+subjects, bit offsets 0–7, invalid/empty/improper patterns and GC retention,
+with zero runtime discrepancies (`binary:compile_pattern/1` and
+`binary:matches/2,3` remain excluded); see the batch notes for results and
+limits.
+
 Seed `20261113` matches all 1,000 mixed cases against OTP 29 in both host
 interpreter and aarch64 precompiled execution, including 112 binary sequences
 with 3,497 operations. There are zero failures or unverified references. Thirteen

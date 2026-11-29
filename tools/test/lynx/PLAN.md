@@ -16,7 +16,7 @@ runner semantics in [README.md](README.md).
   latest upstream refresh below.
 - `fixtures.py` selects 2,351 calls with metadata for all 203 exports in 13
   translation-fixture modules. This is direct-call coverage, not branch coverage.
-- `lean_runtime.py` selects 19,152 public-behavior recipes inspired by Lean tests
+- `lean_runtime.py` selects 19,411 public-behavior recipes inspired by Lean tests
   and upstream examples (`377` of `478` Lean test sites across all 28 files). Source
   attribution is not an assertion of theorem premises or proof coverage.
 - `--lynx` freshly checks nine fixture laws. Nineteen finite instances require
@@ -41,6 +41,58 @@ and `Modules/PersistentTerm.lean`. New model files do not imply runtime support:
 `persistent_term` remains an observed API gap. Local `erlang:exit_signal/2` is
 implemented with the separate regression and differential batch below.
 Fixture validation does not establish complete runtime-model support.
+
+## Binary matching (`binary:match/2,3`)
+
+Add 259 direct recipes for `binary:match/2,3` (`nif_binary_match` in
+`src/libAtomVM/nifs.c`) via standalone helper `binary_match:observe/5`,
+preserving all 19,152 preceding recipes and metadata; total 19,411. Fixture
+counts and Lean attribution are unchanged; no runtime or stdlib edits, no new
+`expected_failures.json` entries, and no new APIs or Lean proofs are added.
+
+- Check `binary:match/2` and `binary:match/3` across empty subjects, single
+  patterns (`1..3` bytes, embedded NUL/high bytes, repeated substrings, pattern
+  longer than subject, nomatch), and `99`/`256`-byte refc subjects (`seq_bin`).
+- Check multi-pattern overlap and tie-breaking precedence in both pattern
+  orders: earliest start wins (`<<"xababc">>`, `<<"ababa">>`), longest match
+  wins at equal start (`<<"aa">>`, `<<"aba">>`, `<<"xabc">>`, `<<"aaaa">>`),
+  prefix chains (`<<"aaaaab">>`), Aho-Corasick failure-link traps
+  (`<<"ushers">>`, `<<"aaab">>`), and duplicate patterns.
+- Check `{scope, {Start, Len}}` boundaries (zero-width `{0,0}`/`{Size,0}`,
+  positive scopes, half-cut matches, negative lengths `{3,-1}`..`{6,-4}`,
+  multiple scopes last-wins with prior invalid-scope rejection), OTP-compatible
+  improper option tails (`[{scope,{0,3}}|tail]`), out-of-bounds and 64-bit/bigint
+  bounds (`(1 bsl 58)`, `±(1 bsl 63)`, `±(1 bsl 64)`), invalid/empty/improper
+  patterns, partial bitstrings, non-zero byte-offset refc sub-binaries
+  (`part_slice`), bit-sliced subjects/patterns (`bit_slice` offsets `0..7`), and
+  explicit GC retention.
+- `BINARY_MATCH_MODEL` implements exact byte-list extraction, proper-pattern-list
+  validation, OTP improper-tail option walking, scope normalization, and
+  earliest/longest multi-pattern search directly in pure Elixir without calling
+  `:binary.match`, `:binary.matches`, `:binary.split`, `:binary.replace`,
+  `String.contains?`, or `Regex`, checking complete observations on both VMs.
+
+Interpreter and AArch64 precompiled runs each match 259/259 against OTP.
+Reordered on-demand JIT replay (with `--jobs 4 --timeout 180`) matches
+104/104, covering `match_2` and `match_3`, all four modes (`copy`, `part_slice`,
+`seq_bin`, `bit_slice` offsets `0..7`), overlap tie-breaking, positive/negative/
+zero/multiple scopes, improper-tail options, and invalid inputs, with zero
+failures or unverified cases. Pure-Elixir `BINARY_MATCH_MODEL` contracts pass on
+all three VMs (`259/259` interpreter, `259/259` precompiled, `104/104` JIT),
+complete native and JIT observations equal interpreter results, and sixteen
+local wrong-result controls are rejected. Observer-only host controls match all
+259 OTP reference observations on OTP `27.3.4.12`, `28.3.1`, and `29.1.3`.
+`test_binary_match` passes on all three AtomVM modes, and targeted CLI tests
+(`test_binary_match_and_replay`, `test_base64_ops_and_replay`,
+`test_expected_failures_manifest_and_strict_checking`, and
+`test_remaining_behavioral_probes_have_independent_oracles`) pass
+(`Ran 4 tests in 198.774s -> OK`).
+
+Inputs, sources, manifests, results, reproducible checks and source hashes are
+saved under `.amp/in/artifacts/lynx-binary-match/`. `binary:compile_pattern/1`
+compiled-pattern handles, `binary:matches/2,3`, the full runtime corpus, full
+CLI/JIT matrices, complete older-host harness, Lean fixture laws and
+embedded/32-bit/float32 targets remain outside this batch.
 
 ## Base64 (`base64`)
 
