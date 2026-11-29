@@ -6691,18 +6691,22 @@ static term base64_decode(Context *ctx, int argc, term argv[], bool return_binar
         RAISE_ERROR(BADARG_ATOM);
     }
 
-    // count explicit '=' padding characters at the end of the input
+    // count explicit '=' padding characters at the end of the input (at most 2)
     size_t explicit_pad = 0;
     if (src_pos[src_size - 1] == '=') {
-        explicit_pad = (src_pos[src_size - 2] == '=') ? 2 : 1;
+        explicit_pad = (src_size >= 2 && src_pos[src_size - 2] == '=') ? 2 : 1;
     }
-    // total logical padding: explicit '=' chars, or inferred from unpadded length
-    size_t pad = explicit_pad;
-    if (pad == 0 && src_size % 4 != 0) {
-        pad = 4 - (src_size % 4);
+    size_t n = src_size - explicit_pad;
+    size_t rem = n % 4;
+    // rem == 1 is never valid base64; rem == 0 forbids any trailing '=';
+    // rem == 3 allows at most one trailing '='; require_padding requires length % 4 == 0
+    if (rem == 1 || (rem == 0 && explicit_pad != 0)
+        || (rem == 3 && explicit_pad > 1)
+        || (require_padding && src_size % 4 != 0)) {
+        free(src_buf);
+        RAISE_ERROR(BADARG_ATOM);
     }
-    // decoded size: round up to the next group of 4, decode 3 bytes per group, subtract pad
-    size_t dst_size = ((src_size + 3) / 4) * 3 - pad;
+    size_t dst_size = (n / 4) * 3 + (rem == 0 ? 0 : rem - 1);
     size_t heap_free = return_binary ? term_binary_heap_size(dst_size)
                                      : 2 * dst_size;
     if (UNLIKELY(memory_ensure_free_with_roots(ctx, heap_free, 1, &src, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
@@ -6726,7 +6730,6 @@ static term base64_decode(Context *ctx, int argc, term argv[], bool return_binar
         src_pos = (uint8_t *) term_binary_data(src);
     }
     // iterate over real (non-'=') source characters only
-    size_t n = src_size - explicit_pad;
     for (size_t i = 0; i < n; ++i) {
         uint8_t octet = urlsafe ? find_index_urlsafe(src_pos[i]) : find_index(src_pos[i]);
         if (octet == NOT_FOUND) {
@@ -6740,14 +6743,14 @@ static term base64_decode(Context *ctx, int argc, term argv[], bool return_binar
                 break;
             case 1:
                 *dst_pos |= octet >> 4;
-                if ((pad != 2) || i < n - 1) {
+                if (i < n - 1) {
                     dst_pos++;
                     *dst_pos = (octet & 0x0F) << 4;
                 }
                 break;
             case 2:
                 *dst_pos |= (octet & 0xFC) >> 2;
-                if ((pad != 1) || i < n - 1) {
+                if (i < n - 1) {
                     dst_pos++;
                     *dst_pos = (octet & 0x03) << 6;
                 }
