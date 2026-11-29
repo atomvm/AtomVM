@@ -421,3 +421,45 @@ def cases():
     })
     # Preserve first occurrence order while avoiding duplicate boundary calls.
     return list({entry["expression"]: entry for entry in selected}.values())
+
+
+def estdlib_proof_cases():
+    """Finite runtime instances of the formal laws verified for AtomVM estdlib."""
+    selected = []
+
+    def add(function, *args, setup="", assert_true=False):
+        joined = ", ".join(args)
+        selected.append({
+            "fixture": ["estdlib_laws", function, len(args)],
+            "expression": f"{setup}estdlib_laws:{function}({joined})",
+            **({"assert_true": True} if assert_true else {}),
+        })
+
+    for y, m, d in [("0", "1", "1"), ("1970", "1", "1"), ("2024", "2", "29"), ("9999", "12", "31")]:
+        add("date_valid_requires", y, m, d)
+        for fn in (
+            "date_to_gregorian_days_tuple_ensures",
+            "day_of_the_week_tuple_ensures",
+            "day_of_the_week_range_ensures",
+        ):
+            add(fn, y, m, d, setup=f"true=estdlib_laws:date_valid_requires({y},{m},{d}), ", assert_true=True)
+    add("date_valid_requires", "-1", "1", "1")
+    add("date_valid_requires", "2024", "13", "1")
+
+    for y, m, d, h, mi, s in [("0", "1", "1", "0", "0", "0"), ("2024", "12", "31", "23", "59", "58")]:
+        add("datetime_step_requires", y, m, d, h, mi, s)
+        add(
+            "datetime_seconds_step_ensures", y, m, d, h, mi, s,
+            setup=f"true=estdlib_laws:datetime_step_requires({y},{m},{d},{h},{mi},{s}), ",
+            assert_true=True,
+        )
+    add("datetime_step_requires", "2024", "12", "31", "23", "59", "59")
+
+    add("queue_new_is_empty_ensures", assert_true=True)
+    for term in ["ok", "42", "<<1,2,3>>", "#{k => [1,2]}"]:
+        add("queue_in_out_singleton_ensures", term, assert_true=True)
+        add("queue_in_r_out_r_singleton_ensures", term, assert_true=True)
+        add("queue_peek_after_in_ensures", term, assert_true=True)
+    add("queue_reverse_involutive_ensures", "first", "{second, [1,2]}", assert_true=True)
+    add("queue_reverse_involutive_ensures", "#{a => 1}", "<<5:3>>", assert_true=True)
+    return selected

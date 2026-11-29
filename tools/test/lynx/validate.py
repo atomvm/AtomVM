@@ -22,7 +22,7 @@ from pathlib import Path
 
 # Keep local runs from leaving imported bytecode in the source checkout.
 sys.dont_write_bytecode = True
-from fixtures import cases
+from fixtures import cases, estdlib_proof_cases
 from generated import candidates, expression, generate
 import lean_runtime
 
@@ -34,10 +34,10 @@ class CommandTimeoutError(RuntimeError):
         self.timeout = timeout
 
 
-def command(argv, cwd, log, timeout=600):
+def command(argv, cwd, log, timeout=600, env=None):
     # Kill the whole group on timeout, including children started by Mix/Lake.
     with subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          text=True, start_new_session=True) as process:
+                          text=True, start_new_session=True, env=env) as process:
         try:
             output, _ = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -303,7 +303,10 @@ def validate(args, work):
             if "operation" in entry:
                 entry["expression"] = expression(entry)
     else:
-        selected = cases() if lynx else []
+        if args.verify_estdlib:
+            selected = estdlib_proof_cases()
+        else:
+            selected = cases() if lynx else []
         if args.lean_runtime:
             selected += lean_runtime.cases()
         if args.float32:
@@ -374,7 +377,7 @@ def validate(args, work):
         (work / "lean-coverage.json").write_text(json.dumps(report, indent=2))
         print("Lean-inspired public-API samples; no Lean proofs or schedule coverage implied.", flush=True)
     (work / "cases.json").write_text(json.dumps(entries))
-    helpers = [work / name for name in ["differential.erl", "queue_callbacks.erl", "set_callbacks.erl", "list_folds.erl", "list_callbacks.erl", "list_zipwith.erl", "list_ordering.erl", "list_keys.erl", "ets_tables.erl", "unicode_conv.erl", "int_atom_conv.erl", "string_ops.erl", "float_conv.erl", "base64_ops.erl", "binary_match.erl", "tuple_ops.erl", "crypto_ops.erl", "filename_ops.erl", "io_lib_ops.erl", "math_ops.erl", "zlib_ops.erl", "maps_ops.erl", "json_ops.erl", "calendar_ops.erl"]]
+    helpers = [work / name for name in ["differential.erl", "queue_callbacks.erl", "set_callbacks.erl", "list_folds.erl", "list_callbacks.erl", "list_zipwith.erl", "list_ordering.erl", "list_keys.erl", "ets_tables.erl", "unicode_conv.erl", "int_atom_conv.erl", "string_ops.erl", "float_conv.erl", "base64_ops.erl", "binary_match.erl", "tuple_ops.erl", "crypto_ops.erl", "filename_ops.erl", "io_lib_ops.erl", "math_ops.erl", "zlib_ops.erl", "maps_ops.erl", "json_ops.erl", "calendar_ops.erl", "estdlib_laws.erl"]]
     for helper_source in helpers:
         shutil.copyfile(Path(__file__).with_name(helper_source.name), helper_source)
     command(
@@ -387,10 +390,47 @@ def validate(args, work):
                 work, work / "compile-core.log")
     helper = str(Path(__file__).with_suffix(".exs").resolve())
     host = ["mix", "run"] if lynx else ["elixir"]
+    mix_env = None
+    if lynx:
+        mix_env = {**os.environ, "MIX_ENV": "test"}
+        if args.jobs > 1 and "LEAN_NUM_THREADS" not in os.environ:
+            mix_env["LEAN_NUM_THREADS"] = str(args.jobs)
+    export_proofs = args.export_proofs or args.check_proofs or args.check_proofs_paranoid
+    export_dir = str(work / "proof-exports") if (lynx and export_proofs) else ""
+    atomvm_root = str(Path(__file__).resolve().parents[3]) if args.verify_estdlib else ""
+    mode = "prepare_estdlib" if args.verify_estdlib else ("prepare" if lynx else "prepare_generated")
     print("Computing isolated OTP references" + (" and checking Lynx laws..." if lynx else "..."), flush=True)
-    command(host + [helper, "prepare" if lynx else "prepare_generated", str(work),
-                    str(int(args.timeout * 1000))], lynx or work, work / "proofs.log")
+    prepare_args = [helper, mode, str(work), str(int(args.timeout * 1000))]
+    if lynx:
+        prepare_args.extend([export_dir, atomvm_root])
+    command(host + prepare_args, lynx or work, work / "proofs.log", env=mix_env)
     manifest = json.loads((work / "manifest.json").read_text())
+    if lynx and (args.check_proofs or args.check_proofs_paranoid):
+        exports = manifest.get("proof_exports", [])
+        if not exports:
+            raise RuntimeError("Proof checking requested, but no proof exports were produced")
+        check_dir = work / "proof-checks"
+        check_dir.mkdir(exist_ok=True)
+        no_sandbox = shutil.which("bwrap") is None
+        check_records = []
+        for export_path_str in exports:
+            export_path = Path(export_path_str)
+            check_cmd = ["lake", "--dir", str(lynx / "Lean"), "check"]
+            if args.check_proofs_paranoid:
+                check_cmd.append("--paranoid")
+            if no_sandbox:
+                check_cmd.append("--inadvisably-no-sandbox")
+            check_cmd.extend(["--from-export", str(export_path)])
+            command(check_cmd, lynx, check_dir / f"{export_path.stem}.log")
+            check_records.append({
+                "export": str(export_path),
+                "paranoid": args.check_proofs_paranoid,
+                "sandboxed": not no_sandbox,
+                "status": "ok",
+            })
+        (work / "proof-checks.json").write_text(json.dumps(check_records, indent=2))
+        mode_desc = "paranoid kernel checkers" if args.check_proofs_paranoid else "kernel checker"
+        print(f"Verified {len(check_records)} proof export(s) via lake check ({mode_desc}).", flush=True)
     arch = target["arch"]
     mode_label = f"{target['execution_mode']}/{arch}" if arch else target["execution_mode"]
     print(f"Checked {manifest['laws']} laws; running {len(entries)} cases ({mode_label}).", flush=True)
@@ -511,7 +551,7 @@ def validate(args, work):
     (work / "actuals.json").write_text(json.dumps(actuals))
     # Compare deserialized terms on OTP, not using AtomVM's comparator.
     compare_host = ["mix", "run", "--no-compile"] if lynx else ["elixir"]
-    print(command(compare_host + [helper, "compare", str(work)], lynx or work, work / "comparison.log"), end="")
+    print(command(compare_host + [helper, "compare", str(work)], lynx or work, work / "comparison.log", env=mix_env), end="")
     summary = json.loads((work / "summary.json").read_text())
     if args.lean_runtime:
         report = lean_runtime.inventory(
@@ -654,6 +694,14 @@ def shrink(args, work, failure):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lynx", type=Path, help="Also check fixture laws/calls from this Lynx checkout")
+    parser.add_argument("--verify-estdlib", action="store_true",
+                        help="Formally verify AtomVM's estdlib calendar/queue laws with --lynx and check them differentially")
+    parser.add_argument("--export-proofs", action="store_true",
+                        help="Export verified Lynx declarations to proof-exports/*.ndjson (requires --lynx)")
+    parser.add_argument("--check-proofs", action="store_true",
+                        help="Export and independently verify Lynx proof exports via lake check --from-export (requires --lynx)")
+    parser.add_argument("--check-proofs-paranoid", action="store_true",
+                        help="Export and run paranoid external checkers via lake check --paranoid --from-export (requires --lynx)")
     parser.add_argument("--lean-runtime", type=Path,
                         help="Also sample public behaviors from this checkout's Lean/LynxTest inventory")
     parser.add_argument("--seed", type=int, default=1, help="Reproducible generator seed (default: 1)")
@@ -685,6 +733,8 @@ def main():
     parser.add_argument("--output", type=Path, help="Keep logs/binaries in a new or empty directory")
     parser.add_argument("--timeout", type=float, default=5, help="Seconds per OTP/AtomVM case (default: 5)")
     args = parser.parse_args()
+    if (args.export_proofs or args.check_proofs or args.check_proofs_paranoid or args.verify_estdlib) and not args.lynx:
+        parser.error("--verify-estdlib, --export-proofs, --check-proofs, and --check-proofs-paranoid require --lynx")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be positive and finite")
     if args.generated < 0:

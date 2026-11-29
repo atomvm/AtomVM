@@ -1288,15 +1288,22 @@ python3 tools/test/lynx/validate.py --lynx ../lynx --build build --generated 0 \
 ```
 
 With `--lynx`, `mix` and `lake` must also be on PATH with the Elixir/Lean versions
-required by that checkout. Mix/Lake may build their normal caches. The fixture
-API currently targets Lynx revision `ff3aad6f39e196ce539a73e1f51f8c3a1b69f68c`,
-requiring Lean 4.36.0; see [the latest refresh](PLAN.md#latest-upstream-refresh)
+required by that checkout (use `MIX_ENV=test mix compile` when building Lynx
+with `test/support` fixtures). Mix/Lake may build their normal caches. The fixture
+API currently targets Lynx revision `0963cdecf4409a16cf9172f7baf3cf0034165382`,
+requiring Lean 4.36.0; see [PLAN.md](PLAN.md#upstream-refresh-to-0963cde-and-atomvm-estdlib-formal-proofs)
 for current results.
-The current full fixture run checks nine laws and matches 2,347 calls, with no
-differential failures or uncovered exports and the same four unverified OTP
-references. All 78 protocol calls match in interpreter and aarch64 precompiled
-execution in the earlier refresh. Lynx's own updated suite reports 172 passed
-checks (two laws, 170 tests) plus its Lean test build.
+The current full fixture run checks nine laws (via `Lynx.verify/3`) and matches
+2,347 calls, with no differential failures or uncovered exports and the same
+four unverified OTP references. `--export-proofs` exports verified declarations
+to `proof-exports/*.ndjson`; `--check-proofs` and `--check-proofs-paranoid`
+replay those exports independently through `lake --dir <lynx>/Lean check`
+(`--paranoid` adds external checkers); `--verify-estdlib` verifies 9 formal
+laws directly on AtomVM's `libs/estdlib/src/calendar.erl` and `queue.erl`
+using directory `prelude:`/`postlude:` modules and runs 38 finite differential
+instances; and `--jobs N` (`> 1`) forwards `LEAN_NUM_THREADS=N` for parallel
+law elaboration. Lynx's own `MIX_ENV=test mix test.all` reports 157 passed
+(`2` laws, `155` tests) plus `mix test.lean`.
 
 The following rebaseline results are historical. On OTP 29
 (ERTS 17.1.1), Elixir 1.20.5, and Lean 4.35.0, the original rebaseline checked
@@ -1465,7 +1472,7 @@ Additional target and representation modes:
 
 Scheduler interleavings, GC stress, and bare-metal embedded boards remain outside
 the CLI runner. `.github/workflows/lynx-differential.yaml` pins upstream Lynx
-`ff3aad6f39e196ce539a73e1f51f8c3a1b69f68c` in a dedicated workflow without adding
+`0963cdecf4409a16cf9172f7baf3cf0034165382` in a dedicated workflow without adding
 a Lynx dependency to the normal AtomVM build/test workflows. Run `--help` for
 options.
 

@@ -5,8 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
 
 # Lynx coverage TODOs
 
-Status as of 2026-11-27, against Lynx
-`ff3aad6f39e196ce539a73e1f51f8c3a1b69f68c`. The supported-behavior priorities
+Status as of 2026-11-29, against Lynx
+`0963cdecf4409a16cf9172f7baf3cf0034165382`. The supported-behavior priorities
 below follow an audit of the current recipes and unsampled sites. The original
 six-item shortlist from screening 195 incoming commits is retained afterwards;
 persistent terms and hashing are not the only remaining work.

@@ -21,7 +21,7 @@ concurrency:
 
 env:
   LYNX_REPO: "josevalim/lynx"
-  LYNX_COMMIT: "ff3aad6f39e196ce539a73e1f51f8c3a1b69f68c"
+  LYNX_COMMIT: "0963cdecf4409a16cf9172f7baf3cf0034165382"
   OTP_VERSION: "29.1.2"
   ELIXIR_VERSION: "1.20"
   REBAR3_VERSION: "3.27.0"
@@ -251,7 +251,7 @@ jobs:
           path: |
             lynx/Lean/.lake/build
             lynx/_build
-          key: lynx-${{ runner.os }}-${{ env.LYNX_COMMIT }}-${{ hashFiles('lynx/Lean/lean-toolchain', 'lynx/Lean/lakefile.toml', 'lynx/mix.exs') }}
+          key: lynx-${{ runner.os }}-${{ env.LYNX_COMMIT }}-${{ hashFiles('lynx/lean-toolchain', 'lynx/Lean/lakefile.toml', 'lynx/mix.exs') }}
 
       - name: Install build dependencies
         run: |
@@ -265,7 +265,7 @@ jobs:
 
       - name: Compile Lynx and Lean runner
         working-directory: lynx
-        run: mix compile
+        run: MIX_ENV=test mix compile
 
-      - name: Run full Lynx fixture and replay suite
-        run: LYNX_CHECKOUT="$GITHUB_WORKSPACE/lynx" python3 -B -m unittest discover -s tools/test/lynx -p test_validate.py -k test_lynx_exports_have_cases_and_partial_replay_is_scoped -v
+      - name: Run full Lynx fixture, proof check, and estdlib proof suite
+        run: LYNX_CHECKOUT="$GITHUB_WORKSPACE/lynx" python3 -B -m unittest discover -s tools/test/lynx -p test_validate.py -k test_lynx_exports_have_cases_and_partial_replay_is_scoped -k test_lynx_export_check_and_estdlib_proofs -v

@@ -12,16 +12,18 @@ runner semantics in [README.md](README.md).
 ## Current baseline
 
 - The supported fixture revision is Lynx
-  `ff3aad6f39e196ce539a73e1f51f8c3a1b69f68c`, requiring Lean 4.36.0; see the
+  `0963cdecf4409a16cf9172f7baf3cf0034165382`, requiring Lean 4.36.0; see the
   latest upstream refresh below.
 - `fixtures.py` selects 2,351 calls with metadata for all 203 exports in 13
-  translation-fixture modules. This is direct-call coverage, not branch coverage.
+  translation-fixture modules, plus 38 `estdlib_proof_cases()` runtime checks
+  for `--verify-estdlib`. This is direct-call coverage, not branch coverage.
 - `lean_runtime.py` selects 20,918 public-behavior recipes inspired by Lean tests
   and upstream examples (`377` of `478` Lean test sites across all 28 files). Source
   attribution is not an assertion of theorem premises or proof coverage.
-- `--lynx` freshly checks nine fixture laws. Nineteen finite instances require
-  the proved postcondition to be true on both VMs: five integer singleton sums,
-  the empty sum, and thirteen protocol postconditions. Other matching
+- `--lynx` freshly checks nine fixture laws (`19` finite `assert_true` runtime
+  instances), and `--lynx --verify-estdlib` freshly checks nine formal laws
+  directly on AtomVM's `libs/estdlib/src/calendar.erl` and `queue.erl` (`38`
+  finite `assert_true`/precondition differential checks). Other matching
   differential results alone do not establish a property.
 - Generated testing currently covers eleven operation families: comparisons,
   arithmetic, maps, integer bitstrings, float encoding, map/dictionary
@@ -41,6 +43,61 @@ and `Modules/PersistentTerm.lean`. New model files do not imply runtime support:
 `persistent_term` remains an observed API gap. Local `erlang:exit_signal/2` is
 implemented with the separate regression and differential batch below.
 Fixture validation does not establish complete runtime-model support.
+
+## Upstream refresh to `0963cde` and AtomVM `estdlib` formal proofs
+
+Fast-forward the clean sibling Lynx checkout through 16 commits from
+`ff3aad6f39e196ce539a73e1f51f8c3a1b69f68c` to
+`0963cdecf4409a16cf9172f7baf3cf0034165382` (`v0.1.0 -> v0.2.0`, Lean 4.36.0)
+and adopt Lynx's new API and verification capabilities:
+
+- **Data-centric `Lynx.verify/3` and `MIX_ENV=test`:** `validate.exs` replaces
+  the removed `Lynx.Laws.verify/2` with `Lynx.verify/3`, records per-module
+  `status`/`cached`/`diagnostics`/theorem timings in `manifest["proofs"]`,
+  excludes `Elixir.Lynx.Support.Fixtures.beam` from target support beams, and
+  invokes `mix run` under `MIX_ENV=test` (`validate.py` +
+  `.github/workflows/lynx-differential.yaml`).
+- **Parallel law elaboration:** `validate.py` forwards `--jobs` (`> 1`) as
+  `LEAN_NUM_THREADS` when unset so Lean elaborates independent laws in
+  parallel (`0126a98`).
+- **Proof exports & independent kernel checking:** `--export-proofs` writes
+  `.ndjson` declaration exports via `Lynx.verify(..., export: ...)`,
+  `--check-proofs` verifies every exported file with
+  `lake --dir <lynx>/Lean check [--inadvisably-no-sandbox] --from-export`, and
+  `--check-proofs-paranoid` adds `--paranoid` (external checkers
+  `leanchecker-paranoid`, `lean4lean`, `nanoda`, `con-leche`, `con-ron`),
+  recording results in `proof-checks.json`.
+- **Direct AtomVM `estdlib` proofs (`--verify-estdlib`):** compiles AtomVM's
+  own `libs/estdlib/src/calendar.erl` and `libs/estdlib/src/queue.erl` into
+  temporary BEAMs (unsticking/purging OTP `:calendar` and `:queue` only during
+  `Lynx.verify/3`, then restoring OTP before oracle reference runs) and verifies
+  **9** laws in `tools/test/lynx/estdlib_laws.erl` using Lynx's new directory
+  `prelude:` and `postlude:` modules
+  (`tools/test/lynx/estdlib_proofs/prelude/AtomVMCalendar.lean`,
+  `tools/test/lynx/estdlib_proofs/postlude/CalendarFacts.lean`,
+  `tools/test/lynx/estdlib_proofs/laws.exs`), paired with **38** differential
+  `assert_true` / precondition runtime instances in `fixtures.estdlib_proof_cases()`.
+  `calendar` laws prove `{Y,M,D}`/`{date_to_gregorian_days,day_of_the_week}`
+  equivalence, `day_of_the_week` `1..7` bounds, and `datetime_to_gregorian_seconds`
+  `+1` second monotonicity; `queue` laws prove `new/0` emptiness/validity,
+  `in`/`out` and `in_r`/`out_r` singleton roundtrips, `peek`/`is_empty` after
+  `in`, and `reverse/1` involutivity for arbitrary terms.
+
+Validation on OTP 29.1.3 / Elixir 1.20.5 / Lean 4.36.0
+(`.amp/in/artifacts/lynx-refresh-0963cde/`):
+- Upstream Lynx `MIX_ENV=test mix compile && mix test.all`: passed (`157`
+  passed: `2` laws, `155` tests; `mix test.lean` `[140/141]` + `lake test`).
+- CLI integration suite (`test_estdlib_proof_cases_and_flag_validation`,
+  `test_lynx_export_check_and_estdlib_proofs`, and
+  `test_lynx_exports_have_cases_and_partial_replay_is_scoped`): `3` passed (`OK`
+  in `427.459s`), including full 2,351-call fixture verification and fresh
+  `lake check --from-export` across all `3` fixture proof exports and `estdlib`.
+- Paranoid external kernel checks (`--check-proofs-paranoid`):
+  `--verify-estdlib` passed (`1` export, `9` laws checked, `38` matched OTP,
+  `0` failed/unverified/uncovered), and fixture replay passed across all `3`
+  exports (`higher_order.ndjson`, `protocols.ndjson`, `sum.ndjson`; `9` laws).
+- `lean_runtime.inventory`: `377/478` sites attributed across all `28` Lean files
+  (zero theorem/#guard changes in `Lean/LynxTest/`).
 
 ## Thinly covered deterministic modules (`maps`, `json`, `calendar`)
 

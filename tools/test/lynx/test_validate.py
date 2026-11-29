@@ -10604,7 +10604,13 @@ class ValidationTests(unittest.TestCase):
                                  for c in law_samples), 1)
             self.assertEqual(sum(c["fixture"][0] == "protocols" for c in law_samples), 13)
             manifest = json.loads((full / "manifest.json").read_text())
+            self.assertTrue(manifest["proofs"])
+            self.assertTrue(all(
+                p["status"] == "ok" and not p["cached"] and p["diagnostics"] == 0
+                for p in manifest["proofs"]
+            ))
             self.assertTrue(manifest["support"])
+            self.assertNotIn("Elixir.Lynx.Support.Fixtures", manifest["support"])
             self.assertTrue(all(name.startswith("Elixir.Lynx.Support.")
                                 for name in manifest["support"]))
             self.assertTrue(all((full / f"{name}.beam").is_file()
@@ -10624,6 +10630,79 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(subset["failed"], 0)
             self.assertEqual(subset["uncovered"], len(coverage) - 1)
             self.assertEqual(subset["unverified"], 0)
+
+    @unittest.skipUnless(os.getenv("LYNX_CHECKOUT"), "Set LYNX_CHECKOUT to test proof export checking and estdlib proofs")
+    def test_lynx_export_check_and_estdlib_proofs(self):
+        import fixtures
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            estdlib_out = work / "estdlib"
+            expected_count = len(fixtures.estdlib_proof_cases())
+            summary = self.invoke(
+                estdlib_out, "--lynx", os.environ["LYNX_CHECKOUT"],
+                "--verify-estdlib", "--export-proofs", "--check-proofs",
+                "--generated", 0, "--jobs", 4,
+            )
+            self.assertEqual(
+                summary,
+                {"laws": 9, "passed": expected_count, "failed": 0, "unverified": 0, "uncovered": 0},
+            )
+            manifest = json.loads((estdlib_out / "manifest.json").read_text())
+            proof_files = {p["module"]: p["file"] for p in manifest["proofs"]}
+            self.assertIn("Erlang.calendar", proof_files)
+            self.assertIn("Erlang.queue", proof_files)
+            self.assertTrue(proof_files["Erlang.calendar"].endswith("libs/estdlib/src/calendar.erl"))
+            self.assertTrue(proof_files["Erlang.queue"].endswith("libs/estdlib/src/queue.erl"))
+            self.assertTrue(all(
+                p["status"] == "ok" and not p["cached"] and p["diagnostics"] == 0
+                for p in manifest["proofs"]
+            ))
+            checks = json.loads((estdlib_out / "proof-checks.json").read_text())
+            self.assertEqual(len(checks), 1)
+            self.assertEqual(checks[0]["status"], "ok")
+
+            source = work / "one.json"
+            source.write_text(json.dumps([{"fixture": ["literal", "integers", 0],
+                                          "expression": "literal:integers()"}]))
+            fixture_out = work / "fixtures"
+            fixture_summary = self.invoke(
+                fixture_out, "--lynx", os.environ["LYNX_CHECKOUT"],
+                "--export-proofs", "--check-proofs", "--replay", source, "--jobs", 4,
+            )
+            self.assertEqual(fixture_summary["laws"], 9)
+            self.assertEqual(fixture_summary["passed"], 1)
+            self.assertEqual(fixture_summary["failed"], 0)
+            self.assertEqual(fixture_summary["unverified"], 0)
+            fixture_checks = json.loads((fixture_out / "proof-checks.json").read_text())
+            self.assertEqual(
+                sorted(Path(c["export"]).name for c in fixture_checks),
+                ["higher_order.ndjson", "protocols.ndjson", "sum.ndjson"],
+            )
+            self.assertTrue(all(c["status"] == "ok" for c in fixture_checks))
+
+    def test_estdlib_proof_cases_and_flag_validation(self):
+        import fixtures
+        for flag in ["--verify-estdlib", "--export-proofs", "--check-proofs", "--check-proofs-paranoid"]:
+            with self.subTest(flag=flag):
+                res = subprocess.run(
+                    [sys.executable, str(SCRIPT), "--build", str(ROOT / "build"),
+                     "--generated", "0", flag],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn("--lynx", res.stderr)
+
+        estdlib_cases = fixtures.estdlib_proof_cases()
+        self.assertEqual(len(estdlib_cases), 38)
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source = work / "estdlib_cases.json"
+            source.write_text(json.dumps(estdlib_cases))
+            output = work / "replay"
+            self.assertEqual(
+                self.invoke(output, "--replay", source, "--jobs", 4),
+                {"laws": 0, "passed": len(estdlib_cases), "failed": 0, "unverified": 0, "uncovered": 0},
+            )
 
     def test_wrong_target_result_is_saved_shrunk_and_replayable(self):
         with tempfile.TemporaryDirectory() as directory:

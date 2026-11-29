@@ -3,57 +3,217 @@
 
 # Invoked by validate.py, optionally through a Lynx Mix project.
 case System.argv() do
-  [mode, work, timeout] when mode in ["prepare", "prepare_generated"] ->
+  [mode, work, timeout | rest] when mode in ["prepare", "prepare_estdlib", "prepare_generated"] ->
+    {export_dir, atomvm_root} =
+      case rest do
+        [exp, root] -> {exp, root}
+        [exp] -> {exp, ""}
+        [] -> {"", ""}
+      end
+
     cases = work |> Path.join("cases.json") |> File.read!() |> JSON.decode!()
 
-    fixtures =
-      if mode == "prepare", do: Path.wildcard("test/fixtures/translations/*.erl"), else: []
-
-    {modules, laws} =
-      Enum.map_reduce(fixtures, 0, fn source, count ->
-        {:ok, module, beam, _warnings} =
-          :compile.file(String.to_charlist(source), [
-            :binary,
-            :debug_info,
-            :return_errors,
-            :return_warnings
-          ])
-
-        File.write!(Path.join(work, "#{module}.beam"), beam)
-        {:module, ^module} = :code.load_binary(module, String.to_charlist(source), beam)
-
-        {:ok, {^module, [attributes: attributes, exports: exports]}} =
-          :beam_lib.chunks(beam, [:attributes, :exports])
-
-        checked =
-          if Keyword.has_key?(attributes, :law) do
-            reports = Lynx.Laws.verify([beam], cache: false)
-            IO.inspect(reports, label: "Proofs for #{module}", limit: :infinity)
-            true = Enum.all?(reports, &(&1.status == :ok and not &1.cached))
-            checked = Enum.sum(Enum.map(reports, &length(&1.theorems)))
-            true = checked > 0
-            checked
-          else
-            0
-          end
-
-        exports =
-          for {name, arity} <- exports,
-              name != :module_info,
-              do: [Atom.to_string(module), Atom.to_string(name), arity]
-
-        {%{name: Atom.to_string(module), exports: exports}, count + checked}
+    format_reports = fn reports ->
+      Enum.map(reports, fn report ->
+        %{
+          module: report.module,
+          file: report.file,
+          status: Atom.to_string(report.status),
+          cached: report.cached,
+          time_ms: report.time_ms,
+          diagnostics: length(report.diagnostics),
+          theorems: Enum.map(report.theorems, fn th -> %{name: th.name, time_ms: th.time_ms} end)
+        }
       end)
-
-    if mode == "prepare" do
-      true = laws > 0
     end
 
+    {modules, laws, proofs, proof_exports, extra_exports} =
+      case mode do
+        "prepare_generated" ->
+          {[], 0, [], [], []}
+
+        "prepare" ->
+          fixtures = Path.wildcard("test/fixtures/translations/*.erl")
+
+          {modules, laws, proofs, exports_rev} =
+            Enum.reduce(fixtures, {[], 0, [], []}, fn source, {mods, count, prfs, exps} ->
+              {:ok, module, beam, _warnings} =
+                :compile.file(String.to_charlist(source), [
+                  :binary,
+                  :debug_info,
+                  :return_errors,
+                  :return_warnings
+                ])
+
+              File.write!(Path.join(work, "#{module}.beam"), beam)
+              {:module, ^module} = :code.load_binary(module, String.to_charlist(source), beam)
+
+              {:ok, {^module, [attributes: attributes, exports: exports]}} =
+                :beam_lib.chunks(beam, [:attributes, :exports])
+
+              fixture_laws = attributes |> Keyword.get_values(:law) |> List.flatten()
+
+              {checked, mod_proofs, next_exps} =
+                if fixture_laws != [] do
+                  export_path =
+                    if export_dir != "", do: Path.join(export_dir, "#{module}.ndjson"), else: nil
+
+                  verify_opts =
+                    if export_path,
+                      do: [export: export_path],
+                      else: [cache: false]
+
+                  reports = Lynx.verify(beam, fixture_laws, verify_opts)
+                  IO.inspect(reports, label: "Proofs for #{module}", limit: :infinity)
+
+                  true =
+                    Enum.all?(
+                      reports,
+                      &(&1.status == :ok and not &1.cached and &1.diagnostics == [])
+                    )
+
+                  checked = Enum.sum(Enum.map(reports, &length(&1.theorems)))
+                  true = checked > 0
+
+                  next_exps =
+                    if export_path do
+                      true = File.regular?(export_path) and File.stat!(export_path).size > 0
+                      [export_path | exps]
+                    else
+                      exps
+                    end
+
+                  {checked, format_reports.(reports), next_exps}
+                else
+                  {0, [], exps}
+                end
+
+              exports =
+                for {name, arity} <- exports,
+                    name != :module_info,
+                    do: [Atom.to_string(module), Atom.to_string(name), arity]
+
+              {
+                [%{name: Atom.to_string(module), exports: exports} | mods],
+                count + checked,
+                prfs ++ mod_proofs,
+                next_exps
+              }
+            end)
+
+          true = laws > 0
+          {Enum.reverse(modules), laws, proofs, Enum.reverse(exports_rev), []}
+
+        "prepare_estdlib" ->
+          true = atomvm_root != ""
+          estdlib_dir = Path.join(work, "estdlib_beams")
+          File.mkdir_p!(estdlib_dir)
+
+          for src_rel <- ["libs/estdlib/src/calendar.erl", "libs/estdlib/src/queue.erl"] do
+            src = Path.join(atomvm_root, src_rel)
+
+            {:ok, mod, beam, _warnings} =
+              :compile.file(String.to_charlist(src), [
+                :binary,
+                :debug_info,
+                :return_errors,
+                :return_warnings
+              ])
+
+            File.write!(Path.join(estdlib_dir, "#{mod}.beam"), beam)
+          end
+
+          laws_src = Path.join(atomvm_root, "tools/test/lynx/estdlib_laws.erl")
+
+          {:ok, laws_mod, laws_beam, _warnings} =
+            :compile.file(String.to_charlist(laws_src), [
+              :binary,
+              :debug_info,
+              :return_errors,
+              :return_warnings
+            ])
+
+          {:ok, {^laws_mod, [exports: exports]}} =
+            :beam_lib.chunks(laws_beam, [:exports])
+
+          {estdlib_laws, _} =
+            Code.eval_file(Path.join(atomvm_root, "tools/test/lynx/estdlib_proofs/laws.exs"))
+
+          prelude_dir = Path.join(atomvm_root, "tools/test/lynx/estdlib_proofs/prelude")
+          postlude_dir = Path.join(atomvm_root, "tools/test/lynx/estdlib_proofs/postlude")
+          export_path = if export_dir != "", do: Path.join(export_dir, "estdlib_laws.ndjson"), else: nil
+
+          verify_opts =
+            [prelude: prelude_dir] ++
+              if(File.dir?(postlude_dir), do: [postlude: postlude_dir], else: []) ++
+              if(export_path, do: [export: export_path], else: [cache: false])
+
+          estdlib_dir_cl = String.to_charlist(estdlib_dir)
+          overridden_mods = [:calendar, :queue]
+
+          for mod <- overridden_mods do
+            :code.unstick_mod(mod)
+            :code.purge(mod)
+            :code.delete(mod)
+          end
+
+          true = :code.add_patha(estdlib_dir_cl)
+
+          reports =
+            try do
+              Lynx.verify(laws_beam, estdlib_laws, verify_opts)
+            after
+              :code.del_path(estdlib_dir_cl)
+
+              for mod <- overridden_mods do
+                :code.purge(mod)
+                :code.delete(mod)
+                {:module, ^mod} = :code.ensure_loaded(mod)
+              end
+            end
+
+          IO.inspect(reports, label: "Proofs for AtomVM estdlib", limit: :infinity)
+
+          true =
+            Enum.all?(reports, &(&1.status == :ok and not &1.cached and &1.diagnostics == []))
+
+          true =
+            Enum.any?(
+              reports,
+              &(&1.module == "Erlang.calendar" and String.ends_with?(&1.file, "libs/estdlib/src/calendar.erl"))
+            )
+
+          true =
+            Enum.any?(
+              reports,
+              &(&1.module == "Erlang.queue" and String.ends_with?(&1.file, "libs/estdlib/src/queue.erl"))
+            )
+
+          checked = Enum.sum(Enum.map(reports, &length(&1.theorems)))
+          true = checked == length(estdlib_laws) and checked > 0
+
+          exports_list =
+            if export_path do
+              true = File.regular?(export_path) and File.stat!(export_path).size > 0
+              [export_path]
+            else
+              []
+            end
+
+          export_entries =
+            for {name, arity} <- exports,
+                name != :module_info,
+                do: ["estdlib_laws", Atom.to_string(name), arity]
+
+          {[], checked, format_reports.(reports), exports_list, export_entries}
+      end
+
     # The protocol fixture calls consolidated support modules compiled by Lynx.
-    # Copy their executable beams, not model translations or OTP library modules.
+    # Copy their executable beams, not model translations, test helpers, or OTP library modules.
     support =
       if Enum.any?(modules, &(&1.name == "protocols")) do
         Path.wildcard("_build/#{Mix.env()}/lib/lynx/ebin/Elixir.Lynx.Support.*.beam")
+        |> Enum.reject(&(Path.basename(&1) == "Elixir.Lynx.Support.Fixtures.beam"))
         |> Enum.map(fn path ->
           module = path |> Path.basename(".beam") |> String.to_atom()
           {^module, beam, _file} = :code.get_object_code(module)
@@ -96,8 +256,10 @@ case System.argv() do
       JSON.encode!(%{
         fixtures: Enum.map(modules, & &1.name),
         support: support,
-        exports: Enum.flat_map(modules, & &1.exports),
+        exports: Enum.flat_map(modules, & &1.exports) ++ extra_exports,
         laws: laws,
+        proofs: proofs,
+        proof_exports: proof_exports,
         expected: Enum.map(references, & &1.value),
         oracle_errors: Enum.map(references, & &1.error),
         otp: :erlang.system_info(:otp_release) |> List.to_string(),
