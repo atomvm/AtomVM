@@ -549,14 +549,14 @@ system_flag(_Key, _Value) ->
     erlang:nif_error(undefined).
 
 %%-----------------------------------------------------------------------------
-%% @param   Data data to compute hash of, as a binary.
+%% @param   Data data to compute hash of, as iodata.
 %% @returns the md5 hash of the input Data, as a 16-byte binary.
-%% @doc     Computes the MD5 hash of an input binary, as defined by
+%% @doc     Computes the MD5 hash of the input Data, as defined by
 %%          https://www.ietf.org/rfc/rfc1321.txt
 %% @end
 %%-----------------------------------------------------------------------------
--spec md5(Data :: binary()) -> binary().
-md5(Data) when erlang:is_binary(Data) ->
+-spec md5(Data :: iodata()) -> binary().
+md5(Data) ->
     crypto:hash(md5, Data).
 
 %%-----------------------------------------------------------------------------

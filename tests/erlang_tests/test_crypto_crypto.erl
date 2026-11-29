@@ -31,6 +31,7 @@
     test_cbc_final_padding/0,
     test_ecb_final_no_padding/0,
     test_encrypt_aes256_ecb/0,
+    test_cbc_bad_pkcs_decrypt/0,
     test_bad_key_size/0,
     test_bad_iv_size/0,
     test_bad_algo/0,
@@ -55,6 +56,7 @@ start() ->
     ok = mbedtls_conditional_run(test_cbc_final_padding, 16#03000000),
     ok = mbedtls_conditional_run(test_ecb_final_no_padding, 16#03000000),
     ok = mbedtls_conditional_run(test_encrypt_aes256_ecb, 16#03000000),
+    ok = mbedtls_conditional_run(test_cbc_bad_pkcs_decrypt, 16#03000000),
     ok = mbedtls_conditional_run(test_bad_key_size, 16#03000000),
     ok = mbedtls_conditional_run(test_bad_iv_size, 16#03000000),
     ok = mbedtls_conditional_run(test_bad_algo, 16#03000000),
@@ -300,6 +302,20 @@ test_encrypt_aes256_ecb() ->
         EncryptState, <<"Hello World ????">>
     ),
     <<"">> = crypto:crypto_final(EncryptState),
+    ok.
+
+test_cbc_bad_pkcs_decrypt() ->
+    Key16 = <<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15>>,
+    IV16 = <<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15>>,
+    State = crypto:crypto_init(aes_128_cbc, Key16, IV16, [{encrypt, false}, {padding, pkcs_padding}]),
+    _ = crypto:crypto_update(State, <<"0123456789abcdef">>),
+    exp_err =
+        try
+            crypto:crypto_final(State)
+        catch
+            error:{error, {File, Line}, _} when is_list(File) andalso is_integer(Line) ->
+                exp_err
+        end,
     ok.
 
 test_bad_key_size() ->

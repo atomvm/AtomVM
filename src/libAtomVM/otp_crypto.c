@@ -357,13 +357,12 @@ static const AtomStringIntPair cipher_table[] = {
     { ATOM_STR("\xB", "aes_128_ctr"), MBEDTLS_CIPHER_AES_128_CTR },
     { ATOM_STR("\xB", "aes_192_ctr"), MBEDTLS_CIPHER_AES_192_CTR },
     { ATOM_STR("\xB", "aes_256_ctr"), MBEDTLS_CIPHER_AES_256_CTR },
+#ifdef MBEDTLS_CIPHER_MODE_OFB
+    { ATOM_STR("\xB", "aes_128_ofb"), MBEDTLS_CIPHER_AES_128_OFB },
+    { ATOM_STR("\xB", "aes_192_ofb"), MBEDTLS_CIPHER_AES_192_OFB },
+    { ATOM_STR("\xB", "aes_256_ofb"), MBEDTLS_CIPHER_AES_256_OFB },
+#endif
     SELECT_INT_DEFAULT(MBEDTLS_CIPHER_NONE)
-};
-
-static const AtomStringIntPair padding_table[] = {
-    { ATOM_STR("\x4", "none"), MBEDTLS_PADDING_NONE },
-    { ATOM_STR("\xC", "pkcs_padding"), MBEDTLS_PADDING_PKCS7 },
-    SELECT_INT_DEFAULT(-1)
 };
 
 static void secure_free(void *buf, size_t len)
@@ -415,20 +414,6 @@ static term handle_iodata(term iodata, const void **data, size_t *len, void **al
     }
 }
 
-static bool bool_to_mbedtls_operation(term encrypt_flag, mbedtls_operation_t *operation)
-{
-    switch (encrypt_flag) {
-        case TRUE_ATOM:
-            *operation = MBEDTLS_ENCRYPT;
-            return true;
-        case FALSE_ATOM:
-            *operation = MBEDTLS_DECRYPT;
-            return true;
-        default:
-            return false;
-    }
-}
-
 static term make_crypto_error_tag(
     const char *file, int line, const char *message, term tag, Context *ctx)
 {
@@ -457,6 +442,79 @@ static term make_crypto_error_tag(
 static term make_crypto_error(const char *file, int line, const char *message, Context *ctx)
 {
     return make_crypto_error_tag(file, line, message, BADARG_ATOM, ctx);
+}
+
+enum cipher_padding
+{
+    CipherPaddingDefault = 0, /* discard partial block on final, return <<>> */
+    CipherPaddingNone = 1, /* error if partial block remains on final */
+    CipherPaddingPkcs = 2 /* PKCS7-pad last block on final (CBC only) */
+};
+
+/*
+ * Accepts:
+ *   - true / false  (boolean shorthand for {encrypt, true/false})
+ *   - proplist with {encrypt, boolean()} and/or {padding, none|pkcs_padding}
+ */
+static term parse_cipher_flag_or_options(term flag_or_opts, bool *encrypting,
+    enum cipher_padding *padding, GlobalContext *glb, Context *ctx)
+{
+    if (flag_or_opts == TRUE_ATOM) {
+        *encrypting = true;
+        return OK_ATOM;
+    }
+
+    if (flag_or_opts == FALSE_ATOM) {
+        *encrypting = false;
+        return OK_ATOM;
+    }
+
+    if (!term_is_list(flag_or_opts)) {
+        return make_crypto_error(
+            __FILE__, __LINE__, "Options are not a boolean or a proper list", ctx);
+    }
+
+    term t = flag_or_opts;
+    while (term_is_nonempty_list(t)) {
+        term head = term_get_list_head(t);
+
+        if (UNLIKELY(!term_is_tuple(head) || term_get_tuple_arity(head) != 2)) {
+            return make_crypto_error(__FILE__, __LINE__, "Bad option format", ctx);
+        }
+
+        term opt_key = term_get_tuple_element(head, 0);
+        term opt_val = term_get_tuple_element(head, 1);
+
+        if (globalcontext_is_term_equal_to_atom_string(glb, opt_key, ATOM_STR("\x7", "encrypt"))) {
+            if (opt_val == TRUE_ATOM) {
+                *encrypting = true;
+            } else if (opt_val == FALSE_ATOM) {
+                *encrypting = false;
+            } else {
+                return make_crypto_error(__FILE__, __LINE__, "Bad encrypt option value", ctx);
+            }
+        } else if (globalcontext_is_term_equal_to_atom_string(
+                       glb, opt_key, ATOM_STR("\x7", "padding"))) {
+            if (globalcontext_is_term_equal_to_atom_string(glb, opt_val, ATOM_STR("\x4", "none"))) {
+                *padding = CipherPaddingNone;
+            } else if (globalcontext_is_term_equal_to_atom_string(
+                           glb, opt_val, ATOM_STR("\xC", "pkcs_padding"))) {
+                *padding = CipherPaddingPkcs;
+            } else {
+                return make_crypto_error(__FILE__, __LINE__, "Bad padding option value", ctx);
+            }
+        } else {
+            return make_crypto_error(__FILE__, __LINE__, "Unknown option", ctx);
+        }
+
+        t = term_get_list_tail(t);
+    }
+
+    if (UNLIKELY(!term_is_nil(t))) {
+        return make_crypto_error(__FILE__, __LINE__, "Options is not a proper list", ctx);
+    }
+
+    return OK_ATOM;
 }
 
 static term nif_crypto_crypto_one_time(Context *ctx, int argc, term argv[])
@@ -516,38 +574,15 @@ static term nif_crypto_crypto_one_time(Context *ctx, int argc, term argv[])
         goto raise_error;
     }
 
-    mbedtls_operation_t operation;
-    mbedtls_cipher_padding_t padding = MBEDTLS_PADDING_NONE;
-    bool padding_has_been_set = false;
-
-    if (term_is_list(flag_or_options)) {
-        term encrypt_flag = interop_kv_get_value_default(
-            flag_or_options, ATOM_STR("\x7", "encrypt"), UNDEFINED_ATOM, ctx->global);
-        if (UNLIKELY(!bool_to_mbedtls_operation(encrypt_flag, &operation))) {
-            error_atom = BADARG_ATOM;
-            goto raise_error;
-        }
-
-        term padding_term = interop_kv_get_value_default(
-            flag_or_options, ATOM_STR("\x7", "padding"), UNDEFINED_ATOM, ctx->global);
-
-        if (padding_term != UNDEFINED_ATOM) {
-            padding_has_been_set = true;
-
-            int padding_int = interop_atom_term_select_int(padding_table, padding_term, ctx->global);
-            if (UNLIKELY(padding_int < 0)) {
-                error_atom = BADARG_ATOM;
-                goto raise_error;
-            }
-            padding = (mbedtls_cipher_padding_t) padding_int;
-        }
-
-    } else {
-        if (UNLIKELY(!bool_to_mbedtls_operation(flag_or_options, &operation))) {
-            error_atom = make_crypto_error(__FILE__, __LINE__, "Options are not a boolean or a proper list", ctx);
-            goto raise_error;
-        }
+    bool encrypting = true;
+    enum cipher_padding padding_opt = CipherPaddingDefault;
+    term parse_res = parse_cipher_flag_or_options(
+        flag_or_options, &encrypting, &padding_opt, ctx->global, ctx);
+    if (UNLIKELY(parse_res != OK_ATOM)) {
+        error_atom = parse_res;
+        goto raise_error;
     }
+    mbedtls_operation_t operation = encrypting ? MBEDTLS_ENCRYPT : MBEDTLS_DECRYPT;
 
     const mbedtls_cipher_info_t *cipher_info = mbedtls_cipher_info_from_type(cipher);
 
@@ -570,22 +605,38 @@ static term nif_crypto_crypto_one_time(Context *ctx, int argc, term argv[])
         goto mbed_error;
     }
 
-    // we know that mbedtls supports padding just for CBC, so it makes sense to change to OTP
-    // default (none) just for it. However in case a padding is set for other modes let mbedtls
-    // decide which error should be raised.
-    if (mbedtls_cipher_get_cipher_mode(&cipher_ctx) == MBEDTLS_MODE_CBC || padding_has_been_set) {
-        result = mbedtls_cipher_set_padding_mode(&cipher_ctx, padding);
+    mbedtls_cipher_mode_t mode = mbedtls_cipher_get_cipher_mode(&cipher_ctx);
+    unsigned int block_size = mbedtls_cipher_get_block_size(&cipher_ctx);
+
+    if (padding_opt == CipherPaddingPkcs && mode != MBEDTLS_MODE_CBC) {
+        mbedtls_cipher_free(&cipher_ctx);
+        error_atom = make_crypto_error(
+            __FILE__, __LINE__, "PKCS padding is supported only with CBC ciphers", ctx);
+        goto raise_error;
+    }
+
+    if (mode == MBEDTLS_MODE_CBC) {
+        mbedtls_cipher_padding_t mbed_padding
+            = (padding_opt == CipherPaddingPkcs) ? MBEDTLS_PADDING_PKCS7 : MBEDTLS_PADDING_NONE;
+        result = mbedtls_cipher_set_padding_mode(&cipher_ctx, mbed_padding);
         if (UNLIKELY(result != 0)) {
             source_line = __LINE__;
             goto mbed_error;
         }
     }
 
-    unsigned int block_size = mbedtls_cipher_get_block_size(&cipher_ctx);
+    if ((mode == MBEDTLS_MODE_ECB || mode == MBEDTLS_MODE_CBC)
+        && padding_opt == CipherPaddingNone && (data_size % block_size != 0)) {
+        mbedtls_cipher_free(&cipher_ctx);
+        error_atom = make_crypto_error_tag(
+            __FILE__, __LINE__, "Padding 'none' but unfilled last block", ERROR_ATOM, ctx);
+        goto raise_error;
+    }
 
     temp_buf_capacity = data_size + block_size;
     temp_buf = malloc(temp_buf_capacity);
     if (IS_NULL_PTR(temp_buf)) {
+        mbedtls_cipher_free(&cipher_ctx);
         error_atom = OUT_OF_MEMORY_ATOM;
         goto raise_error;
     }
@@ -593,11 +644,32 @@ static term nif_crypto_crypto_one_time(Context *ctx, int argc, term argv[])
     // from this point onward use `mbed_error` in order to raise and free all buffers
 
     size_t temp_buf_size = temp_buf_capacity;
-    result = mbedtls_cipher_crypt(
-        &cipher_ctx, iv_data, iv_len, data_data, data_size, temp_buf, &temp_buf_size);
-    if (result != 0 && result != MBEDTLS_ERR_CIPHER_FULL_BLOCK_EXPECTED) {
-        source_line = __LINE__;
-        goto mbed_error;
+    if (mode == MBEDTLS_MODE_ECB) {
+        result = mbedtls_cipher_reset(&cipher_ctx);
+        if (UNLIKELY(result != 0)) {
+            source_line = __LINE__;
+            goto mbed_error;
+        }
+        temp_buf_size = 0;
+        for (size_t off = 0; off + block_size <= data_size; off += block_size) {
+            size_t out_len = 0;
+            result = mbedtls_cipher_update(&cipher_ctx, (const unsigned char *) data_data + off,
+                block_size, (unsigned char *) temp_buf + temp_buf_size, &out_len);
+            if (UNLIKELY(result != 0)) {
+                source_line = __LINE__;
+                goto mbed_error;
+            }
+            temp_buf_size += out_len;
+        }
+    } else {
+        result = mbedtls_cipher_crypt(
+            &cipher_ctx, iv_data, iv_len, data_data, data_size, temp_buf, &temp_buf_size);
+        if (result != 0
+            && !(result == MBEDTLS_ERR_CIPHER_FULL_BLOCK_EXPECTED
+                && padding_opt == CipherPaddingDefault)) {
+            source_line = __LINE__;
+            goto mbed_error;
+        }
     }
     mbedtls_cipher_free(&cipher_ctx);
 
@@ -632,7 +704,11 @@ mbed_error:
 
     char err_msg[24];
     snprintf(err_msg, sizeof(err_msg), "Error %x", -result);
-    RAISE_ERROR(make_crypto_error(__FILE__, source_line, err_msg, ctx));
+    term err_tag = (result == MBEDTLS_ERR_CIPHER_INVALID_PADDING
+                       || result == MBEDTLS_ERR_CIPHER_FULL_BLOCK_EXPECTED)
+        ? ERROR_ATOM
+        : BADARG_ATOM;
+    RAISE_ERROR(make_crypto_error_tag(__FILE__, source_line, err_msg, err_tag, ctx));
 }
 
 #ifdef HAVE_PSA_CRYPTO
@@ -1775,13 +1851,22 @@ static term nif_crypto_mac(Context *ctx, int argc, term argv[])
             goto cleanup;
     }
 
+    static const uint8_t empty_hmac_key[1] = { 0 };
+    const void *import_key = key;
+    size_t import_key_len = key_len;
+    if (psa_key_type == PSA_KEY_TYPE_HMAC && key_len == 0) {
+        import_key = empty_hmac_key;
+        import_key_len = sizeof(empty_hmac_key);
+        key_bit_size = import_key_len * 8;
+    }
+
     psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
     psa_set_key_type(&attr, psa_key_type);
     psa_set_key_bits(&attr, key_bit_size);
     psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_MESSAGE);
     psa_set_key_algorithm(&attr, psa_key_algo);
 
-    psa_status_t status = psa_import_key(&attr, key, key_len, &key_id);
+    psa_status_t status = psa_import_key(&attr, import_key, import_key_len, &key_id);
     psa_reset_key_attributes(&attr);
     switch (status) {
         case PSA_SUCCESS:
@@ -1957,13 +2042,22 @@ static term nif_crypto_mac_init(Context *ctx, int argc, term argv[])
     }
 
     psa_key_id_t key_id = 0;
+    static const uint8_t empty_hmac_key[1] = { 0 };
+    const void *import_key = key;
+    size_t import_key_len = key_len;
+    if (psa_key_type == PSA_KEY_TYPE_HMAC && key_len == 0) {
+        import_key = empty_hmac_key;
+        import_key_len = sizeof(empty_hmac_key);
+        key_bit_size = import_key_len * 8;
+    }
+
     psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
     psa_set_key_type(&attr, psa_key_type);
     psa_set_key_bits(&attr, key_bit_size);
     psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_MESSAGE);
     psa_set_key_algorithm(&attr, psa_key_algo);
 
-    psa_status_t status = psa_import_key(&attr, key, key_len, &key_id);
+    psa_status_t status = psa_import_key(&attr, import_key, import_key_len, &key_id);
     psa_reset_key_attributes(&attr);
     switch (status) {
         case PSA_SUCCESS:
@@ -2122,20 +2216,21 @@ static term nif_crypto_mac_finalN(Context *ctx, int argc, term argv[])
     }
     struct MacState *mac_state = (struct MacState *) psa_mac_obj_ptr;
 
+    size_t mac_size
+        = PSA_MAC_LENGTH(mac_state->psa_key_type, mac_state->key_bit_size, mac_state->psa_algo);
+
     avm_int_t requested_len;
     if (UNLIKELY(!term_is_integer(argv[1]))) {
-        RAISE_ERROR(make_crypto_error(__FILE__, __LINE__, "Bad length", ctx));
+        RAISE_ERROR(BADARG_ATOM);
     }
     requested_len = term_to_int(argv[1]);
-    if (UNLIKELY(requested_len <= 0)) {
-        RAISE_ERROR(make_crypto_error(__FILE__, __LINE__, "Bad length", ctx));
+    if (UNLIKELY(requested_len < 0 || (size_t) requested_len > mac_size)) {
+        RAISE_ERROR(BADARG_ATOM);
     }
 
     bool success = false;
     term result = ERROR_ATOM;
 
-    size_t mac_size
-        = PSA_MAC_LENGTH(mac_state->psa_key_type, mac_state->key_bit_size, mac_state->psa_algo);
     uint8_t *mac_buf = NULL;
 
     // from this point onward use `goto cleanup` in order to raise and free all buffers
@@ -2349,13 +2444,6 @@ cleanup:
     return result;
 }
 
-enum cipher_padding
-{
-    CipherPaddingDefault = 0, /* discard partial block on final, return <<>> */
-    CipherPaddingNone = 1, /* error if partial block remains on final */
-    CipherPaddingPkcs = 2 /* PKCS7-pad last block on final (CBC only, via PSA) */
-};
-
 struct CipherState
 {
 #ifndef AVM_NO_SMP
@@ -2434,72 +2522,6 @@ static const struct PsaCipherParams *psa_cipher_table_lookup(GlobalContext *glb,
         }
     }
     return NULL;
-}
-
-/*
- * Accepts:
- *   - true / false  (boolean shorthand for {encrypt, true/false})
- *   - proplist with {encrypt, boolean()} and/or {padding, none|pkcs_padding}
- */
-static term parse_cipher_flag_or_options(term flag_or_opts, bool *encrypting,
-    enum cipher_padding *padding, GlobalContext *glb, Context *ctx)
-{
-    if (flag_or_opts == TRUE_ATOM) {
-        *encrypting = true;
-        return OK_ATOM;
-    }
-
-    if (flag_or_opts == FALSE_ATOM) {
-        *encrypting = false;
-        return OK_ATOM;
-    }
-
-    if (!term_is_list(flag_or_opts)) {
-        return make_crypto_error(
-            __FILE__, __LINE__, "Options are not a boolean or a proper list", ctx);
-    }
-
-    term t = flag_or_opts;
-    while (term_is_nonempty_list(t)) {
-        term head = term_get_list_head(t);
-
-        if (UNLIKELY(!term_is_tuple(head) || term_get_tuple_arity(head) != 2)) {
-            return make_crypto_error(__FILE__, __LINE__, "Bad option format", ctx);
-        }
-
-        term opt_key = term_get_tuple_element(head, 0);
-        term opt_val = term_get_tuple_element(head, 1);
-
-        if (globalcontext_is_term_equal_to_atom_string(glb, opt_key, ATOM_STR("\x7", "encrypt"))) {
-            if (opt_val == TRUE_ATOM) {
-                *encrypting = true;
-            } else if (opt_val == FALSE_ATOM) {
-                *encrypting = false;
-            } else {
-                return make_crypto_error(__FILE__, __LINE__, "Bad encrypt option value", ctx);
-            }
-        } else if (globalcontext_is_term_equal_to_atom_string(
-                       glb, opt_key, ATOM_STR("\x7", "padding"))) {
-            if (globalcontext_is_term_equal_to_atom_string(glb, opt_val, ATOM_STR("\x4", "none"))) {
-                *padding = CipherPaddingNone;
-            } else if (globalcontext_is_term_equal_to_atom_string(
-                           glb, opt_val, ATOM_STR("\xC", "pkcs_padding"))) {
-                *padding = CipherPaddingPkcs;
-            } else {
-                return make_crypto_error(__FILE__, __LINE__, "Bad padding option value", ctx);
-            }
-        } else {
-            return make_crypto_error(__FILE__, __LINE__, "Unknown option", ctx);
-        }
-
-        t = term_get_list_tail(t);
-    }
-
-    if (UNLIKELY(!term_is_nil(t))) {
-        return make_crypto_error(__FILE__, __LINE__, "Options is not a proper list", ctx);
-    }
-
-    return OK_ATOM;
 }
 
 static term nif_crypto_crypto_init(Context *ctx, int argc, term argv[])
@@ -2827,6 +2849,11 @@ static term nif_crypto_crypto_final(Context *ctx, int argc, term argv[])
                     = make_crypto_error(__FILE__, __LINE__, "Unexpected PKCS padding error", ctx);
                 goto cleanup;
         }
+    } else if (status == PSA_ERROR_INVALID_PADDING) {
+        psa_cipher_abort(&cipher_state->psa_op);
+        result = make_crypto_error_tag(
+            __FILE__, __LINE__, "Invalid padding", ERROR_ATOM, ctx);
+        goto cleanup;
     } else {
         result = make_crypto_error(__FILE__, __LINE__, "Unexpected error", ctx);
         goto cleanup;
@@ -2855,9 +2882,9 @@ static const struct PsaAeadParams psa_aead_table[] = {
     { ATOM_STR("\xB", "aes_128_gcm"), PSA_KEY_TYPE_AES, PSA_ALG_GCM, 128, 16 },
     { ATOM_STR("\xB", "aes_192_gcm"), PSA_KEY_TYPE_AES, PSA_ALG_GCM, 192, 16 },
     { ATOM_STR("\xB", "aes_256_gcm"), PSA_KEY_TYPE_AES, PSA_ALG_GCM, 256, 16 },
-    { ATOM_STR("\xB", "aes_128_ccm"), PSA_KEY_TYPE_AES, PSA_ALG_CCM, 128, 16 },
-    { ATOM_STR("\xB", "aes_192_ccm"), PSA_KEY_TYPE_AES, PSA_ALG_CCM, 192, 16 },
-    { ATOM_STR("\xB", "aes_256_ccm"), PSA_KEY_TYPE_AES, PSA_ALG_CCM, 256, 16 },
+    { ATOM_STR("\xB", "aes_128_ccm"), PSA_KEY_TYPE_AES, PSA_ALG_CCM, 128, 12 },
+    { ATOM_STR("\xB", "aes_192_ccm"), PSA_KEY_TYPE_AES, PSA_ALG_CCM, 192, 12 },
+    { ATOM_STR("\xB", "aes_256_ccm"), PSA_KEY_TYPE_AES, PSA_ALG_CCM, 256, 12 },
     { ATOM_STR("\x11", "chacha20_poly1305"), PSA_KEY_TYPE_CHACHA20, PSA_ALG_CHACHA20_POLY1305, 256,
         16 },
 };
@@ -2901,19 +2928,25 @@ static term nif_crypto_crypto_one_time_aead(Context *ctx, int argc, term argv[])
 
     if (argc == 6) {
         enc_flag_term = argv[5];
+        if (enc_flag_term == TRUE_ATOM) {
+            encrypting = true;
+        } else {
+            RAISE_ERROR(make_crypto_error(__FILE__, __LINE__, "EncFlag must be true", ctx));
+        }
     } else {
         tag_or_len_term = argv[5];
         enc_flag_term = argv[6];
+        if (enc_flag_term == TRUE_ATOM) {
+            encrypting = true;
+        } else if (enc_flag_term == FALSE_ATOM) {
+            encrypting = false;
+        } else {
+            RAISE_ERROR(make_crypto_error(__FILE__, __LINE__, "EncFlag must be a boolean", ctx));
+        }
     }
 
-    if (enc_flag_term == TRUE_ATOM) {
-        encrypting = true;
-    } else if (enc_flag_term == FALSE_ATOM) {
-        encrypting = false;
-    } else {
-        RAISE_ERROR(make_crypto_error(__FILE__, __LINE__, "EncFlag must be a boolean", ctx));
-    }
-
+    size_t psa_default_tag_len = PSA_AEAD_TAG_LENGTH(
+        aead_params->key_type, aead_params->key_bits, aead_params->algorithm);
     size_t tag_len = aead_params->default_tag_len;
     const void *tag_data = NULL;
     size_t tag_data_len = 0;
@@ -2925,8 +2958,9 @@ static term nif_crypto_crypto_one_time_aead(Context *ctx, int argc, term argv[])
                     make_crypto_error(__FILE__, __LINE__, "TagLength must be an integer", ctx));
             }
             avm_int_t requested = term_to_int(tag_or_len_term);
-            if (UNLIKELY(requested < 0)) {
-                RAISE_ERROR(make_crypto_error(__FILE__, __LINE__, "Bad tag length", ctx));
+            if (UNLIKELY(requested <= 0 || (size_t) requested > psa_default_tag_len)) {
+                RAISE_ERROR(
+                    make_crypto_error_tag(__FILE__, __LINE__, "Bad tag length", ERROR_ATOM, ctx));
             }
             tag_len = requested;
         } else {
@@ -2935,12 +2969,15 @@ static term nif_crypto_crypto_one_time_aead(Context *ctx, int argc, term argv[])
             }
             tag_data = term_binary_data(tag_or_len_term);
             tag_data_len = term_binary_size(tag_or_len_term);
+            if (UNLIKELY(tag_data_len == 0 || tag_data_len > psa_default_tag_len)) {
+                return ERROR_ATOM;
+            }
             tag_len = tag_data_len;
         }
     }
 
     psa_algorithm_t psa_algo;
-    if (tag_len != aead_params->default_tag_len) {
+    if (tag_len != psa_default_tag_len) {
         psa_algo = PSA_ALG_AEAD_WITH_SHORTENED_TAG(aead_params->algorithm, tag_len);
     } else {
         psa_algo = aead_params->algorithm;
@@ -3227,6 +3264,11 @@ static term nif_crypto_pbkdf2_hmac(Context *ctx, int argc, term argv[])
         goto cleanup;
     }
     uint32_t iterations = term_to_uint32(iterations_term);
+    if (UNLIKELY(iterations == 0)) {
+        result
+            = make_crypto_error(__FILE__, __LINE__, "Iterations must be a positive integer", ctx);
+        goto cleanup;
+    }
 
     term key_len_term = argv[4];
     if (UNLIKELY(!term_is_pos_int(key_len_term))) {

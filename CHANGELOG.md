@@ -89,6 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `r22` or `r23` compiler options
 
 ### Fixed
+- Fixed `erlang:md5/1` rejecting non-binary iodata inputs with `function_clause` instead of hashing iodata and raising `badarg` for invalid arguments, fixed `crypto:crypto_init/3` self-calling the nif stub instead of dispatching externally, and fixed `crypto` one-time/AEAD/MAC/PBKDF2 compatibility bugs (multi-block ECB, `{padding, none}` and invalid padding error tags, `aes_*_ofb`, strict option validation, empty HMAC keys, `mac_finalN/2` bounds, 6-arity CCM default tag length and invalid tag-length handling, and zero-iteration `pbkdf2_hmac/5` validation)
 - Fixed `erlang:delete_element/2` accepting out-of-range index `tuple_size(Tuple) + 1` (and crashing on `delete_element(1, {})`), and `erlang:make_tuple/2` accepting arities `>= 2^24` instead of raising `badarg`
 - Fixed `base64:decode/2` and `base64:decode_to_string/2` with `#{padding => false}` accepting invalid trailing `=` sequences (e.g. `<<"==">>`, `<<"A=">>`, `<<"AAAA==">>`) and emitting an extra trailing byte on partial single-`=` padding (e.g. `<<"AA=">>`, `<<"/x=">>`)
 - Fixed `erlang:float_to_list/2` and `erlang:float_to_binary/2` with `[short]` choosing longer decimal output over shorter scientific notation for multi-digit 64-bit floats such as `1200.0` and `0.00012`

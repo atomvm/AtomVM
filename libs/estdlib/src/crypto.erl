@@ -305,7 +305,7 @@ crypto_one_time_aead(_Cipher, _Key, _IV, _InText, _AAD, _TagOrTagLength, _EncFla
     FlagOrOptions :: crypto_opts()
 ) -> crypto_state().
 crypto_init(Cipher, Key, FlagOrOptions) ->
-    crypto_init(Cipher, Key, <<>>, FlagOrOptions).
+    ?MODULE:crypto_init(Cipher, Key, <<>>, FlagOrOptions).
 
 %%-----------------------------------------------------------------------------
 %% @param   Cipher a supported cipher

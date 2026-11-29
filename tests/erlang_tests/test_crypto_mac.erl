@@ -91,6 +91,15 @@ test_hmac() ->
         hmac, sha256, <<"Hello">>, <<"">>
     ),
 
+    <<229, 40, 196, 217, 158, 97, 119, 245, 132, 31, 113, 42, 20, 59, 144, 132, 50, 153, 164, 170,
+        24, 26, 6, 80, 20, 34, 217, 202, 134, 43, 210, 165>> = crypto:mac(
+        hmac, sha256, <<>>, <<"data">>
+    ),
+    <<229, 40, 196, 217, 158, 97, 119, 245, 132, 31, 113, 42, 20, 59, 144, 132, 50, 153, 164, 170,
+        24, 26, 6, 80, 20, 34, 217, 202, 134, 43, 210, 165>> = crypto:mac(
+        hmac, sha256, [], <<"data">>
+    ),
+
     {error, {badarg, {File, Line}, "Bad digest algorithm for HMAC"}} = expect_error(fun() ->
         crypto:mac(hmac, sha89, <<"Key">>, <<"Data">>)
     end),
@@ -220,6 +229,11 @@ test_hmac_update() ->
     <<153, 146, 251, 20, 217, 139, 50, 190, 240, 28, 191, 144, 120, 206, 138, 44, 47, 139, 14, 233,
         146, 3, 76, 170, 214, 207, 208, 7, 109, 0, 155, 23>> = crypto:mac_final(MacInitState4),
 
+    MacInitEmpty = crypto:mac_init(hmac, sha256, <<>>),
+    MacUpdEmpty = crypto:mac_update(MacInitEmpty, <<"data">>),
+    <<229, 40, 196, 217, 158, 97, 119, 245, 132, 31, 113, 42, 20, 59, 144, 132, 50, 153, 164, 170,
+        24, 26, 6, 80, 20, 34, 217, 202, 134, 43, 210, 165>> = crypto:mac_final(MacUpdEmpty),
+
     ok.
 
 test_hmac_update_iolist() ->
@@ -304,6 +318,41 @@ test_mac_finalN() ->
     Mac8 = crypto:mac_finalN(MacUpdatedState1, 8),
     8 = byte_size(Mac8),
     <<227, 175, 5, 166, 7, 167, 180, 81>> = Mac8,
+
+    <<>> = crypto:mac_finalN(crypto:mac_init(hmac, sha256, <<"Hello">>), 0),
+    <<>> = crypto:mac_finalN(crypto:mac_init(cmac, aes_128_cbc, Key16), 0),
+
+    MacFull = crypto:mac_finalN(
+        crypto:mac_update(crypto:mac_init(hmac, sha256, <<"Hello">>), <<"Data">>), 32
+    ),
+    32 = byte_size(MacFull),
+
+    exp_badarg =
+        try
+            crypto:mac_finalN(
+                crypto:mac_update(crypto:mac_init(hmac, sha256, <<"Hello">>), <<"Data">>), 33
+            )
+        catch
+            error:badarg -> exp_badarg
+        end,
+    exp_badarg =
+        try
+            crypto:mac_finalN(crypto:mac_init(hmac, sha256, <<"Hello">>), -1)
+        catch
+            error:badarg -> exp_badarg
+        end,
+    exp_badarg =
+        try
+            crypto:mac_finalN(crypto:mac_init(hmac, sha256, <<"Hello">>), ?MODULE:get_bad())
+        catch
+            error:badarg -> exp_badarg
+        end,
+    exp_badarg =
+        try
+            crypto:mac_finalN(crypto:mac_init(cmac, aes_128_cbc, Key16), 17)
+        catch
+            error:badarg -> exp_badarg
+        end,
 
     ok.
 
