@@ -111,6 +111,10 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
 {
     term exception_class = context_exception_class(ctx);
 
+    // When the raw stacktrace cannot be allocated, the class is returned in
+    // its place, as when stacktraces are disabled: a later raise still needs
+    // it (stacktrace_exception_class), and stacktrace_build gives undefined.
+
     if (term_is_list(ctx->exception_stacktrace)) {
         // Already a built stacktrace (possibly empty) from erlang:raise/3
         // NIF (via RAISE_WITH_STACKTRACE) or OP_RAW_RAISE. Wrap it in a raw
@@ -122,7 +126,7 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
         if (UNLIKELY(memory_ensure_free_with_roots(ctx, TUPLE_SIZE(6), 2, ctx->x, MEMORY_CAN_SHRINK)
                 != MEMORY_GC_OK)) {
             fprintf(stderr, "WARNING: Unable to allocate heap space for raw stacktrace\n");
-            return OUT_OF_MEMORY_ATOM;
+            return exception_class;
         }
         ctx->exception_stacktrace = ctx->x[0];
         ctx->exception_reason = ctx->x[1];
@@ -176,7 +180,7 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
                     size_t filename_len;
                     if (LIKELY(module_find_line(cp_mod, (unsigned int) mod_offset, &line, &filename_len, &filename))) {
                         if (!location_sets_append(ctx->global, cp_mod, filename, filename_len, &filename_lens, &locations, &num_locations)) {
-                            return UNDEFINED_ATOM;
+                            return exception_class;
                         }
                         num_aux_terms++;
                     }
@@ -199,7 +203,7 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
                     size_t filename_len;
                     if (LIKELY(module_find_line(cl_mod, (unsigned int) mod_offset, &line, &filename_len, &filename))) {
                         if (!location_sets_append(ctx->global, cl_mod, filename, filename_len, &filename_lens, &locations, &num_locations)) {
-                            return UNDEFINED_ATOM;
+                            return exception_class;
                         }
                         num_aux_terms++;
                     }
@@ -216,7 +220,7 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
         size_t filename_len;
         if (LIKELY(module_find_line(mod, current_offset, &line, &filename_len, &filename))) {
             if (!location_sets_append(ctx->global, mod, filename, filename_len, &filename_lens, &locations, &num_locations)) {
-                return UNDEFINED_ATOM;
+                return exception_class;
             }
             num_aux_terms++;
         }
@@ -247,7 +251,7 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
     // NOLINT(term-use-after-gc) exception_class is always an atom
     if (UNLIKELY(memory_ensure_free_with_roots(ctx, requested_size, live_x_regs, ctx->x, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
         fprintf(stderr, "WARNING: Unable to allocate heap space for raw stacktrace\n");
-        return OUT_OF_MEMORY_ATOM;
+        return exception_class;
     }
     ctx->exception_reason = ctx->x[live_x_regs - 1];
 
@@ -345,6 +349,9 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
 
 term stacktrace_exception_class(term stack_info)
 {
+    if (term_is_atom(stack_info)) {
+        return stack_info;
+    }
     assert(term_is_tuple(stack_info) && term_get_tuple_arity(stack_info) >= 6);
     return term_get_tuple_element(stack_info, 5);
 }
