@@ -487,6 +487,23 @@ fixed separately with extended regressions in `tests/libs/estdlib/test_filename.
 and `tests/libs/estdlib/test_io_lib.erl`; see the batch notes for results and
 limits.
 
+The [Thinly covered deterministic modules batch](PLAN.md#thinly-covered-deterministic-modules-maps-json-calendar)
+adds 321 recipes (`59` `maps_ops` + `156` `json_ops` + `106` `calendar_ops`)
+covering the remaining `6/34` `maps` exports, all `17` `json` exports, and all
+`6` implemented `calendar` exports via standalone helpers `maps_ops:observe/2`,
+`json_ops:observe/2`, and `calendar_ops:observe/2`, bringing the corpus to
+20,918 and removing `calendar_negative_subsecond_system_time` from
+`expected_failures.json` (`192 -> 188`). Independent pure-Elixir oracles
+(`MAPS_OPS_MODEL`, `JSON_OPS_MODEL`, `CALENDAR_OPS_MODEL`, never calling `:maps`,
+`Map.`, `:json`, `JSON.`, or `:calendar`) verify ETF map payloads, RFC 8259
+encoding/streaming decoding, and Gregorian/system-time calendar math. Probing
+exposed negative subsecond truncation and missing argument validation/range
+checks in `calendar:system_time_to_universal_time/2` (`src/libAtomVM/nifs.c`)
+and a non-map `json:encode_map/2` guard mismatch (`libs/estdlib/src/json.erl`),
+fixed separately with extended regressions in
+`tests/erlang_tests/test_system_time.erl` and `tests/libs/estdlib/test_json.erl`;
+see the batch notes for results and limits.
+
 Seed `20261113` matches all 1,000 mixed cases against OTP 29 in both host
 interpreter and aarch64 precompiled execution, including 112 binary sequences
 with 3,497 operations. There are zero failures or unverified references. Thirteen
@@ -612,15 +629,14 @@ Missing functions and differing error precedence remain failures, not skips.
 For CI gating against the full corpus without hiding those differences in
 `summary.json` or `failures.json`, pass
 `--expected-failures tools/test/lynx/expected_failures.json` to run all cases
-and strictly expect failures only in the fifteen documented areas (`phash2`,
+and strictly expect failures only in the fourteen documented areas (`phash2`,
 short-float `float_text`, invalid-input `lists:reverse/1`, `1 bsl 64`
 bitstring segment size `badarg` vs `system_limit`,
 `binary:encode_unsigned/1`, `erlang:fun_info_mfa/1`,
 `base64_invalid_error_reason`, `base64_iolist_whitespace_and_byte_range`,
-`calendar_date_range_guards`, `calendar_negative_subsecond_system_time`,
-`calendar_unimplemented_functions`, `array_module_unimplemented`,
-`gb_trees_module_unimplemented`, `rand_module_unimplemented`, and
-`binary_hex_partial_bitstring`).
+`calendar_date_range_guards`, `calendar_unimplemented_functions`,
+`array_module_unimplemented`, `gb_trees_module_unimplemented`,
+`rand_module_unimplemented`, and `binary_hex_partial_bitstring`).
 OTP is the execution oracle, not the Lean model: for example, tested OTP 29
 accepts an already queued receive match before checking an invalid timeout.
 That differs from the model test named `timeout_validation_precedes_scan`.

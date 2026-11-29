@@ -1120,16 +1120,39 @@ Latin-1/Unicode default, 256-bit bigint limit, `float32`/embedded targets).
 
 ### 2. Thinly covered modules without dedicated batches or oracles
 
-- [ ] `maps`: remaining 6/34 unreferenced exports (`new/0`, `values/1`,
-  `update_with/3,4`, `with/2` and `without/2`).
-- [ ] `json`: remaining 11/17 unreferenced encoder helpers (`encode_value/2`,
-  `encode_atom/2`, `encode_integer/1`, `encode_float/1`, `encode_list/2`,
-  `encode_map/2`, `encode_map_checked/2`, `encode_key_value_list/2`,
-  `encode_key_value_list_checked/2`, `encode_binary/1`,
-  `encode_binary_escape_all/1`) plus thin coverage of streaming
-  `decode_start/3`, `decode_continue/2`, `decode/3` and `encode/2`.
-- [ ] `calendar`: all 6 exports currently have thin coverage (`7` refs) and
-  documented OTP divergences tracked in `expected_failures.json`.
+- [x] `maps`: remaining 6/34 unreferenced exports (`new/0`, `values/1`,
+  `update_with/3,4`, `with/2` and `without/2`, `59` recipes).
+- [x] `json`: all 17 exports including the 11 unreferenced encoder helpers
+  (`encode_value/2`, `encode_atom/2`, `encode_integer/1`, `encode_float/1`,
+  `encode_list/2`, `encode_map/2`, `encode_map_checked/2`,
+  `encode_key_value_list/2`, `encode_key_value_list_checked/2`,
+  `encode_binary/1`, `encode_binary_escape_all/1`), streaming `decode_start/3`,
+  `decode_continue/2`, `decode/3`, `decode/1`, and `encode/1,2` (`156` recipes).
+- [x] `calendar`: all 6 implemented exports (`date_to_gregorian_days/1,3`,
+  `datetime_to_gregorian_seconds/1`, `day_of_the_week/1,3`,
+  `system_time_to_universal_time/2`, `106` recipes), resolving
+  `calendar_negative_subsecond_system_time` in `expected_failures.json`.
+
+Added 321 permanent recipes (`20,597 -> 20,918`) via `maps_ops:observe/2`,
+`json_ops:observe/2`, and `calendar_ops:observe/2`, and removed
+`calendar_negative_subsecond_system_time` (`4` cases) from
+`expected_failures.json` (`192 -> 188`). Fixed
+`calendar:system_time_to_universal_time/2` in `src/libAtomVM/nifs.c`
+(`floor_div_i64` negative timestamp handling, `term_is_int64` validation,
+positive integer time units, `gmtime_r` NULL check) and `json:encode_map/2` in
+`libs/estdlib/src/json.erl` (`is_map/1` guard) separately with extended
+regressions in `tests/erlang_tests/test_system_time.erl` and
+`tests/libs/estdlib/test_json.erl`, `before-fix-regression.log`, and
+`CHANGELOG.md`. Matched `321/321` across interpreter (`build`) and AArch64
+precompiled (`.amp/in/build-native`) modes (`cross-mode ===`) plus `109/109`
+scoped on-demand JIT (`.amp/in/build-on-demand`, all `29` op tags;
+`cross-mode ===`), passed independent pure-Elixir oracle checks and `12`
+negative controls on every mode, and matched `321/321` observer-only controls on
+OTP `29.1.3` (`315/321` on OTP `27.3.4.12` and `28.3.1`, differing only on the
+`6` `datetime_to_gregorian_seconds/1` out-of-range time cases where OTP 29 added
+guards matching AtomVM). See
+[PLAN.md](PLAN.md#thinly-covered-deterministic-modules-maps-json-calendar) for
+results and scope limits.
 
 ### Audit scope and exclusions
 

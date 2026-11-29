@@ -91,16 +91,6 @@
       ]
     },
     {
-      "name": "calendar_negative_subsecond_system_time",
-      "reason": "calendar:system_time_to_universal_time/2 truncates negative sub-second inputs toward zero instead of floor-dividing like OTP",
-      "expressions": [
-        "differential:call(calendar,system_time_to_universal_time,[-1,millisecond])",
-        "differential:call(calendar,system_time_to_universal_time,[-1,microsecond])",
-        "differential:call(calendar,system_time_to_universal_time,[-1,nanosecond])",
-        "differential:call(calendar,system_time_to_universal_time,[-1,native])"
-      ]
-    },
-    {
       "name": "calendar_unimplemented_functions",
       "reason": "OTP calendar functions from examples/otp/calendar.exs not implemented in AtomVM calendar.erl (error:undef)",
       "expressions": [

@@ -5876,6 +5876,10 @@ def cases():
     _append_io_lib_ops_cases(selected)
     _append_math_ops_cases(selected)
     _append_zlib_ops_cases(selected)
+    # Thinly covered modules: maps (6 remaining exports), json (all 17 exports), calendar (all 6 exports).
+    _append_maps_ops_cases(selected)
+    _append_json_ops_cases(selected)
+    _append_calendar_ops_cases(selected)
 
     return selected
 
@@ -6578,6 +6582,347 @@ def _append_zlib_ops_cases(selected):
     z_probe("[<<\"part\">>,<<\"slice\">>]", mode="part_slice")
     for off in range(8):
         z_probe("<<\"zlib offset payload\">>", mode="bit_slice", offset=off)
+
+
+def _append_maps_ops_cases(selected):
+    seen = set()
+
+    def mp_probe(op, args_text):
+        expr = f"maps_ops:observe({op},{args_text})"
+        if expr in seen:
+            return
+        seen.add(expr)
+        selected.append({
+            "expression": expr,
+            "otp_extension": "maps_ops",
+            "maps_ops": [op, args_text],
+        })
+
+    # new/0
+    mp_probe("new", "[]")
+
+    # values/1
+    for m in [
+        "#{}",
+        "#{a => 1}",
+        "#{a => 1,b => 2,c => 1.0}",
+        "#{0.0 => pos,neg_zero => neg,1 => int,1.0 => flt}",
+        "{seq_map,1,33}",
+        "not_a_map",
+        "123",
+    ]:
+        mp_probe("values", f"[{m}]")
+
+    # update_with/3
+    for args in [
+        "[a,add1,#{a => 1,b => 2}]",
+        "[a,mul2,#{a => 5}]",
+        "[a,tag,#{a => 1}]",
+        "[1,add1,#{1 => 10,1.0 => 20}]",
+        "[1.0,add1,#{1 => 10,1.0 => 20}]",
+        "[1.0,add1,#{1 => 10}]",
+        "[neg_zero,tag,#{0.0 => z}]",
+        "[z,add1,#{a => 1}]",
+        "[a,add1,#{}]",
+        "[5,{mul2},not_fn]",
+        "[a,throw_boom,#{a => 1}]",
+        "[a,add1,not_a_map]",
+        "[a,not_fun,#{a => 1}]",
+        "[a,arity2,#{a => 1}]",
+        "[a,not_fun,not_a_map]",
+        "[10,add1,{seq_map,1,33}]",
+    ]:
+        if "{mul2}" in args:
+            continue
+        mp_probe("update_with3", args)
+    mp_probe("update_with3", "[a,add1,#{<<\"k\">> => 7}]")
+
+    # update_with/4
+    for args in [
+        "[a,add1,99,#{a => 1,b => 2}]",
+        "[z,add1,99,#{a => 1}]",
+        "[z,add1,99,#{}]",
+        "[1.0,add1,99,#{1 => 10}]",
+        "[neg_zero,tag,init,#{0.0 => z}]",
+        "[34,add1,99,{seq_map,1,33}]",
+        "[33,add1,99,{seq_map,1,33}]",
+        "[a,throw_boom,99,#{a => 1}]",
+        "[a,throw_boom,99,#{}]",
+        "[a,add1,99,not_a_map]",
+        "[a,not_fun,99,#{a => 1}]",
+        "[a,arity2,99,#{a => 1}]",
+        "[a,not_fun,99,not_a_map]",
+    ]:
+        mp_probe("update_with4", args)
+
+    # with/2
+    for args in [
+        "[[],#{a => 1,b => 2}]",
+        "[[a],#{}]",
+        "[[a,z,a],#{a => 1,b => 2,c => 3}]",
+        "[[1],#{1 => int,1.0 => flt}]",
+        "[[1.0],#{1 => int,1.0 => flt}]",
+        "[[neg_zero],#{0.0 => z,1 => one}]",
+        "[[1,17,33,40],{seq_map,1,33}]",
+        "[[a],not_a_map]",
+        "[not_list,#{a => 1}]",
+        "[[a|b],#{a => 1}]",
+        "[not_list,not_a_map]",
+    ]:
+        mp_probe("with", args)
+
+    # without/2
+    for args in [
+        "[[],#{a => 1,b => 2}]",
+        "[[a],#{}]",
+        "[[a,z,a],#{a => 1,b => 2,c => 3}]",
+        "[[1],#{1 => int,1.0 => flt}]",
+        "[[1.0],#{1 => int,1.0 => flt}]",
+        "[[neg_zero],#{0.0 => z,1 => one}]",
+        "[{seq_keys,1,32},{seq_map,1,33}]",
+        "[[a],not_a_map]",
+        "[not_list,#{a => 1}]",
+        "[[a|b],#{a => 1}]",
+        "[not_list,not_a_map]",
+    ]:
+        mp_probe("without", args)
+
+
+def _append_json_ops_cases(selected):
+    seen = set()
+
+    def js_probe(op, args_text):
+        expr = f"json_ops:observe({op},{args_text})"
+        if expr in seen:
+            return
+        seen.add(expr)
+        selected.append({
+            "expression": expr,
+            "otp_extension": "json_ops",
+            "json_ops": [op, args_text],
+        })
+
+    # encode/1 & encode/2 & encode_value/2
+    for term in [
+        "null", "true", "false", "foo", "0", "-42", "{pow2,100}",
+        "0.0", "neg_zero", "1.5", "\"\"", "[1,true,<<\"hi\">>,null]",
+        "#{}", "#{<<\"a\">> => 1}", "#{a => [1,false]}", "{1,2}",
+    ]:
+        js_probe("encode1", f"[{term}]")
+        js_probe("encode_value", f"[{term},default]")
+    js_probe("encode2", "[{pair,1,<<\"x\">>},custom_pair]")
+    js_probe("encode2", "[[<<\"caf\",195,169>>,hello],escape_all_strings]")
+
+    # encode_atom/2
+    for atom in ["null", "true", "false", "foo", "'a\\\"b\\\\n'", "123"]:
+        js_probe("encode_atom", f"[{atom},default]")
+
+    # encode_integer/1
+    for i in ["0", "42", "-42", "{pow2,100}", "1.5"]:
+        js_probe("encode_integer", f"[{i}]")
+
+    # encode_float/1
+    for f in ["0.0", "neg_zero", "0.1", "1.5", "-3.25", "42"]:
+        js_probe("encode_float", f"[{f}]")
+
+    # encode_list/2
+    for lst in ["[]", "[1,true,<<\"hi\">>,null]", "[[1],[2,3]]", "[1|2]", "123"]:
+        js_probe("encode_list", f"[{lst},default]")
+
+    # encode_binary/1 & encode_binary_escape_all/1
+    for b in [
+        "<<>>",
+        "<<\"hello\">>",
+        "<<\"a\\\"\\\\/\\b\\f\\n\\r\\t\",0,31>>",
+        "<<\"caf\",195,169,32,240,159,152,128>>",
+        "<<255>>",
+        "<<1:1>>",
+        "123",
+    ]:
+        js_probe("encode_binary", f"[{b}]")
+        js_probe("encode_binary_escape_all", f"[{b}]")
+    js_probe("encode_binary", "[<<195>>]")
+    js_probe("encode_binary_escape_all", "[<<0,8,9,10,12,13,31,127>>]")
+
+    # encode_map/2 & encode_map_checked/2 (empty, single-entry, duplicate error, invalid)
+    for m in ["#{}", "#{<<\"a\">> => 1}", "#{a => 1}", "#{1 => a}", "#{1.5 => a}", "#{{1} => a}", "123"]:
+        js_probe("encode_map", f"[{m},default]")
+        js_probe("encode_map_checked", f"[{m},default]")
+    js_probe("encode_map_checked", "[#{<<\"a\">> => 1,a => 2},default]")
+    js_probe("encode_map_checked", "[#{<<\"1\">> => 1,1 => 2},default]")
+
+    # encode_key_value_list/2 & encode_key_value_list_checked/2
+    for kv in [
+        "[]",
+        "[{a,1},{<<\"b\">>,2},{3,true},{1.5,false}]",
+        "[{a,1},{<<\"a\">>,2}]",
+        "[{1,one},{<<\"1\">>,str1}]",
+        "[{{a},1}]",
+    ]:
+        js_probe("encode_key_value_list", f"[{kv},default]")
+        js_probe("encode_key_value_list_checked", f"[{kv},default]")
+    for bad_kv in ["[{a,1}|bad]", "123"]:
+        js_probe("encode_key_value_list_checked", f"[{bad_kv},default]")
+
+    # decode/1 & decode/3
+    for bin_expr in [
+        "<<\"0\">>", "<<\"-0\">>", "<<\"-0.0\">>", "<<\"1e5\">>", "<<\"1E-3\">>",
+        "<<\"0e0\">>", "<<\"\\\"\\\"\">>", "<<\"\\\"\\\\\\\"\\\\\\\\\\\\/\\\\b\\\\f\\\\n\\\\r\\\\t\\\"\">>",
+        "<<\"\\\"\\\\u0041\\\\u00e9\\\\u4e16\\\"\">>",
+        "<<\"\\\"\\\\uD83D\\\\uDE00\\\"\">>",
+        "<<\"[1, \\\"two\\\", true, false, null]\">>",
+        "<<\"{\\\"a\\\": 1, \\\"a\\\": 2, \\\"b\\\": []}\">>",
+        "<<\"  {\\\"k\\\": {}}  \">>",
+        "<<>>", "<<\"  \">>", "<<\"42x\">>", "<<\"\\\"unterminated\">>",
+        "<<\"\\\"\",0,\"\\\"\">>", "<<\"\\\"\\\\uD800\\\"\">>", "<<\"\\\"\\\\uDC00\\\"\">>",
+        "<<\"\\\"\\\\uD800\\\\u0041\\\"\">>", "<<\"1.\">>", "<<\"1e+\">>", "<<\"1e1000\">>",
+        "123",
+    ]:
+        js_probe("decode1", f"[{bin_expr}]")
+    for bin_expr, acc0, dec in [
+        ("<<\"42\">>", "my_acc", "default"),
+        ("<<\"42rest\">>", "my_acc", "default"),
+        ("<<\"42  \">>", "ok", "default"),
+        ("<<\"42 x\">>", "ok", "default"),
+        ("<<\"1e5\">>", "ok", "float_raw"),
+        ("<<\"[1, 3.14, \\\"hi\\\", null, {\\\"a\\\": 2}]\">>", "ok", "custom_all"),
+        ("<<\"1\">>", "ok", "not_a_map"),
+        ("123", "ok", "default"),
+    ]:
+        js_probe("decode3", f"[{bin_expr},{acc0},{dec}]")
+
+    # decode_start/3 & decode_continue/2 streaming sequences
+    for chunks, acc0, dec in [
+        ("[<<\"true\">>]", "ok", "default"),
+        ("[<<\"  12\">>,end_of_input]", "ok", "default"),
+        ("[<<\"12\">>,<<\"3\">>,end_of_input]", "my_acc", "default"),
+        ("[<<\"-\">>,<<\"42\">>,end_of_input]", "ok", "default"),
+        ("[<<\"1.\">>,<<\"25e\">>,<<\"-1\">>,end_of_input]", "ok", "default"),
+        ("[<<\"tr\">>,<<\"ue\">>]", "ok", "default"),
+        ("[<<\"fal\">>,<<\"se \">>]", "ok", "default"),
+        ("[<<\"nu\">>,<<\"ll\">>]", "ok", "default"),
+        ("[<<\"\\\"\",195>>,<<169,\"\\\"\">>]", "ok", "default"),
+        ("[<<\"\\\"\\\\uD83D\\\\u\">>,<<\"DE00\\\"\">>]", "ok", "default"),
+        ("[<<\"[1,\">>,<<\" 2,\">>,<<\" true]\">>]", "ok", "custom_all"),
+        ("[<<\"{\\\"a\\\":\">>,<<\"1,\\\"b\\\":\">>,<<\"[2,3]}\">>]", "ok", "default"),
+        ("[<<\"   \">>,end_of_input]", "ok", "default"),
+        ("[<<\"-\">>,end_of_input]", "ok", "default"),
+        ("[<<\"1.\">>,end_of_input]", "ok", "default"),
+        ("[<<\"1e\">>,end_of_input]", "ok", "default"),
+        ("[<<\"tr\">>,end_of_input]", "ok", "default"),
+        ("[<<\"\\\"abc\">>,end_of_input]", "ok", "default"),
+        ("[<<\"\\\"\\\\\">>,end_of_input]", "ok", "default"),
+        ("[<<\"\\\"\\\\uD800\">>,end_of_input]", "ok", "default"),
+        ("[<<\"1e1000\">>,end_of_input]", "ok", "default"),
+        ("[<<\"12\">>,<<\"x\">>]", "ok", "default"),
+    ]:
+        js_probe("decode_stream", f"[{chunks},{acc0},{dec}]")
+    js_probe("decode_continue_bad", "[<<\"1\">>,bad_state]")
+
+
+def _append_calendar_ops_cases(selected):
+    seen = set()
+
+    def cal_probe(op, args_text):
+        expr = f"calendar_ops:observe({op},{args_text})"
+        if expr in seen:
+            return
+        seen.add(expr)
+        selected.append({
+            "expression": expr,
+            "otp_extension": "calendar_ops",
+            "calendar_ops": [op, args_text],
+        })
+
+    # date_to_gregorian_days/1,3 and day_of_the_week/1,3
+    valid_dates = [
+        (0, 1, 1),
+        (0, 2, 29),
+        (0, 12, 31),
+        (1900, 3, 1),
+        (1970, 1, 1),
+        (1999, 12, 31),
+        (2000, 2, 29),
+        (2023, 7, 23),
+        (2024, 2, 29),
+        (2024, 12, 31),
+        (2100, 3, 1),
+        (2400, 2, 29),
+        (9999, 12, 31),
+    ]
+    for y, m, d in valid_dates:
+        cal_probe("date_to_gregorian_days1", f"[{{{y},{m},{d}}}]")
+        cal_probe("date_to_gregorian_days3", f"[{y},{m},{d}]")
+        cal_probe("day_of_the_week1", f"[{{{y},{m},{d}}}]")
+        cal_probe("day_of_the_week3", f"[{y},{m},{d}]")
+
+    for op, args in [
+        ("date_to_gregorian_days1", "[not_a_date]"),
+        ("date_to_gregorian_days3", "[2024,1,not_a_day]"),
+        ("day_of_the_week1", "[not_a_date]"),
+        ("day_of_the_week3", "[2024,1,not_a_day]"),
+    ]:
+        cal_probe(op, args)
+
+    # datetime_to_gregorian_seconds/1
+    for dt in [
+        "{{0,1,1},{0,0,0}}",
+        "{{0,1,1},{0,0,1}}",
+        "{{0,1,1},{0,1,1}}",
+        "{{1970,1,1},{0,0,0}}",
+        "{{2023,7,23},{13,31,7}}",
+        "{{2024,12,31},{23,59,59}}",
+        "not_a_datetime",
+        "{{0,1,1},not_a_time}",
+        "{{0,1,1},{-1,0,0}}",
+        "{{0,1,1},{24,0,0}}",
+        "{{0,1,1},{0,-1,0}}",
+        "{{0,1,1},{0,60,0}}",
+        "{{0,1,1},{0,0,-1}}",
+        "{{0,1,1},{0,0,60}}",
+    ]:
+        cal_probe("datetime_to_gregorian_seconds", f"[{dt}]")
+
+    # system_time_to_universal_time/2
+    for t_val, unit in [
+        ("0", "second"),
+        ("1", "second"),
+        ("-1", "second"),
+        ("-86400", "second"),
+        ("-62167219200", "second"),
+        ("951782400", "second"),
+        ("2147483647", "second"),
+        ("2147483648", "second"),
+        ("0", "millisecond"),
+        ("1", "millisecond"),
+        ("1000", "millisecond"),
+        ("-1", "millisecond"),
+        ("-999", "millisecond"),
+        ("-1000", "millisecond"),
+        ("-1001", "millisecond"),
+        ("0", "microsecond"),
+        ("999999", "microsecond"),
+        ("-1", "microsecond"),
+        ("-1000001", "microsecond"),
+        ("0", "nanosecond"),
+        ("1700000000000000000", "nanosecond"),
+        ("-1", "nanosecond"),
+        ("0", "native"),
+        ("1000000000", "native"),
+        ("-1", "native"),
+        ("1500", "1000"),
+        ("3", "2"),
+        ("-1", "2"),
+        ("-2", "2"),
+        ("-3", "2"),
+        ("-1", "1000"),
+        ("foo", "second"),
+        ("1.5", "second"),
+        ("0", "0"),
+        ("0", "-10"),
+        ("0", "bogus"),
+    ]:
+        cal_probe("system_time_to_universal_time", f"[{t_val},{unit}]")
 
 
 

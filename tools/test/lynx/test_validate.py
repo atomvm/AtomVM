@@ -6837,6 +6837,777 @@ StdlibNifOracle.run_negative_controls()
 """
 )
 
+# Deliberately uses zero calls to :maps or Map.
+MAPS_OPS_MODEL = r"""
+defmodule PureMaps do
+  import Bitwise
+
+  def eval_erl(text) do
+    {:ok, tokens, _} = :erl_scan.string(String.to_charlist(text <> "."))
+    {:ok, exprs} = :erl_parse.parse_exprs(tokens)
+    {:value, value, _} = :erl_eval.exprs(exprs, [])
+    value
+  end
+
+  defp dec_etf(<<131, rest::binary>>), do: elem(dec_term(rest), 0)
+  defp dec_term(<<97, n::8, r::binary>>), do: {n, r}
+  defp dec_term(<<98, n::32-signed-big, r::binary>>), do: {n, r}
+  defp dec_term(<<70, f::64-float, r::binary>>), do: {f, r}
+  defp dec_term(<<100, l::16-big, s::binary-size(l), r::binary>>), do: {String.to_atom(s), r}
+  defp dec_term(<<118, l::16-big, s::binary-size(l), r::binary>>), do: {String.to_atom(s), r}
+  defp dec_term(<<119, l::8, s::binary-size(l), r::binary>>), do: {String.to_atom(s), r}
+  defp dec_term(<<109, l::32-big, s::binary-size(l), r::binary>>), do: {s, r}
+  defp dec_term(<<106, r::binary>>), do: {[], r}
+  defp dec_term(<<107, l::16-big, s::binary-size(l), r::binary>>), do: {:erlang.binary_to_list(s), r}
+  defp dec_term(<<108, l::32-big, r::binary>>), do: dec_list(l, r, [])
+  defp dec_term(<<104, l::8, r::binary>>) do
+    {elems, r2} = dec_seq(l, r, [])
+    {List.to_tuple(elems), r2}
+  end
+  defp dec_term(<<116, l::32-big, r::binary>>) do
+    {pairs, r2} = dec_pairs(l, r, [])
+    {{:assoc_map, pairs}, r2}
+  end
+  defp dec_term(<<110, n::8, sign::8, d::binary-size(n), r::binary>>) do
+    val = :binary.decode_unsigned(d, :little)
+    {(if sign == 1, do: -val, else: val), r}
+  end
+
+  defp dec_list(0, r, acc) do
+    {tail, r2} = dec_term(r)
+    {rebuild_list(acc, tail), r2}
+  end
+  defp dec_list(n, r, acc) do
+    {h, r2} = dec_term(r)
+    dec_list(n - 1, r2, [h | acc])
+  end
+  defp rebuild_list([], tail), do: tail
+  defp rebuild_list([h | t], tail), do: rebuild_list(t, [h | tail])
+
+  defp dec_seq(0, r, acc), do: {Enum.reverse(acc), r}
+  defp dec_seq(n, r, acc) do
+    {h, r2} = dec_term(r)
+    dec_seq(n - 1, r2, [h | acc])
+  end
+
+  defp dec_pairs(0, r, acc), do: {Enum.reverse(acc), r}
+  defp dec_pairs(n, r, acc) do
+    {k, r1} = dec_term(r)
+    {v, r2} = dec_term(r1)
+    dec_pairs(n - 1, r2, [{k, v} | acc])
+  end
+
+  defp expand({:pow2, n}), do: {:int_raw, 1 <<< n}
+  defp expand(:neg_zero), do: {:flt_raw, <<128, 0, 0, 0, 0, 0, 0, 0>>}
+  defp expand({:seq_map, a, b}), do: {:assoc_map, Enum.map(a..b, fn k -> {k, k * 10} end)}
+  defp expand({:seq_keys, a, b}), do: Enum.to_list(a..b)
+  defp expand({:assoc_map, ps}), do: {:assoc_map, Enum.map(ps, fn {k, v} -> {expand(k), expand(v)} end)}
+  defp expand([h | t]), do: [expand(h) | expand(t)]
+  defp expand(t) when is_tuple(t), do: Tuple.to_list(t) |> Enum.map(&expand/1) |> List.to_tuple()
+  defp expand(other), do: other
+
+  defp tag_val({:flt_raw, bin}), do: {:flt, bin}
+  defp tag_val({:int_raw, i}), do: i
+  defp tag_val({:assoc_map, ps}) do
+    {:map, Enum.sort(Enum.map(ps, fn {k, v} -> {tag_val(k), tag_val(v)} end))}
+  end
+  defp tag_val(f) when is_float(f), do: {:flt, <<f::64-float>>}
+  defp tag_val(i) when is_integer(i), do: {:int, i}
+  defp tag_val([h | t]), do: [tag_val(h) | tag_val(t)]
+  defp tag_val(t) when is_tuple(t), do: Tuple.to_list(t) |> Enum.map(&tag_val/1) |> List.to_tuple()
+  defp tag_val(other), do: other
+
+  defp key_norm({:flt_raw, bin}), do: {:f, bin}
+  defp key_norm(f) when is_float(f), do: {:f, <<f::64-float>>}
+  defp key_norm(i) when is_integer(i), do: {:i, i}
+  defp key_norm([h | t]), do: [key_norm(h) | key_norm(t)]
+  defp key_norm(t) when is_tuple(t), do: Tuple.to_list(t) |> Enum.map(&key_norm/1) |> List.to_tuple()
+  defp key_norm(other), do: other
+
+  defp assoc_find([], _), do: :missing
+  defp assoc_find([{k, v} | rest], target) do
+    if key_norm(k) === key_norm(target), do: {:ok, k, v}, else: assoc_find(rest, target)
+  end
+
+  defp assoc_put([], k, v), do: [{k, v}]
+  defp assoc_put([{k0, v0} | rest], k, v) do
+    if key_norm(k0) === key_norm(k), do: [{k0, v} | rest], else: [{k0, v0} | assoc_put(rest, k, v)]
+  end
+
+  defp assoc_del([], _), do: []
+  defp assoc_del([{k0, v0} | rest], k) do
+    if key_norm(k0) === key_norm(k), do: rest, else: [{k0, v0} | assoc_del(rest, k)]
+  end
+
+  defp valid_cb?(cb), do: cb in [:add1, :mul2, :tag, :throw_boom]
+  defp apply_cb(:add1, {:int, v}), do: {:ok, v + 1}
+  defp apply_cb(:add1, v) when is_integer(v) or is_float(v), do: {:ok, v + 1}
+  defp apply_cb(:mul2, v), do: {:ok, v * 2}
+  defp apply_cb(:tag, v), do: {:ok, {:updated, v}}
+  defp apply_cb(:throw_boom, _v), do: {:exception, :throw, :boom}
+
+  defp proper_list?([]), do: true
+  defp proper_list?([_ | t]), do: proper_list?(t)
+  defp proper_list?(_), do: false
+
+  def model(:new, []), do: {:ok, {:map, []}}
+  def model(:values, [{:assoc_map, ps}]) do
+    {:ok, {:values_sorted, Enum.map(ps, &tag_val(elem(&1, 1))) |> Enum.sort()}}
+  end
+  def model(:values, [bad]), do: {:exception, :error, {:badmap, tag_val(bad)}}
+  def model(:update_with3, [key, cb, {:assoc_map, ps}]) do
+    if not valid_cb?(cb) do
+      {:exception, :error, :badarg}
+    else
+      case assoc_find(ps, key) do
+        :missing -> {:exception, :error, {:badkey, tag_val(key)}}
+        {:ok, k0, v} ->
+          case apply_cb(cb, v) do
+            {:ok, v2} -> {:ok, tag_val({:assoc_map, assoc_put(ps, k0, v2)})}
+            exc -> exc
+          end
+      end
+    end
+  end
+  def model(:update_with3, [_key, _cb, bad]), do: {:exception, :error, {:badmap, tag_val(bad)}}
+  def model(:update_with4, [key, cb, init, {:assoc_map, ps}]) do
+    if not valid_cb?(cb) do
+      {:exception, :error, :badarg}
+    else
+      case assoc_find(ps, key) do
+        :missing -> {:ok, tag_val({:assoc_map, assoc_put(ps, key, init)})}
+        {:ok, k0, v} ->
+          case apply_cb(cb, v) do
+            {:ok, v2} -> {:ok, tag_val({:assoc_map, assoc_put(ps, k0, v2)})}
+            exc -> exc
+          end
+      end
+    end
+  end
+  def model(:update_with4, [_key, _cb, _init, bad]), do: {:exception, :error, {:badmap, tag_val(bad)}}
+  def model(:with, [keys, {:assoc_map, ps}]) do
+    cond do
+      not is_list(keys) -> {:exception, :error, :badarg}
+      not proper_list?(keys) -> {:exception, :error, :function_clause}
+      true ->
+        kept = Enum.reduce(keys, [], fn k, acc ->
+          case assoc_find(ps, k) do
+            {:ok, k0, v} -> assoc_put(acc, k0, v)
+            :missing -> acc
+          end
+        end)
+        {:ok, tag_val({:assoc_map, kept})}
+    end
+  end
+  def model(:with, [_keys, bad]), do: {:exception, :error, {:badmap, tag_val(bad)}}
+  def model(:without, [keys, {:assoc_map, ps}]) do
+    cond do
+      not is_list(keys) -> {:exception, :error, :badarg}
+      not proper_list?(keys) -> {:exception, :error, :function_clause}
+      true ->
+        rem_ps = Enum.reduce(keys, ps, fn k, acc -> assoc_del(acc, k) end)
+        {:ok, tag_val({:assoc_map, rem_ps})}
+    end
+  end
+  def model(:without, [_keys, bad]), do: {:exception, :error, {:badmap, tag_val(bad)}}
+
+  def check(op_s, args_text, actual) do
+    op = String.to_atom(op_s)
+    args = eval_erl(args_text) |> then(&:erlang.term_to_binary/1) |> dec_etf() |> expand()
+    want = model(op, args)
+    cap = {:captured, tag_val(args), <<5::3>>}
+    if actual !== {want, cap} do
+      raise "PureMaps mismatch for #{op_s}(#{args_text}): expected #{inspect({want, cap})}, got #{inspect(actual)}"
+    end
+    :ok
+  end
+end
+"""
+
+# Deliberately uses zero calls to :json or JSON.
+JSON_OPS_MODEL = r"""
+defmodule PureJson do
+  import Bitwise
+
+  defp hex4(n) do
+    for s <- [12, 8, 4, 0], into: <<>> do
+      d = (n >>> s) &&& 0xF
+      <<if(d < 10, do: ?0 + d, else: ?A + d - 10)>>
+    end
+  end
+
+  def encode_binary(bin, escape_all) when is_binary(bin) do
+    ~s(") <> enc_bin(bin, escape_all, <<>>) <> ~s(")
+  end
+  def encode_binary(_, _), do: throw({:error, :function_clause})
+
+  defp enc_bin(<<>>, _, acc), do: acc
+  defp enc_bin(<<?\", rest::binary>>, ea, acc), do: enc_bin(rest, ea, acc <> "\\\"")
+  defp enc_bin(<<?\\, rest::binary>>, ea, acc), do: enc_bin(rest, ea, acc <> "\\\\")
+  defp enc_bin(<<c::utf8, rest::binary>>, ea, acc) when c < 0x20 do
+    rep = case c do
+      ?\b -> "\\b"
+      ?\t -> "\\t"
+      ?\n -> "\\n"
+      ?\f -> "\\f"
+      ?\r -> "\\r"
+      _ -> "\\u00" <> (hex4(c) |> :binary.part(2, 2))
+    end
+    enc_bin(rest, ea, acc <> rep)
+  end
+  defp enc_bin(<<c::utf8, rest::binary>>, true, acc) when c >= 0x80 do
+    rep = if c < 0x10000 do
+      "\\u" <> hex4(c)
+    else
+      c1 = c - 0x10000
+      hi = 0xD800 + (c1 >>> 10)
+      lo = 0xDC00 + (c1 &&& 0x3FF)
+      "\\u" <> hex4(hi) <> "\\u" <> hex4(lo)
+    end
+    enc_bin(rest, true, acc <> rep)
+  end
+  defp enc_bin(<<c::utf8, rest::binary>>, ea, acc), do: enc_bin(rest, ea, <<acc::binary, c::utf8>>)
+  defp enc_bin(<<b, rest::binary>>, _, _)
+       when byte_size(rest) < 3 and
+              ((b >= 0xC0 and b < 0xE0 and byte_size(rest) < 1) or
+               (b >= 0xE0 and b < 0xF0 and byte_size(rest) < 2) or
+               (b >= 0xF0 and b < 0xF8 and byte_size(rest) < 3)),
+       do: throw({:error, :unexpected_end})
+  defp enc_bin(<<b, _::binary>>, _, _), do: throw({:error, {:invalid_byte, b}})
+
+  defp enc_list([], _), do: "[]"
+  defp enc_list([h | t], ea), do: "[" <> enc_val(h, ea) <> enc_list_t(t, ea)
+  defp enc_list(_, _), do: throw({:error, :function_clause})
+  defp enc_list_t([], _), do: "]"
+  defp enc_list_t([h | t], ea), do: "," <> enc_val(h, ea) <> enc_list_t(t, ea)
+  defp enc_list_t(_, _), do: throw({:error, :function_clause})
+
+  defp enc_atom(:null, _), do: "null"
+  defp enc_atom(true, _), do: "true"
+  defp enc_atom(false, _), do: "false"
+  defp enc_atom(a, ea) when is_atom(a), do: enc_val(Atom.to_string(a), ea)
+  defp enc_atom(_, _), do: throw({:error, :badarg})
+
+  defp enc_key(k, ea) when is_binary(k), do: encode_binary(k, ea)
+  defp enc_key(k, ea) when is_atom(k), do: encode_binary(Atom.to_string(k), ea)
+  defp enc_key(k, _ea) when is_integer(k), do: encode_binary(:erlang.integer_to_binary(k), false)
+  defp enc_key(k, _ea) when is_float(k), do: encode_binary(:erlang.float_to_binary(k, [:short]), false)
+  defp enc_key(_, _), do: throw({:error, :function_clause})
+
+  defp enc_pairs([], _ea, _checked, _mask_dup), do: "{}"
+  defp enc_pairs([{k, v} | t], ea, checked, mask_dup) do
+    {parts, _seen} = enc_pairs_loop([{k, v} | t], ea, checked, mask_dup, [], [])
+    "{" <> (parts |> Enum.reverse() |> Enum.join(",")) <> "}"
+  end
+  defp enc_pairs(_, _ea, _checked, _mask_dup), do: throw({:error, :function_clause})
+
+  defp enc_pairs_loop([], _ea, _checked, _mask_dup, acc, seen), do: {acc, seen}
+  defp enc_pairs_loop([{k, v} | t], ea, checked, mask_dup, acc, seen) do
+    ek = enc_key(k, ea)
+    if checked and ek in seen do
+      if mask_dup, do: throw({:error, :duplicate_key}), else: throw({:error, {:duplicate_key, k}})
+    end
+    enc_pairs_loop(t, ea, checked, mask_dup, [(ek <> ":" <> enc_val(v, ea)) | acc], [ek | seen])
+  end
+  defp enc_pairs_loop(_, _ea, _checked, _mask_dup, _acc, _seen), do: throw({:error, :function_clause})
+
+  defp etf_map_pairs(m) when is_map(m) do
+    <<131, 116, _::32, _::binary>> = :erlang.term_to_binary(m)
+    Enum.to_list(m)
+  end
+
+  defp enc_val({:pair, a, b}, :custom_pair), do: enc_list([a, b], :custom_pair)
+  defp enc_val(b, :escape_all_strings) when is_binary(b), do: encode_binary(b, true)
+  defp enc_val(v, ea) when is_atom(v), do: enc_atom(v, ea)
+  defp enc_val(v, _) when is_binary(v), do: encode_binary(v, false)
+  defp enc_val(v, _) when is_integer(v), do: :erlang.integer_to_binary(v)
+  defp enc_val(v, _) when is_float(v), do: :erlang.float_to_binary(v, [:short])
+  defp enc_val(v, ea) when is_list(v), do: enc_list(v, ea)
+  defp enc_val(v, ea) when is_map(v), do: enc_pairs(etf_map_pairs(v), ea, false, false)
+  defp enc_val(other, _), do: throw({:error, {:unsupported_type, other}})
+
+  # --- RFC 8259 Decoder ---
+  defp skip_ws(<<c, r::binary>>) when c in [?\s, ?\t, ?\n, ?\r], do: skip_ws(r)
+  defp skip_ws(b), do: b
+
+  def decode_raw(bin, acc0, dec_spec) when is_binary(bin) and (dec_spec != :not_a_map) do
+    {val, acc1, rest} = dec_value(skip_ws(bin), acc0, dec_spec)
+    rest2 = case skip_ws(rest) do
+      <<>> -> <<>>
+      _ -> rest
+    end
+    {val, acc1, rest2}
+  end
+  def decode_raw(bin, _acc0, _dec_spec) when not is_binary(bin), do: throw({:error, :function_clause})
+  def decode_raw(_, _, :not_a_map), do: throw({:error, {:badmap, :not_a_map}})
+
+  def decode(bin, acc0, dec_spec) do
+    try do
+      decode_raw(bin, acc0, dec_spec)
+    catch
+      {:error, :unexpected_end} ->
+        try do
+          {v, a, r} = decode_raw(bin <> " ", acc0, dec_spec)
+          if r in [<<>>, " "], do: {v, a, <<>>}, else: throw({:error, :unexpected_end})
+        catch
+          {:error, {:unexpected_sequence, _}} = exc -> throw(exc)
+          _ -> throw({:error, :unexpected_end})
+        end
+    end
+  end
+
+  defp dec_value(<<"true", r::binary>>, acc, _), do: {true, acc, r}
+  defp dec_value(<<"false", r::binary>>, acc, _), do: {false, acc, r}
+  defp dec_value(<<"null", r::binary>>, acc, dec), do: {(if dec == :custom_all, do: nil, else: :null), acc, r}
+  defp dec_value(<<?\", r::binary>>, acc, dec) do
+    {s, r2} = dec_str(r, <<>>)
+    v = if dec == :custom_all, do: {:str, s}, else: s
+    {v, acc, r2}
+  end
+  defp dec_value(<<?[, r::binary>>, acc, dec), do: dec_arr(skip_ws(r), acc, dec)
+  defp dec_value(<<?{, r::binary>>, acc, dec), do: dec_obj(skip_ws(r), acc, dec)
+  defp dec_value(<<?-, _::binary>> = b, acc, dec), do: dec_num(b, acc, dec)
+  defp dec_value(<<d, _::binary>> = b, acc, dec) when d >= ?0 and d <= ?9, do: dec_num(b, acc, dec)
+  defp dec_value(<<b, _::binary>> = bin, _, _) when b in [?t, ?f, ?n] do
+    exp = case b do ?t -> "true"; ?f -> "false"; ?n -> "null" end
+    len = byte_size(bin)
+    case exp do
+      <<pre::binary-size(^len), _::binary>> when pre == bin -> throw({:error, :unexpected_end})
+      _ -> throw({:error, {:invalid_byte, b}})
+    end
+  end
+  defp dec_value(<<b, _::binary>>, _, _), do: throw({:error, {:invalid_byte, b}})
+  defp dec_value(<<>>, _, _), do: throw({:error, :unexpected_end})
+
+  defp dec_arr(<<?], r::binary>>, acc, dec) do
+    res = if dec == :custom_all, do: [], else: []
+    {res, acc, r}
+  end
+  defp dec_arr(b, acc, dec), do: dec_arr_loop(b, [], 0, acc, dec)
+  defp dec_arr_loop(b, items, idx, old_acc, dec) do
+    {v, _, r1} = dec_value(b, old_acc, dec)
+    items2 = if dec == :custom_all, do: [{idx, v} | items], else: [v | items]
+    case skip_ws(r1) do
+      <<?], r2::binary>> -> {Enum.reverse(items2), old_acc, r2}
+      <<?,, r2::binary>> -> dec_arr_loop(skip_ws(r2), items2, idx + 1, old_acc, dec)
+      <<byte, _::binary>> -> throw({:error, {:invalid_byte, byte}})
+      <<>> -> throw({:error, :unexpected_end})
+    end
+  end
+
+  defp dec_obj(<<?}, r::binary>>, acc, dec) do
+    res = if dec == :custom_all, do: {:obj_kv, []}, else: %{}
+    {res, acc, r}
+  end
+  defp dec_obj(<<?\", r::binary>>, acc, dec), do: dec_obj_loop(r, [], acc, dec)
+  defp dec_obj(<<b, _::binary>>, _, _), do: throw({:error, {:invalid_byte, b}})
+  defp dec_obj(<<>>, _, _), do: throw({:error, :unexpected_end})
+
+  defp dec_obj_loop(r, pairs, old_acc, dec) do
+    {k0, r1} = dec_str(r, <<>>)
+    k = if dec == :custom_all, do: {:str, k0}, else: k0
+    case skip_ws(r1) do
+      <<?:, r2::binary>> ->
+        {v, _, r3} = dec_value(skip_ws(r2), old_acc, dec)
+        pairs2 = [{k, v} | pairs]
+        case skip_ws(r3) do
+          <<?}, r4::binary>> ->
+            res = if dec == :custom_all, do: {:obj_kv, Enum.reverse(pairs2)}, else: Map.new(pairs2)
+            {res, old_acc, r4}
+          <<?,, r4::binary>> ->
+            case skip_ws(r4) do
+              <<?\", r5::binary>> -> dec_obj_loop(r5, pairs2, old_acc, dec)
+              <<b, _::binary>> -> throw({:error, {:invalid_byte, b}})
+              <<>> -> throw({:error, :unexpected_end})
+            end
+          <<b, _::binary>> -> throw({:error, {:invalid_byte, b}})
+          <<>> -> throw({:error, :unexpected_end})
+        end
+      <<b, _::binary>> -> throw({:error, {:invalid_byte, b}})
+      <<>> -> throw({:error, :unexpected_end})
+    end
+  end
+
+  defp dec_str(<<?\", r::binary>>, acc), do: {acc, r}
+  defp dec_str(<<?\\, r::binary>>, acc), do: dec_esc(r, acc)
+  defp dec_str(<<c::utf8, _::binary>>, _) when c < 0x20, do: throw({:error, {:invalid_byte, c}})
+  defp dec_str(<<c::utf8, r::binary>>, acc), do: dec_str(r, <<acc::binary, c::utf8>>)
+  defp dec_str(<<b, r::binary>>, _)
+       when byte_size(r) < 3 and
+              ((b >= 0xC0 and b < 0xE0 and byte_size(r) < 1) or
+               (b >= 0xE0 and b < 0xF0 and byte_size(r) < 2) or
+               (b >= 0xF0 and b < 0xF8 and byte_size(r) < 3)),
+       do: throw({:error, :unexpected_end})
+  defp dec_str(<<b, _::binary>>, _), do: throw({:error, {:invalid_byte, b}})
+  defp dec_str(<<>>, _), do: throw({:error, :unexpected_end})
+
+  defp dec_esc(<<c, r::binary>>, acc) when c in [?\", ?\\, ?/, ?b, ?f, ?n, ?r, ?t] do
+    ch = case c do ?\" -> ?\"; ?\\ -> ?\\; ?/ -> ?/; ?b -> ?\b; ?f -> ?\f; ?n -> ?\n; ?r -> ?\r; ?t -> ?\t end
+    dec_str(r, <<acc::binary, ch::8>>)
+  end
+  defp dec_esc(<<?u, h1, h2, h3, h4, r::binary>>, acc) do
+    seq = <<?\\, ?u, h1, h2, h3, h4>>
+    cp = parse_hex4(h1, h2, h3, h4, seq)
+    cond do
+      cp >= 0xD800 and cp <= 0xDBFF ->
+        case r do
+          <<?\\, ?u, l1, l2, l3, l4, r2::binary>> ->
+            seq2 = <<seq::binary, ?\\, ?u, l1, l2, l3, l4>>
+            lo = parse_hex4(l1, l2, l3, l4, seq2)
+            if lo >= 0xDC00 and lo <= 0xDFFF do
+              full = 0x10000 + ((cp - 0xD800) <<< 10) + (lo - 0xDC00)
+              dec_str(r2, <<acc::binary, full::utf8>>)
+            else
+              throw({:error, {:unexpected_sequence, seq2}})
+            end
+          _ -> throw({:error, :unexpected_end})
+        end
+      cp >= 0xDC00 and cp <= 0xDFFF -> throw({:error, {:unexpected_sequence, seq}})
+      true -> dec_str(r, <<acc::binary, cp::utf8>>)
+    end
+  end
+  defp dec_esc(<<?u, _::binary>>, _), do: throw({:error, :unexpected_end})
+  defp dec_esc(<<b, _::binary>>, _), do: throw({:error, {:invalid_byte, b}})
+  defp dec_esc(<<>>, _), do: throw({:error, :unexpected_end})
+
+  defp parse_hex4(a, b, c, d, seq) do
+    hex = fn ch ->
+      cond do
+        ch >= ?0 and ch <= ?9 -> ch - ?0
+        ch >= ?a and ch <= ?f -> ch - ?a + 10
+        ch >= ?A and ch <= ?F -> ch - ?A + 10
+        true -> throw({:error, {:unexpected_sequence, seq}})
+      end
+    end
+    (hex.(a) <<< 12) ||| (hex.(b) <<< 8) ||| (hex.(c) <<< 4) ||| hex.(d)
+  end
+
+  defp dec_num(b, acc, dec) do
+    {kind, raw, rest} = scan_num(b)
+    val = case kind do
+      :int ->
+        i = :erlang.binary_to_integer(raw)
+        if dec == :custom_all, do: i * 2, else: i
+      :flt ->
+        if dec in [:custom_all, :float_raw] do
+          {:flt_raw, raw}
+        else
+          try do :erlang.binary_to_float(raw) rescue _ -> throw({:error, {:unexpected_sequence, raw}}) end
+        end
+      :flt_exp ->
+        [ip, ep] = String.split(raw, ["e", "E"], parts: 2)
+        norm = ip <> ".0" <> (if String.contains?(raw, "E"), do: "E", else: "e") <> ep
+        if dec in [:custom_all, :float_raw] do
+          {:flt_raw, norm}
+        else
+          try do :erlang.binary_to_float(norm) rescue _ -> throw({:error, {:unexpected_sequence, norm}}) end
+        end
+    end
+    {val, acc, rest}
+  end
+
+  defp scan_num(<<?-, r::binary>>), do: scan_after_minus(r, <<?->>)
+  defp scan_num(<<?0, r::binary>>), do: scan_zero(r, <<?0>>)
+  defp scan_num(<<d, r::binary>>) when d >= ?1 and d <= ?9, do: scan_digits(r, <<d>>)
+
+  defp scan_after_minus(<<?0, r::binary>>, p), do: scan_zero(r, <<p::binary, ?0>>)
+  defp scan_after_minus(<<d, r::binary>>, p) when d >= ?1 and d <= ?9, do: scan_digits(r, <<p::binary, d>>)
+  defp scan_after_minus(<<b, _::binary>>, _), do: throw({:error, {:invalid_byte, b}})
+  defp scan_after_minus(<<>>, _), do: throw({:error, :unexpected_end})
+
+  defp scan_zero(<<?., r::binary>>, p), do: scan_frac1(r, <<p::binary, ?.>>)
+  defp scan_zero(<<e, r::binary>>, p) when e in [?e, ?E], do: scan_exp_s(r, <<p::binary, e>>, :flt_exp)
+  defp scan_zero(<<>>, _), do: throw({:error, :unexpected_end})
+  defp scan_zero(r, p), do: {:int, p, r}
+
+  defp scan_digits(<<d, r::binary>>, p) when d >= ?0 and d <= ?9, do: scan_digits(r, <<p::binary, d>>)
+  defp scan_digits(<<?., r::binary>>, p), do: scan_frac1(r, <<p::binary, ?.>>)
+  defp scan_digits(<<e, r::binary>>, p) when e in [?e, ?E], do: scan_exp_s(r, <<p::binary, e>>, :flt_exp)
+  defp scan_digits(<<>>, _), do: throw({:error, :unexpected_end})
+  defp scan_digits(r, p), do: {:int, p, r}
+
+  defp scan_frac1(<<d, r::binary>>, p) when d >= ?0 and d <= ?9, do: scan_frac(r, <<p::binary, d>>)
+  defp scan_frac1(<<b, _::binary>>, _), do: throw({:error, {:invalid_byte, b}})
+  defp scan_frac1(<<>>, _), do: throw({:error, :unexpected_end})
+
+  defp scan_frac(<<d, r::binary>>, p) when d >= ?0 and d <= ?9, do: scan_frac(r, <<p::binary, d>>)
+  defp scan_frac(<<e, r::binary>>, p) when e in [?e, ?E], do: scan_exp_s(r, <<p::binary, e>>, :flt)
+  defp scan_frac(<<>>, _), do: throw({:error, :unexpected_end})
+  defp scan_frac(r, p), do: {:flt, p, r}
+
+  defp scan_exp_s(<<s, r::binary>>, p, k) when s in [?+, ?-], do: scan_exp1(r, <<p::binary, s>>, k)
+  defp scan_exp_s(r, p, k), do: scan_exp1(r, p, k)
+
+  defp scan_exp1(<<d, r::binary>>, p, k) when d >= ?0 and d <= ?9, do: scan_exp(r, <<p::binary, d>>, k)
+  defp scan_exp1(<<b, _::binary>>, _, _), do: throw({:error, {:invalid_byte, b}})
+  defp scan_exp1(<<>>, _, _), do: throw({:error, :unexpected_end})
+
+  defp scan_exp(<<d, r::binary>>, p, k) when d >= ?0 and d <= ?9, do: scan_exp(r, <<p::binary, d>>, k)
+  defp scan_exp(<<>>, _, _), do: throw({:error, :unexpected_end})
+  defp scan_exp(r, p, k), do: {k, p, r}
+
+  defp decode_stream([first | rest], acc0, dec) do
+    do_stream(first, rest, [], acc0, dec)
+  end
+  defp do_stream(buf, rem_chunks, steps, acc0, dec) do
+    try do
+      res = decode_raw(buf, acc0, dec)
+      true = (rem_chunks == [])
+      {Enum.reverse([:done | steps]), tag_stream_res(res)}
+    catch
+      {:error, :unexpected_end} ->
+        [nxt | tl] = rem_chunks
+        steps2 = [:continue | steps]
+        case nxt do
+          :end_of_input ->
+            try do
+              {v, a, r} = decode_raw(buf <> " ", acc0, dec)
+              if r in [<<>>, " "], do: {Enum.reverse([:done | steps2]), tag_stream_res({v, a, <<>>})}, else: throw({:error, :unexpected_end})
+            catch
+              {:error, {:unexpected_sequence, _}} = exc -> throw(exc)
+              _ -> throw({:error, :unexpected_end})
+            end
+          chunk -> do_stream(buf <> chunk, tl, steps2, acc0, dec)
+        end
+    end
+  end
+
+  defp tag_val(f) when is_float(f), do: {:flt, <<f::64-float>>}
+  defp tag_val([h | t]), do: [tag_val(h) | tag_val(t)]
+  defp tag_val(t) when is_tuple(t), do: Tuple.to_list(t) |> Enum.map(&tag_val/1) |> List.to_tuple()
+  defp tag_val(m) when is_map(m), do: {:map, Enum.sort(Enum.map(etf_map_pairs(m), fn {k, v} -> {tag_val(k), tag_val(v)} end))}
+  defp tag_val(other), do: other
+  defp tag_stream_res({v, a, r}), do: {tag_val(v), a, r}
+
+  def model(op, args) do
+    try do
+      res = case {op, args} do
+        {:encode1, [v]} -> enc_val(v, :default)
+        {:encode2, [v, enc]} -> enc_val(v, enc)
+        {:encode_value, [v, enc]} -> enc_val(v, enc)
+        {:encode_atom, [a, enc]} -> enc_atom(a, enc)
+        {:encode_integer, [i]} when is_integer(i) -> :erlang.integer_to_binary(i)
+        {:encode_integer, [_]} -> throw({:error, :badarg})
+        {:encode_float, [f]} when is_float(f) -> :erlang.float_to_binary(f, [:short])
+        {:encode_float, [_]} -> throw({:error, :badarg})
+        {:encode_list, [l, enc]} -> enc_list(l, enc)
+        {:encode_map, [m, enc]} when is_map(m) -> enc_pairs(etf_map_pairs(m), enc, false, false)
+        {:encode_map, [_, _]} -> throw({:error, :function_clause})
+        {:encode_map_checked, [m, enc]} when is_map(m) -> enc_pairs(etf_map_pairs(m), enc, true, true)
+        {:encode_map_checked, [bad, _]} -> throw({:error, {:badmap, bad}})
+        {:encode_key_value_list, [ps, enc]} when is_list(ps) -> enc_pairs(ps, enc, false, false)
+        {:encode_key_value_list_checked, [ps, enc]} when is_list(ps) -> enc_pairs(ps, enc, true, false)
+        {:encode_key_value_list_checked, _} -> throw({:error, :function_clause})
+        {:encode_binary, [b]} -> encode_binary(b, false)
+        {:encode_binary_escape_all, [b]} -> encode_binary(b, true)
+        {:decode1, [b]} ->
+          {v, _, r} = decode(b, :ok, :default)
+          case skip_ws(r) do
+            <<>> -> tag_val(v)
+            <<byte, _::binary>> -> throw({:error, {:invalid_byte, byte}})
+          end
+        {:decode3, [b, a0, dec]} ->
+          {v, a1, r} = decode(b, a0, dec)
+          {tag_val(v), a1, r}
+        {:decode_stream, [chunks, a0, dec]} -> decode_stream(chunks, a0, dec)
+        {:decode_continue_bad, _} -> throw({:error, :function_clause})
+      end
+      {:ok, res}
+    catch
+      {:error, reason} -> {:exception, :error, reason}
+    end
+  end
+end
+"""
+
+# Deliberately uses zero calls to :calendar.
+CALENDAR_OPS_MODEL = r"""
+defmodule PureCalendar do
+  defp floor_div(a, b) when b > 0 do
+    q = div(a, b)
+    if rem(a, b) < 0, do: q - 1, else: q
+  end
+
+  def days({y, m, d}), do: days(y, m, d)
+  def days(_), do: throw(:function_clause)
+  def days(y, m, d) when is_integer(y) and y >= 0 and is_integer(m) and m >= 1 and m <= 12 and is_integer(d) and d >= 1 and d <= 31 do
+    yy = if m <= 2, do: y - 1, else: y
+    era = floor_div(yy, 400)
+    yoe = yy - era * 400
+    mo = if m > 2, do: -3, else: 9
+    doy = div(153 * (m + mo) + 2, 5) + d - 1
+    doe = yoe * 365 + div(yoe, 4) - div(yoe, 100) + doy
+    era * 146097 + doe + 60
+  end
+  def days(_, _, _), do: throw(:function_clause)
+
+  def dow({y, m, d}), do: rem(days(y, m, d) + 5, 7) + 1
+  def dow(_), do: throw(:function_clause)
+  def dow(y, m, d), do: rem(days(y, m, d) + 5, 7) + 1
+
+  def secs({date, {h, mi, s}})
+      when is_integer(h) and h >= 0 and h <= 23 and is_integer(mi) and mi >= 0 and mi <= 59 and is_integer(s) and s >= 0 and s <= 59 do
+    days(date) * 86400 + h * 3600 + mi * 60 + s
+  end
+  def secs(_), do: throw(:function_clause)
+
+  def univ(t, unit) when is_integer(t) do
+    divisor = case unit do
+      :second -> 1
+      :millisecond -> 1000
+      :microsecond -> 1_000_000
+      :nanosecond -> 1_000_000_000
+      :native -> 1_000_000_000
+      u when is_integer(u) and u > 0 -> u
+      _ -> throw(:badarg)
+    end
+    s = floor_div(t, divisor)
+    d_unix = floor_div(s, 86400)
+    tod = s - d_unix * 86400
+    z = d_unix + 719468
+    era = floor_div(z, 146097)
+    doe = z - era * 146097
+    yoe = div(doe - div(doe, 1460) + div(doe, 36524) - div(doe, 146096), 365)
+    y = yoe + era * 400
+    doy = doe - (365 * yoe + div(yoe, 4) - div(yoe, 100))
+    mp = div(5 * doy + 2, 153)
+    dd = doy - div(153 * mp + 2, 5) + 1
+    mm = mp + if(mp < 10, do: 3, else: -9)
+    yr = y + if(mm <= 2, do: 1, else: 0)
+    hh = div(tod, 3600)
+    mi = div(rem(tod, 3600), 60)
+    ss = rem(tod, 60)
+    {{yr, mm, dd}, {hh, mi, ss}}
+  end
+  def univ(_, _), do: throw(:badarg)
+
+  def model(op, args) do
+    try do
+      res = case {op, args} do
+        {:date_to_gregorian_days1, [d]} -> days(d)
+        {:date_to_gregorian_days3, [y, m, d]} -> days(y, m, d)
+        {:datetime_to_gregorian_seconds, [dt]} -> secs(dt)
+        {:day_of_the_week1, [d]} -> dow(d)
+        {:day_of_the_week3, [y, m, d]} -> dow(y, m, d)
+        {:system_time_to_universal_time, [t, u]} -> univ(t, u)
+      end
+      {:ok, res}
+    catch
+      :function_clause -> {:exception, :error, :function_clause}
+      :badarg -> {:exception, :error, :badarg}
+    end
+  end
+end
+"""
+
+MJC_ORACLE_DRIVER = (
+    MAPS_OPS_MODEL
+    + JSON_OPS_MODEL
+    + CALENDAR_OPS_MODEL
+    + r"""
+defmodule MjcOracle do
+  def eval_erl(text) do
+    {:ok, tokens, _} = :erl_scan.string(String.to_charlist(text <> "."))
+    {:ok, exprs} = :erl_parse.parse_exprs(tokens)
+    {:value, value, _} = :erl_eval.exprs(exprs, [])
+    value
+  end
+
+  def expand({:pow2, n}), do: Bitwise.bsl(1, n)
+  def expand(:neg_zero) do
+    <<f::64-float>> = <<128, 0, 0, 0, 0, 0, 0, 0>>
+    f
+  end
+  def expand([h | t]), do: [expand(h) | expand(t)]
+  def expand(t) when is_tuple(t), do: Tuple.to_list(t) |> Enum.map(&expand/1) |> List.to_tuple()
+  def expand(m) when is_map(m), do: Map.new(m, fn {k, v} -> {expand(k), expand(v)} end)
+  def expand(other), do: other
+
+  def tag_val(f) when is_float(f), do: {:flt, <<f::64-float>>}
+  def tag_val([h | t]), do: [tag_val(h) | tag_val(t)]
+  def tag_val(t) when is_tuple(t), do: Tuple.to_list(t) |> Enum.map(&tag_val/1) |> List.to_tuple()
+  def tag_val(m) when is_map(m), do: {:map, Enum.sort(Enum.map(Map.to_list(m), fn {k, v} -> {tag_val(k), tag_val(v)} end))}
+  def tag_val(other), do: other
+
+  def check_entry(c, obs) do
+    {:ok, payload} = obs
+    case c["otp_extension"] do
+      "maps_ops" ->
+        [op_s, args_text] = c["maps_ops"]
+        :ok = PureMaps.check(op_s, args_text, payload)
+      "json_ops" ->
+        [op_s, args_text] = c["json_ops"]
+        args = expand(eval_erl(args_text))
+        want = PureJson.model(String.to_atom(op_s), args)
+        expected = {want, {:captured, tag_val(args), <<5::3>>}}
+        if payload !== expected do
+          raise "PureJson mismatch for #{op_s}(#{args_text}): expected #{inspect(expected)}, got #{inspect(payload)}"
+        end
+      "calendar_ops" ->
+        [op_s, args_text] = c["calendar_ops"]
+        args = eval_erl(args_text)
+        want = PureCalendar.model(String.to_atom(op_s), args)
+        expected = {want, args, {:captured, args, <<5::3>>}}
+        if payload !== expected do
+          raise "PureCalendar mismatch for #{op_s}(#{args_text}): expected #{inspect(expected)}, got #{inspect(payload)}"
+        end
+    end
+    :ok
+  end
+
+  def assert_rejects(fun) do
+    rejected = try do
+      fun.()
+      false
+    rescue
+      _ -> true
+    catch
+      _, _ -> true
+    end
+    unless rejected, do: raise("Negative control unexpectedly passed!")
+  end
+
+  def run_negative_controls do
+    # 4 maps negative controls
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "maps_ops", "maps_ops" => ["new", "[]"]}, {:ok, {{:ok, {:map, [{:a, 1}]}}, {:captured, [], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "maps_ops", "maps_ops" => ["values", ~S([#{a => 1}])]}, {:ok, {{:ok, {:values_sorted, [1]}}, {:captured, [{:map, [{:a, {:int, 1}}]}], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "maps_ops", "maps_ops" => ["update_with3", ~S([1.0,add1,#{1 => 10}])]}, {:ok, {{:ok, {:map, [{{:int, 1}, {:int, 11}}]}}, {:captured, [{:flt, <<1.0::64-float>>}, :add1, {:map, [{{:int, 1}, {:int, 10}}]}], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "maps_ops", "maps_ops" => ["with", "[[a],not_a_map]"]}, {:ok, {{:exception, :error, :badarg}, {:captured, [[:a], :not_a_map], <<5::3>>}}}) end)
+
+    # 4 json negative controls
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "json_ops", "json_ops" => ["encode_atom", "[null,default]"]}, {:ok, {{:ok, "\"null\""}, {:captured, [:null, :default], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "json_ops", "json_ops" => ["encode_map", "[123,default]"]}, {:ok, {{:exception, :error, {:badmap, 123}}, {:captured, [123, :default], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "json_ops", "json_ops" => ["encode_binary_escape_all", "[<<195,169>>]"]}, {:ok, {{:ok, <<"\"é\"">>}, {:captured, [<<"é">>], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "json_ops", "json_ops" => ["decode1", "[<<\"-0.0\">>]"]}, {:ok, {{:ok, {:flt, <<0.0::64-float>>}}, {:captured, ["-0.0"], <<5::3>>}}}) end)
+
+    # 4 calendar negative controls
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "calendar_ops", "calendar_ops" => ["system_time_to_universal_time", "[-1,millisecond]"]}, {:ok, {{:ok, {{1970, 1, 1}, {0, 0, 0}}}, [-1, :millisecond], {:captured, [-1, :millisecond], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "calendar_ops", "calendar_ops" => ["system_time_to_universal_time", "[-1001,millisecond]"]}, {:ok, {{:ok, {{1969, 12, 31}, {23, 59, 59}}}, [-1001, :millisecond], {:captured, [-1001, :millisecond], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "calendar_ops", "calendar_ops" => ["system_time_to_universal_time", "[1500,1000]"]}, {:ok, {{:exception, :error, :badarg}, [1500, 1000], {:captured, [1500, 1000], <<5::3>>}}}) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "calendar_ops", "calendar_ops" => ["day_of_the_week1", "[{1970,1,1}]"]}, {:ok, {{:ok, 3}, [{1970, 1, 1}], {:captured, [{1970, 1, 1}], <<5::3>>}}}) end)
+    IO.puts("12 negative controls rejected")
+  end
+end
+
+[path] = System.argv()
+read = fn name -> JSON.decode!(File.read!(Path.join(path, name))) end
+cases = read.("cases.json")
+for {vm, rows} <- [otp: read.("manifest.json")["expected"],
+                   atomvm: Enum.map(read.("actuals.json"), fn row ->
+                     "ok" = row["status"]
+                     row["value"]
+                   end)] do
+  true = length(rows) === length(cases)
+  for {c, row} <- Enum.zip(cases, rows) do
+    obs = :erlang.binary_to_term(Base.decode64!(row))
+    MjcOracle.check_entry(c, obs)
+  end
+  IO.puts("#{vm}: #{length(rows)} independent maps/json/calendar contracts")
+end
+MjcOracle.run_negative_controls()
+"""
+)
+
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = Path(__file__).with_name("validate.py")
@@ -7856,6 +8627,66 @@ class ValidationTests(unittest.TestCase):
                     )
                     self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
                     self.assertIn("16 negative controls rejected", check.stdout)
+
+    def test_maps_json_calendar_ops_and_replay(self):
+        self.assertNotIn(":maps", MAPS_OPS_MODEL)
+        self.assertNotIn("Map.", MAPS_OPS_MODEL)
+        self.assertNotIn(":json", JSON_OPS_MODEL)
+        self.assertNotIn("JSON.", JSON_OPS_MODEL)
+        self.assertNotIn(":calendar", CALENDAR_OPS_MODEL)
+
+        all_cases = lean_runtime.cases()
+        mp_cases = [c for c in all_cases if c.get("otp_extension") == "maps_ops"]
+        js_cases = [c for c in all_cases if c.get("otp_extension") == "json_ops"]
+        ca_cases = [c for c in all_cases if c.get("otp_extension") == "calendar_ops"]
+
+        self.assertEqual(len(mp_cases), 59)
+        self.assertEqual(len(js_cases), 156)
+        self.assertEqual(len(ca_cases), 106)
+        selected = mp_cases + js_cases + ca_cases
+
+        self.assertEqual(
+            {c["maps_ops"][0] for c in mp_cases},
+            {"new", "values", "update_with3", "update_with4", "with", "without"},
+        )
+        self.assertEqual(
+            {c["json_ops"][0] for c in js_cases},
+            {"encode1", "encode2", "encode_value", "encode_atom", "encode_integer",
+             "encode_float", "encode_list", "encode_map", "encode_map_checked",
+             "encode_key_value_list", "encode_key_value_list_checked",
+             "encode_binary", "encode_binary_escape_all",
+             "decode1", "decode3", "decode_stream", "decode_continue_bad"},
+        )
+        self.assertEqual(
+            {c["calendar_ops"][0] for c in ca_cases},
+            {"date_to_gregorian_days1", "date_to_gregorian_days3",
+             "datetime_to_gregorian_seconds", "day_of_the_week1",
+             "day_of_the_week3", "system_time_to_universal_time"},
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source = work / "input.json"
+            for name, cases in [("all", selected), ("replay", selected[::-5])]:
+                with self.subTest(name=name):
+                    source.write_text(json.dumps(cases))
+                    output = work / name
+                    self.assertEqual(
+                        self.invoke(output, "--replay", source, "--jobs", 4),
+                        {"laws": 0, "passed": len(cases), "failed": 0,
+                         "unverified": 0, "uncovered": 0},
+                    )
+                    saved = json.loads((output / "cases.json").read_text())
+                    self.assertEqual(
+                        [c["otp_extension"] for c in saved],
+                        [c["otp_extension"] for c in cases],
+                    )
+                    check = subprocess.run(
+                        ["elixir", "-e", MJC_ORACLE_DRIVER, str(output)],
+                        capture_output=True, text=True, timeout=60,
+                    )
+                    self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+                    self.assertIn("12 negative controls rejected", check.stdout)
 
     def test_queue_sequences_match_list_model_and_reordered_replay(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -10160,14 +10991,13 @@ class ValidationTests(unittest.TestCase):
                 "base64_invalid_error_reason": 15,
                 "base64_iolist_whitespace_and_byte_range": 4,
                 "calendar_date_range_guards": 6,
-                "calendar_negative_subsecond_system_time": 4,
                 "calendar_unimplemented_functions": 8,
                 "array_module_unimplemented": 3,
                 "gb_trees_module_unimplemented": 3,
                 "rand_module_unimplemented": 3,
             },
         )
-        self.assertEqual(total_expected, 192)
+        self.assertEqual(total_expected, 188)
         all_exprs = {c["expression"] for c in all_entries}
         for area in areas:
             for expr in area["expressions"]:

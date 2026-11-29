@@ -16,7 +16,7 @@ runner semantics in [README.md](README.md).
   latest upstream refresh below.
 - `fixtures.py` selects 2,351 calls with metadata for all 203 exports in 13
   translation-fixture modules. This is direct-call coverage, not branch coverage.
-- `lean_runtime.py` selects 20,597 public-behavior recipes inspired by Lean tests
+- `lean_runtime.py` selects 20,918 public-behavior recipes inspired by Lean tests
   and upstream examples (`377` of `478` Lean test sites across all 28 files). Source
   attribution is not an assertion of theorem premises or proof coverage.
 - `--lynx` freshly checks nine fixture laws. Nineteen finite instances require
@@ -41,6 +41,86 @@ and `Modules/PersistentTerm.lean`. New model files do not imply runtime support:
 `persistent_term` remains an observed API gap. Local `erlang:exit_signal/2` is
 implemented with the separate regression and differential batch below.
 Fixture validation does not establish complete runtime-model support.
+
+## Thinly covered deterministic modules (`maps`, `json`, `calendar`)
+
+Add 321 direct recipes (`59` `maps_ops` + `156` `json_ops` + `106`
+`calendar_ops`) covering the remaining 6/34 `maps` exports (`new/0`, `values/1`,
+`update_with/3,4`, `with/2`, `without/2`), all 17 `json` exports (including the
+11 unreferenced encoder helpers `encode_value/2`, `encode_atom/2`,
+`encode_integer/1`, `encode_float/1`, `encode_list/2`, `encode_map/2`,
+`encode_map_checked/2`, `encode_key_value_list/2`,
+`encode_key_value_list_checked/2`, `encode_binary/1`,
+`encode_binary_escape_all/1`, plus streaming `decode_start/3`,
+`decode_continue/2`, `decode/3`, `decode/1`, and `encode/1,2`), and all 6
+implemented `calendar` exports (`date_to_gregorian_days/1,3`,
+`datetime_to_gregorian_seconds/1`, `day_of_the_week/1,3`,
+`system_time_to_universal_time/2`) via standalone helpers `maps_ops:observe/2`,
+`json_ops:observe/2`, and `calendar_ops:observe/2`, preserving all 20,597
+preceding recipes and metadata; total 20,918. Removes the
+`calendar_negative_subsecond_system_time` entry (`4` cases) from
+`expected_failures.json` (`192 -> 188`). Fixture counts and Lean attribution
+(`377/478`) are unchanged.
+
+- **Independent pure-Elixir oracles (`MAPS_OPS_MODEL`, `JSON_OPS_MODEL`,
+  `CALENDAR_OPS_MODEL` in `test_validate.py`):** never call `:maps`, `Map.`,
+  `:json`, `JSON.`, or `:calendar`:
+  - `MAPS_OPS_MODEL` decodes map ETF payloads directly (`131,116`), checks
+    `new/0`, sorted `values/1`, `update_with/3,4`, `with/2`, `without/2` across
+    empty, large (`33`-key), `-0.0` vs `+0.0` / `1` vs `1.0` exact key
+    matching, callback exceptions (`throw`/`badfun`/`badarity`), `{badkey, _}`,
+    `{badmap, _}`, `badarg` vs `function_clause` (non-list vs improper list).
+  - `JSON_OPS_MODEL` reimplements RFC 8259 encoding and recursive-descent /
+    streaming decoding in pure Elixir, covering all 17 `json` exports,
+    `custom_pair`/`escape_all_strings` encoders, `custom_all`/`float_raw`
+    decoders, duplicate-key first-win semantics, `-0.0`/`+0.0`, UTF-8 surrogate
+    escapes, trailing whitespace, and error tags (`unsupported_type`,
+    `duplicate_key`, `{invalid_byte, _}`, `unexpected_end`,
+    `{unexpected_sequence, _}`, `function_clause`, `badarg`, `{badmap, _}`).
+  - `CALENDAR_OPS_MODEL` implements Howard Hinnant civil/Gregorian date
+    algorithms and floor division independently from `calendar`, covering leap
+    years, year `0..9999`, out-of-range time guards, negative subsecond/second
+    system times (`second`, `millisecond`, `microsecond`, `nanosecond`,
+    `native`, positive integer time units), and `badarg`/`function_clause` errors.
+- **Resolved runtime and stdlib compatibility defects (kept cleanly
+  separable):**
+  - `src/libAtomVM/nifs.c` (`nif_calendar_system_time_to_universal_time_2`):
+    added `floor_div_i64` for negative timestamps/remainder truncation,
+    `term_is_int64` validation (preventing non-integer silent corruption and
+    `SIGSEGV` crashes), positive integer time units, and `gmtime_r` `NULL` check.
+  - `libs/estdlib/src/json.erl` (`encode_map/2`): added `when is_map(Map)`
+    guard so non-map arguments raise OTP-compatible `function_clause` instead
+    of `{badmap, _}`.
+  - Added standalone regressions in
+    `tests/erlang_tests/test_system_time.erl` and
+    `tests/libs/estdlib/test_json.erl` (passing OTP `27/28/29`, failing
+    unchanged AtomVM before the fix in `before-fix-regression.log`) and
+    updated `CHANGELOG.md`.
+
+Interpreter (`build`) and AArch64 precompiled (`.amp/in/build-native`) runs
+match 321/321 against OTP 29 with zero failures and identical decoded ETF
+terms (`321/321` cross-mode equality). A representative scoped on-demand JIT run
+(`.amp/in/build-on-demand`, `109` cases covering all 3 modules and all 29 op
+tags) matches `109/109` against OTP 29 and `interpreter` (`109/109`). Pure-Elixir
+`MAPS_OPS_MODEL`, `JSON_OPS_MODEL`, and `CALENDAR_OPS_MODEL` contracts pass with
+zero warnings across all three modes (`321` contracts on interpreter/native,
+`109` on JIT) and reject all `12` negative wrong-result controls (`4` per
+module) on every mode. Observer-only host parity matches `321/321` on OTP
+`29.1.3` and `315/321` on OTP `27.3.4.12` and `28.3.1` (the `6` diffs are
+out-of-range time inputs in `calendar:datetime_to_gregorian_seconds/1` where OTP
+29 added `0..23`/`0..59` guards matching AtomVM). Extended standalone tests
+(`test_system_time`, `test_json`, `test_calendar`) pass on OTP `27/28/29` and
+all three AtomVM modes, and `./build/tests/test-erlang` passes (`Success.`).
+Documented limits: `json:encode_binary_escape_all/1` invalid-UTF8 tail error
+reason (`{invalid_byte, _}` on OTP vs `unexpected_end` on AtomVM),
+`json:encode_key_value_list/2` invalid-list error reason (`{bad_generator, _}`
+on OTP vs `function_clause` on AtomVM), `1 bsl 62` bignum timestamp (outside
+AtomVM's `int64` NIF domain), and existing `calendar_date_range_guards` in
+`expected_failures.json` (plus OTP 27/28 vs OTP 29 differences).
+
+Evidence, before-fix logs, recipes, manifests, actuals, oracle logs, OTP parity
+runs, and `matrix-summary.json` are saved under
+`.amp/in/artifacts/lynx-maps-json-calendar/`.
 
 ## Zero-coverage pure `estdlib` and C-NIF modules (`filename`, `io_lib`, `math`, `zlib:compress/1`)
 
