@@ -442,6 +442,21 @@ with zero runtime discrepancies (`binary:compile_pattern/1` and
 `binary:matches/2,3` remain excluded); see the batch notes for results and
 limits.
 
+The [Tuple manipulation NIFs batch](PLAN.md#tuple-manipulation-nifs-erlang)
+adds 285 recipes covering all 6 exported tuple manipulation C NIFs in `erlang`
+(`make_tuple/2`, `insert_element/3`, `delete_element/2`, `setelement/3`,
+`tuple_to_list/1`, `list_to_tuple/1`) via standalone helper `tuple_ops:observe/5`,
+bringing the corpus to 19,696 (`append_element/2` is unimplemented and excluded).
+Independent pure-Elixir list and ETF tuple expectations check empty/boundary
+arities, `1..N+1`/`1..N` index validation, `part_slice` refc sub-binaries,
+`16..128`-element sequences, improper lists, `-0.0`, bigints, bit offsets 0–7
+and GC retention. Probing exposed `delete_element(N+1, Tuple)` off-by-one and
+`make_tuple` `>= 2^24` bounds defects in `src/libAtomVM/nifs.c`, fixed
+separately with extended ordinary regressions in
+`tests/erlang_tests/test_delete_element.erl` and
+`tests/erlang_tests/test_make_tuple.erl`; see the batch notes for results and
+limits.
+
 Seed `20261113` matches all 1,000 mixed cases against OTP 29 in both host
 interpreter and aarch64 precompiled execution, including 112 binary sequences
 with 3,497 operations. There are zero failures or unverified references. Thirteen

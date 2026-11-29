@@ -16,7 +16,7 @@ runner semantics in [README.md](README.md).
   latest upstream refresh below.
 - `fixtures.py` selects 2,351 calls with metadata for all 203 exports in 13
   translation-fixture modules. This is direct-call coverage, not branch coverage.
-- `lean_runtime.py` selects 19,411 public-behavior recipes inspired by Lean tests
+- `lean_runtime.py` selects 19,696 public-behavior recipes inspired by Lean tests
   and upstream examples (`377` of `478` Lean test sites across all 28 files). Source
   attribution is not an assertion of theorem premises or proof coverage.
 - `--lynx` freshly checks nine fixture laws. Nineteen finite instances require
@@ -41,6 +41,72 @@ and `Modules/PersistentTerm.lean`. New model files do not imply runtime support:
 `persistent_term` remains an observed API gap. Local `erlang:exit_signal/2` is
 implemented with the separate regression and differential batch below.
 Fixture validation does not establish complete runtime-model support.
+
+## Tuple manipulation NIFs (`erlang`)
+
+Add 285 direct recipes for all 6 exported tuple manipulation C NIFs in
+`erlang` (`make_tuple/2`, `insert_element/3`, `delete_element/2`,
+`setelement/3`, `tuple_to_list/1`, and `list_to_tuple/1`; `src/libAtomVM/nifs.c`)
+via standalone helper `tuple_ops:observe/5`, preserving all 19,411 preceding
+recipes and metadata; total 19,696. `erlang:append_element/2` is unimplemented in
+AtomVM and excluded. Fixture counts and Lean attribution are unchanged; no new
+`expected_failures.json` entries and no new APIs or Lean proofs are added.
+
+- Check `make_tuple/2` across empty and non-empty arities (`0..64`), mixed
+  element types (`-0.0`, `0.0`, bigints, partial bitstrings, binaries, nested
+  tuples, maps), and invalid arities (`-1`, `-100`, `16777216`, `1 bsl 26`,
+  `1 bsl 32`, `1 bsl 58`, `±(1 bsl 64)`, floats, atoms, lists, tuples).
+- Check `insert_element/3`, `delete_element/2`, and `setelement/3` across `{}`
+  through 64-tuples (`seq_tuple`), valid/boundary indices (`1..N+1` or `1..N`),
+  out-of-range indices (`0`, `-1`, `N+1`, `1 bsl 58`, `±(1 bsl 64)`, floats,
+  atoms), non-tuple arguments, and non-mutation of captured original inputs.
+- Check `tuple_to_list/1` and `list_to_tuple/1` across `{}`, `[]`, 1..128-element
+  `seq_tuple`/`seq_list` payloads, improper lists (`[a|b]`, `[a,b|c]`,
+  `[a|<<1>>]`), non-tuple/non-list arguments, refc sub-binaries (`part_slice`),
+  bit-sliced binary leaves (`bit_slice` offsets `0..7`), and explicit GC
+  retention across all 6 NIFs.
+- `TUPLE_OPS_MODEL` implements list-backed tuple manipulation and ETF
+  `SMALL_TUPLE_EXT`/`LARGE_TUPLE_EXT` encoding/decoding directly in pure Elixir
+  without calling `:erlang.make_tuple`, `:erlang.insert_element`,
+  `:erlang.delete_element`, `:erlang.setelement`, `:erlang.tuple_to_list`,
+  `:erlang.list_to_tuple`, `Tuple.*`, or `List.to_tuple`, checking complete
+  observations on both VMs.
+- **Resolved runtime defects (kept cleanly separable):** probing exposed two C
+  defects in `src/libAtomVM/nifs.c`: (1) `nif_erlang_delete_element_2` checked
+  `delete_index > old_tuple_size` instead of `>=`, causing `delete_element(N+1,
+  Tuple)` to delete element `N` and `delete_element(1, {})` to pass `-1` to
+  `term_alloc_tuple`; (2) `nif_erlang_make_tuple_2` accepted arities `>= 2^24`
+  (wrapping `1 bsl 32` in `TUPLE_SIZE` instead of raising `badarg`). Fixed both
+  and extended `tests/erlang_tests/test_delete_element.erl` and
+  `tests/erlang_tests/test_make_tuple.erl` (passing OTP `27/28/29` and failing
+  before the fix with `{badmatch,{unexpected,{a}}}` on `build` and
+  `.amp/in/build-native`) alongside a `CHANGELOG.md` entry.
+
+Interpreter and AArch64 precompiled runs each match 285/285 against OTP.
+Reordered on-demand JIT replay (with `--jobs 4 --timeout 180`) matches
+135/135, covering all 6 NIFs, all five modes (`copy`, `part_slice`, `seq_list`,
+`seq_tuple`, `bit_slice` offsets `0..7`), `delete_element` and `make_tuple`
+bounds regressions, `-0.0`, bigints, improper lists, and nested terms, with zero
+failures or unverified cases. Pure-Elixir `TUPLE_OPS_MODEL` contracts pass on
+all three VMs (`285/285` interpreter, `285/285` precompiled, `135/135` JIT),
+complete native and JIT observations equal interpreter results, and sixteen
+local wrong-result controls are rejected. Observer-only host controls match all
+285 OTP reference observations on OTP `27.3.4.12`, `28.3.1`, and `29.1.3`. All 7
+ordinary tuple suites (`test_make_tuple`, `test_insert_element`,
+`test_delete_element`, `test_setelement`, `test_tuple_to_list`,
+`test_list_to_tuple`, `test_tuple_nifs_badargs`) pass on OTP `27/28/29` and all
+three AtomVM modes, and full `./build/tests/test-erlang` passes (`Success.`).
+Targeted CLI tests (`test_tuple_ops_and_replay`, `test_binary_match_and_replay`,
+`test_expected_failures_manifest_and_strict_checking`, and
+`test_remaining_behavioral_probes_have_independent_oracles`) pass
+(`Ran 4 tests in 123.929s -> OK`).
+
+Inputs, before-fix failure logs, sources, manifests, results, reproducible
+checks and source hashes are saved under `.amp/in/artifacts/lynx-tuple-ops/`.
+Unimplemented `erlang:append_element/2`, `erlang:make_tuple/3`, arities near
+`2^24 - 1` heap exhaustion, the full runtime corpus, full CLI/JIT matrices,
+complete older-host harness, Lean fixture laws and embedded/32-bit/float32
+targets remain outside this batch.
 
 ## Binary matching (`binary:match/2,3`)
 

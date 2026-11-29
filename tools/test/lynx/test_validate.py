@@ -4307,6 +4307,151 @@ for {vm, rows} <- [otp: read.("manifest.json")["expected"],
 end
 """
 
+# Pure-Elixir tuple manipulation model without calling :erlang.make_tuple,
+# :erlang.insert_element, :erlang.delete_element, :erlang.setelement,
+# :erlang.tuple_to_list, :erlang.list_to_tuple, Tuple.*, or List.to_tuple.
+TUPLE_OPS_MODEL = """
+[path] = System.argv()
+read = fn name -> JSON.decode!(File.read!(Path.join(path, name))) end
+eval_erl = fn text ->
+  {:ok, tokens, _} = :erl_scan.string(String.to_charlist(text <> "."))
+  {:ok, exprs} = :erl_parse.parse_exprs(tokens)
+  {:value, value, _} = :erl_eval.exprs(exprs, [])
+  value
+end
+
+etf_tuple_to_list = fn term ->
+  if not is_tuple(term) do
+    :badarg
+  else
+    raw = :erlang.term_to_binary(term)
+    {count, rest} = case raw do
+      <<131, 104, n::8, r::binary>> -> {n, r}
+      <<131, 105, n::32, r::binary>> -> {n, r}
+    end
+    unpack = fn
+      0, _buf, acc, _self -> Enum.reverse(acc)
+      k, buf, acc, self ->
+        {elem, used} = :erlang.binary_to_term(<<131, buf::binary>>, [:used])
+        rest_len = byte_size(buf) - (used - 1)
+        <<_::binary-size(used - 1), tail::binary-size(rest_len)>> = buf
+        self.(k - 1, tail, [elem | acc], self)
+    end
+    {:ok, unpack.(count, rest, [], unpack)}
+  end
+end
+
+list_to_etf_tuple = fn elems ->
+  count = length(elems)
+  payloads = Enum.map(elems, fn e ->
+    <<131, p::binary>> = :erlang.term_to_binary(e)
+    p
+  end)
+  :erlang.binary_to_term(IO.iodata_to_binary([<<131, 105, count::32>> | payloads]))
+end
+
+proper_list_check = fn term ->
+  walk = fn
+    [], acc, _self -> {:ok, Enum.reverse(acc)}
+    [h | t], acc, self -> self.(t, [h | acc], self)
+    _, _acc, _self -> :badarg
+  end
+  if is_list(term), do: walk.(term, [], walk), else: :badarg
+end
+
+insert_at_list = fn
+  xs, 0, val, _self -> [val | xs]
+  [h | t], pos, val, self when pos > 0 -> [h | self.(t, pos - 1, val, self)]
+end
+
+delete_at_list = fn
+  [_h | t], 0, _self -> t
+  [h | t], pos, self when pos > 0 -> [h | self.(t, pos - 1, self)]
+end
+
+replace_at_list = fn
+  [_h | t], 0, val, _self -> [val | t]
+  [h | t], pos, val, self when pos > 0 -> [h | self.(t, pos - 1, val, self)]
+end
+
+tuple_op_model = fn op, input, extra ->
+  case op do
+    "make_tuple_2" ->
+      if is_integer(input) and input >= 0 and input <= 16_777_215 do
+        {:ok, list_to_etf_tuple.(List.duplicate(extra, input))}
+      else
+        {:exception, :error, :badarg}
+      end
+    "insert_element_3" ->
+      {idx, val} = extra
+      case {is_integer(idx), etf_tuple_to_list.(input)} do
+        {true, {:ok, xs}} when idx >= 1 and idx <= length(xs) + 1 ->
+          {:ok, list_to_etf_tuple.(insert_at_list.(xs, idx - 1, val, insert_at_list))}
+        _ ->
+          {:exception, :error, :badarg}
+      end
+    "delete_element_2" ->
+      case {is_integer(extra), etf_tuple_to_list.(input)} do
+        {true, {:ok, xs}} when extra >= 1 and extra <= length(xs) ->
+          {:ok, list_to_etf_tuple.(delete_at_list.(xs, extra - 1, delete_at_list))}
+        _ ->
+          {:exception, :error, :badarg}
+      end
+    "setelement_3" ->
+      {idx, val} = extra
+      case {is_integer(idx), etf_tuple_to_list.(input)} do
+        {true, {:ok, xs}} when idx >= 1 and idx <= length(xs) ->
+          {:ok, list_to_etf_tuple.(replace_at_list.(xs, idx - 1, val, replace_at_list))}
+        _ ->
+          {:exception, :error, :badarg}
+      end
+    "tuple_to_list_1" ->
+      case etf_tuple_to_list.(input) do
+        {:ok, xs} -> {:ok, xs}
+        :badarg -> {:exception, :error, :badarg}
+      end
+    "list_to_tuple_1" ->
+      case proper_list_check.(input) do
+        {:ok, xs} -> {:ok, list_to_etf_tuple.(xs)}
+        :badarg -> {:exception, :error, :badarg}
+      end
+  end
+end
+
+cases = read.("cases.json")
+expected = Enum.map(cases, fn c ->
+  [op, mode, off_text, inp_text, extra_text] = c["tuple_ops"]
+  offset = eval_erl.(off_text)
+  raw_in = eval_erl.(inp_text)
+  input = case mode do
+    "seq_list" ->
+      {s, e} = raw_in
+      if s > e, do: [], else: Enum.to_list(s..e)
+    "seq_tuple" ->
+      {s, e} = raw_in
+      xs = if s > e, do: [], else: Enum.to_list(s..e)
+      list_to_etf_tuple.(xs)
+    _ -> raw_in
+  end
+  extra = eval_erl.(extra_text)
+  outcome = tuple_op_model.(op, input, extra)
+  {:ok, {outcome, input, offset, extra, {:captured, input, offset, extra, <<5::3>>}}}
+end)
+
+for {vm, rows} <- [otp: read.("manifest.json")["expected"],
+                   atomvm: Enum.map(read.("actuals.json"), fn row ->
+                     "ok" = row["status"]
+                     row["value"]
+                   end)] do
+  true = length(rows) === length(expected)
+  failures = Enum.zip([cases, expected, rows]) |> Enum.filter(fn {_c, want, row} ->
+    :erlang.binary_to_term(Base.decode64!(row)) !== want
+  end)
+  if failures !== [], do: raise(inspect({vm, failures}, limit: 10))
+  IO.puts("#{vm}: #{length(rows)} independent tuple manipulation contracts")
+end
+"""
+
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = Path(__file__).with_name("validate.py")
@@ -5181,6 +5326,26 @@ class ValidationTests(unittest.TestCase):
                     self.assertEqual([c["binary_match"] for c in saved],
                                      [c["binary_match"] for c in cases])
                     check = subprocess.run(["elixir", "-e", BINARY_MATCH_MODEL, str(output)],
+                                           capture_output=True, text=True, timeout=30)
+                    self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_tuple_ops_and_replay(self):
+        selected = [case for case in lean_runtime.cases() if "tuple_ops" in case]
+        self.assertEqual(len(selected), 285)
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source = work / "input.json"
+            for name, cases in [("all", selected), ("replay", selected[::-9])]:
+                with self.subTest(name=name):
+                    source.write_text(json.dumps(cases))
+                    output = work / name
+                    self.assertEqual(self.invoke(output, "--replay", source),
+                                     {"laws": 0, "passed": len(cases), "failed": 0,
+                                      "unverified": 0, "uncovered": 0})
+                    saved = json.loads((output / "cases.json").read_text())
+                    self.assertEqual([c["tuple_ops"] for c in saved],
+                                     [c["tuple_ops"] for c in cases])
+                    check = subprocess.run(["elixir", "-e", TUPLE_OPS_MODEL, str(output)],
                                            capture_output=True, text=True, timeout=30)
                     self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
 
@@ -7698,7 +7863,7 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
 
     def test_remaining_behavioral_probes_have_independent_oracles(self):
-        self.assertEqual(len(lean_runtime.cases()), 19411)
+        self.assertEqual(len(lean_runtime.cases()), 19696)
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             source = work / "behavioral_oracles.json"

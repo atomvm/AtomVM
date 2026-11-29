@@ -1002,22 +1002,48 @@ See [PLAN.md](PLAN.md#binary-matching-binarymatch23) for evidence and limits.
 full runtime corpus, full CLI/JIT matrices, complete older-host harness, Lean
 fixture laws and embedded/32-bit/float32 targets remain outside this batch.
 
+### Tuple manipulation NIFs (`erlang`: 6 C NIFs)
+
+- [x] Add 285 direct recipes covering all 6 exported tuple manipulation C NIFs
+  (`make_tuple/2`, `insert_element/3`, `delete_element/2`, `setelement/3`,
+  `tuple_to_list/1`, `list_to_tuple/1`; `src/libAtomVM/nifs.c`) via
+  `tools/test/lynx/tuple_ops.erl`, preserving all 19,411 preceding recipes
+  (total 19,696). Keep `append_element/2` excluded (unimplemented).
+- [x] Check zero-element tuples, valid/out-of-range indices (`0`, `N`, `N + 1`,
+  negative and bigint indices), `make_tuple` arities (`0..64` and `>= 2^24`),
+  improper lists, mixed term preservation (`-0.0`, bigints, partial bitstrings,
+  nested tuples, maps), `part_slice` refc sub-binaries, bit offsets `0..7`, and
+  GC retention.
+- [x] Fix `nif_erlang_delete_element_2` (`>= old_tuple_size`) and
+  `nif_erlang_make_tuple_2` (`<= (1 << 24) - 1`) in `src/libAtomVM/nifs.c`,
+  with extended regressions in `tests/erlang_tests/test_delete_element.erl` and
+  `tests/erlang_tests/test_make_tuple.erl` plus a `CHANGELOG.md` entry; preserve
+  before-fix failure logs.
+- [x] Match 285/285 in interpreter and AArch64 precompiled modes, plus 135/135
+  in reordered JIT replay (`--jobs 4 --timeout 180`) covering all 6 NIFs, all
+  5 modes (`copy`/`part_slice`/`seq_list`/`seq_tuple`/`bit_slice` `0..7`), bounds
+  regressions, `-0.0`, bigints, and improper lists.
+- [x] Check complete observations against pure-Elixir `TUPLE_OPS_MODEL` without
+  calling `:erlang` tuple NIFs, `Tuple.*`, or `List.to_tuple`, validate
+  cross-mode equality (`native=285`, `jit=135`) and reject sixteen
+  wrong-result controls.
+- [x] Match all 285 observer-only host controls on OTP `27.3.4.12`/`28.3.1`/
+  `29.1.3`; pass all 7 tuple suites on those hosts and all three AtomVM modes
+  plus full `./build/tests/test-erlang` (`Success.`), alongside targeted CLI
+  checks (`Ran 4 tests in 123.929s -> OK`).
+
+See [PLAN.md](PLAN.md#tuple-manipulation-nifs-erlang) for evidence and limits.
+`append_element/2`, `make_tuple/3`, arities near `2^24 - 1` heap exhaustion,
+full runtime corpus, full CLI/JIT matrices, complete older-host harness, Lean
+fixture laws and embedded/32-bit/float32 targets remain outside this batch.
+
 ## Remaining supported-behavior coverage gaps
 
 Audit of the current supported, deterministic runtime surface beyond completed
-batches (`erlang` integer/atom/float conversions, `string`, `base64` and
+batches (`erlang` integer/atom/float/tuple conversions, `string`, `base64` and
 `binary:match/2,3` are already covered above):
 
-### 1. Tuple manipulation NIFs (`erlang`: 6 C NIFs)
-
-- [ ] Cover `make_tuple/2`, `insert_element/3`, `delete_element/2`,
-  `setelement/3`, `tuple_to_list/1` and `list_to_tuple/1` (`src/libAtomVM/nifs.c`;
-  0 refs for `insert_element/3`/`delete_element/2`, 2 refs for the rest;
-  `append_element/2` is not implemented in AtomVM).
-- [ ] Exercise zero-element tuples, index bounds (`0`, `N + 1`, negative and
-  bigint indices), improper lists, and boxed/sub-binary retention across GC.
-
-### 2. Deterministic `crypto` APIs and `erlang:md5/1`
+### 1. Deterministic `crypto` APIs and `erlang:md5/1`
 
 - [ ] Cover deterministic exports in `libs/estdlib/src/crypto.erl` and
   `src/libAtomVM/otp_crypto.c` (0/27 `crypto` exports and 0 refs for
@@ -1028,7 +1054,7 @@ batches (`erlang` integer/atom/float conversions, `string`, `base64` and
   validation edges). Keep non-deterministic key/random generation
   (`strong_rand_bytes/1`, `generate_key/2`) excluded or capability-gated.
 
-### 3. Zero-coverage pure `estdlib` and C-NIF modules
+### 2. Zero-coverage pure `estdlib` and C-NIF modules
 
 - [ ] `filename` (0/9 exports): `basename/1,2`, `dirname/1`, `extension/1`,
   `join/1,2`, `rootname/1,2` and `split/1`.
@@ -1040,7 +1066,7 @@ batches (`erlang` integer/atom/float conversions, `string`, `base64` and
   `libm` ULP tolerance.
 - [ ] `zlib:compress/1` (0/1 export): roundtrip and invalid-input validation.
 
-### 4. Thinly covered modules without dedicated batches or oracles
+### 3. Thinly covered modules without dedicated batches or oracles
 
 - [ ] `maps`: remaining 6/34 unreferenced exports (`new/0`, `values/1`,
   `update_with/3,4`, `with/2` and `without/2`).

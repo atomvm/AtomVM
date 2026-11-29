@@ -5750,6 +5750,125 @@ def cases():
         bm_probe("match_3", "{<<\"zababc\">>,[<<\"ab\">>,<<\"abc\">>]}", "[{scope,{6,-4}}]", mode="bit_slice", offset=off)
     bm_probe("match_2", "{<<>>,<<\"a\">>}", mode="bit_slice", offset=3)
 
+    # Tuple manipulation C NIFs (erlang): make_tuple/2, insert_element/3,
+    # delete_element/2, setelement/3, tuple_to_list/1, list_to_tuple/1.
+    tup_seen = set()
+
+    def tup_probe(op, inp_text, extra_text="unused", mode="copy", offset=0):
+        expr = f"tuple_ops:observe({op},{mode},{offset},{inp_text},{extra_text})"
+        if expr in tup_seen:
+            return
+        tup_seen.add(expr)
+        selected.append({
+            "expression": expr,
+            "otp_extension": "tuple_ops",
+            "tuple_ops": [op, mode, str(offset), inp_text, extra_text],
+        })
+
+    # 1. make_tuple/2
+    for arity in [0, 1, 2, 3, 5, 16, 32]:
+        for val in ["hello", "0", "-0.0", "0.0", "1 bsl 64", "-(1 bsl 100)", "<<>>", "<<\"abc\">>", "<<5:3>>", "[1,2]", "{a,b}", "#{k=>1}"]:
+            if arity <= 5 or val in {"0", "-0.0", "<<\"abc\">>", "{a,b}"}:
+                tup_probe("make_tuple_2", str(arity), val)
+    tup_probe("make_tuple_2", "64", "ok")
+    for bad_arity in ["-1", "-100", "16777216", "1 bsl 26", "1 bsl 32", "1 bsl 58", "1 bsl 64", "-(1 bsl 64)", "1.0", "0.0", "a", "[]", "{}", "<<\"1\">>"]:
+        tup_probe("make_tuple_2", bad_arity, "x")
+
+    # 2. insert_element/3
+    tup_probe("insert_element_3", "{}", "{1,x}")
+    for idx in [1, 2]:
+        tup_probe("insert_element_3", "{a}", f"{{{idx},x}}")
+    for idx in [1, 2, 3, 4]:
+        for val in ["x", "-0.0", "0.0", "1 bsl 64", "-(1 bsl 100)", "<<5:3>>", "<<\"bin\">>", "#{a=>1}", "{nested}"]:
+            if idx == 2 or val == "x":
+                tup_probe("insert_element_3", "{a,b,c}", f"{{{idx},{val}}}")
+    for end_n, idxs in [(32, [1, 16, 33]), (64, [1, 32, 65])]:
+        for idx in idxs:
+            tup_probe("insert_element_3", f"{{1,{end_n}}}", f"{{{idx},inserted}}", mode="seq_tuple")
+    for tup_s, bad_idx in [
+        ("{}", "0"), ("{}", "-1"), ("{}", "2"),
+        ("{a}", "0"), ("{a}", "3"),
+        ("{a,b,c}", "0"), ("{a,b,c}", "-1"), ("{a,b,c}", "5"),
+        ("{a,b,c}", "1 bsl 58"), ("{a,b,c}", "1 bsl 64"), ("{a,b,c}", "-(1 bsl 64)"),
+        ("{a,b,c}", "1.0"), ("{a,b,c}", "a"),
+    ]:
+        tup_probe("insert_element_3", tup_s, f"{{{bad_idx},x}}")
+    for bad_tup in ["[]", "[a]", "<<\"ab\">>", "123", "foo", "#{}"]:
+        tup_probe("insert_element_3", bad_tup, "{1,x}")
+
+    # 3. delete_element/2
+    tup_probe("delete_element_2", "{a}", "1")
+    for idx in [1, 2]:
+        tup_probe("delete_element_2", "{a,b}", str(idx))
+    for idx in [1, 2, 3]:
+        tup_probe("delete_element_2", "{a,b,c}", str(idx))
+        tup_probe("delete_element_2", "{-0.0,<<5:3>>,1 bsl 64,#{a=>1}}", str(idx))
+    tup_probe("delete_element_2", "{0.0,{-0.0,<<5:3>>},#{k=>v},\"s\"}", "4")
+    for end_n, idxs in [(32, [1, 16, 32]), (64, [1, 32, 64])]:
+        for idx in idxs:
+            tup_probe("delete_element_2", f"{{1,{end_n}}}", str(idx), mode="seq_tuple")
+    for tup_s, bad_idx in [
+        ("{}", "0"), ("{}", "1"), ("{}", "2"), ("{}", "-1"),
+        ("{a}", "0"), ("{a}", "2"),
+        ("{a,b}", "0"), ("{a,b}", "3"),
+        ("{a,b,c}", "0"), ("{a,b,c}", "-1"), ("{a,b,c}", "4"),
+        ("{a,b,c}", "1 bsl 58"), ("{a,b,c}", "1 bsl 64"), ("{a,b,c}", "-(1 bsl 64)"),
+        ("{a,b,c}", "1.0"), ("{a,b,c}", "a"),
+    ]:
+        tup_probe("delete_element_2", tup_s, bad_idx)
+    for bad_tup in ["[]", "[a]", "<<\"ab\">>", "123", "foo", "#{}"]:
+        tup_probe("delete_element_2", bad_tup, "1")
+
+    # 4. setelement/3
+    tup_probe("setelement_3", "{a}", "{1,x}")
+    for idx in [1, 2, 3]:
+        for val in ["x", "-0.0", "0.0", "1 bsl 64", "-(1 bsl 100)", "<<5:3>>", "<<\"bin\">>", "#{a=>1}", "{nested}"]:
+            if idx == 2 or val == "x":
+                tup_probe("setelement_3", "{a,b,c}", f"{{{idx},{val}}}")
+    for end_n, idxs in [(32, [1, 16, 32]), (64, [1, 32, 64])]:
+        for idx in idxs:
+            tup_probe("setelement_3", f"{{1,{end_n}}}", f"{{{idx},updated}}", mode="seq_tuple")
+    for tup_s, bad_idx in [
+        ("{}", "0"), ("{}", "1"), ("{}", "-1"),
+        ("{a}", "0"), ("{a}", "2"),
+        ("{a,b,c}", "0"), ("{a,b,c}", "-1"), ("{a,b,c}", "4"),
+        ("{a,b,c}", "1 bsl 58"), ("{a,b,c}", "1 bsl 64"), ("{a,b,c}", "-(1 bsl 64)"),
+        ("{a,b,c}", "1.0"), ("{a,b,c}", "a"),
+    ]:
+        tup_probe("setelement_3", tup_s, f"{{{bad_idx},x}}")
+    for bad_tup in ["[]", "[a]", "<<\"ab\">>", "123", "foo", "#{}"]:
+        tup_probe("setelement_3", bad_tup, "{1,x}")
+
+    # 5. tuple_to_list/1 & list_to_tuple/1
+    mixed_items = "-0.0,0.0,1 bsl 64,-(1 bsl 100),<<5:3>>,<<\"bin\">>,[1|2],#{k=>v},{nested}"
+    for tup_s in ["{}", "{a}", "{a,b,c}", f"{{{mixed_items}}}"]:
+        tup_probe("tuple_to_list_1", tup_s)
+    for lst_s in ["[]", "[a]", "[a,b,c]", f"[{mixed_items}]"]:
+        tup_probe("list_to_tuple_1", lst_s)
+    for end_n in [16, 32, 64, 128]:
+        tup_probe("tuple_to_list_1", f"{{1,{end_n}}}", mode="seq_tuple")
+        tup_probe("list_to_tuple_1", f"{{1,{end_n}}}", mode="seq_list")
+    for bad in ["[]", "[a]", "<<\"ab\">>", "123", "foo", "#{}", "<<1:1>>"]:
+        tup_probe("tuple_to_list_1", bad)
+    for bad in ["[a|b]", "[a,b|c]", "[a|<<1>>]", "{}", "{a}", "<<\"ab\">>", "123", "foo", "#{}", "<<1:1>>"]:
+        tup_probe("list_to_tuple_1", bad)
+
+    # 6. Refc sub-binaries (part_slice) & bit-sliced binaries (0..7) across all 6 NIFs
+    tup_probe("make_tuple_2", "3", "<<\"refc_val\">>", mode="part_slice")
+    tup_probe("insert_element_3", "{<<\"p1\">>,<<\"p2\">>}", "{2,<<\"ins\">>}", mode="part_slice")
+    tup_probe("delete_element_2", "{<<\"p1\">>,<<\"p2\">>,<<\"p3\">>}", "2", mode="part_slice")
+    tup_probe("setelement_3", "{<<\"p1\">>,<<\"p2\">>}", "{1,<<\"new\">>}", mode="part_slice")
+    tup_probe("tuple_to_list_1", "{<<\"p1\">>,<<\"p2\">>,<<\"p3\">>}", mode="part_slice")
+    tup_probe("list_to_tuple_1", "[<<\"p1\">>,<<\"p2\">>,<<\"p3\">>]", mode="part_slice")
+
+    for off in range(8):
+        tup_probe("make_tuple_2", "3", "<<\"abc\">>", mode="bit_slice", offset=off)
+        tup_probe("insert_element_3", "{<<\"x\">>,<<\"y\">>}", "{2,<<\"ins\">>}", mode="bit_slice", offset=off)
+        tup_probe("delete_element_2", "{<<\"x\">>,<<\"y\">>,<<\"z\">>}", "2", mode="bit_slice", offset=off)
+        tup_probe("setelement_3", "{<<\"x\">>,<<\"y\">>,<<\"z\">>}", "{2,<<\"rep\">>}", mode="bit_slice", offset=off)
+        tup_probe("tuple_to_list_1", "{<<\"x\">>,<<\"y\">>}", mode="bit_slice", offset=off)
+        tup_probe("list_to_tuple_1", "[<<\"x\">>,<<\"y\">>]", mode="bit_slice", offset=off)
+
     return selected
 
 
