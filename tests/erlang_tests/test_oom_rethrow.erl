@@ -42,15 +42,18 @@ sweep(?MAX_HEAP) ->
     ok;
 sweep(Cells) ->
     Pid = spawn_opt(?MODULE, worker, [{self(), Cells}], [{max_heap_size, ?MAX_HEAP}]),
-    ok = wait_exit(Pid),
+    ok = wait_exit(Pid, 1),
     sweep(Cells + 1).
 
-wait_exit(Pid) ->
+% Without a monitor, the exit is polled for, and less and less often: under
+% valgrind, which runs one thread at a time, polling every millisecond left
+% the worker so little time that the test took half an hour.
+wait_exit(Pid, Interval) ->
     receive
         wrong_exception -> wrong_exception
-    after 1 ->
+    after Interval ->
         case is_process_alive(Pid) of
-            true -> wait_exit(Pid);
+            true -> wait_exit(Pid, min(Interval * 2, 500));
             false -> no_wrong_exception()
         end
     end.
