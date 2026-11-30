@@ -193,7 +193,7 @@ stop(ServerRef, Reason, Timeout) ->
 -spec call(ServerRef :: server_ref(), Request :: term()) ->
     Reply :: term() | {error, Reason :: term()}.
 call(ServerRef, Request) ->
-    call(ServerRef, Request, 5000).
+    call(ServerRef, Request, infinity).
 
 %%-----------------------------------------------------------------------------
 %% @param   ServerRef a reference to the gen_statem acquired via start
@@ -214,7 +214,7 @@ call(ServerRef, Request, Timeout) ->
         {ok, Reply} -> Reply
     catch
         exit:Reason ->
-            exit({Reason, {?MODULE, ?FUNCTION_NAME, [ServerRef, Request]}})
+            exit({Reason, {?MODULE, ?FUNCTION_NAME, [ServerRef, Request, Timeout]}})
     end.
 
 %%-----------------------------------------------------------------------------
@@ -255,12 +255,14 @@ init({Module, Args}) ->
         {ok, NextState, Data} ->
             {ok, #state{mod = Module, current_state = NextState, data = Data}};
         {ok, NextState, Data, Actions} ->
-            handle_actions(Actions, [{next_state, NextState}]),
-            {ok, #state{mod = Module, current_state = NextState, data = Data}};
+            TimerRefs = handle_actions(Actions, [{next_state, NextState}]),
+            {ok, #state{mod = Module, current_state = NextState, data = Data, timer_map = TimerRefs}};
+        ignore ->
+            ignore;
         {stop, Reason} ->
             {stop, Reason};
-        _ ->
-            {stop, {error, undefined}}
+        Other ->
+            {stop, {bad_return_from_init, Other}}
     end.
 
 %% @hidden
@@ -273,16 +275,30 @@ handle_cast(Request, State) ->
 
 %% @hidden
 handle_info(
-    {timeout, _TimerRef, {state_timeout, CurrentState, Msg}},
-    #state{current_state = CurrentState} = State
+    {timeout, TimerRef, {state_timeout, CurrentState, Msg}},
+    #state{current_state = CurrentState, timer_map = TimerMap} = State
 ) ->
-    do_handle_state(state_timeout, Msg, State);
+    case maps:find(CurrentState, TimerMap) of
+        {ok, TimerRef} ->
+            do_handle_state(state_timeout, Msg, State#state{
+                timer_map = maps:remove(CurrentState, TimerMap)
+            });
+        _ ->
+            {noreply, State}
+    end;
+handle_info({timeout, _TimerRef, {state_timeout, _OtherState, _Msg}}, State) ->
+    {noreply, State};
 handle_info(Request, State) ->
     do_handle_state(info, Request, State).
 
 %% @hidden
 terminate(Reason, #state{mod = Module, current_state = CurrentState, data = Data} = _State) ->
-    Module:terminate(Reason, CurrentState, Data),
+    case erlang:function_exported(Module, terminate, 3) of
+        true ->
+            Module:terminate(Reason, CurrentState, Data);
+        false ->
+            ok
+    end,
     ok.
 
 %%
@@ -302,7 +318,14 @@ do_handle_state(EventType, Request, State) ->
             {noreply, State#state{data = NewData}};
         {next_state, CurrentState, NewData, Actions} ->
             TimerRefs = handle_actions(Actions, [{next_state, CurrentState}]),
-            {noreply, State#state{data = NewData, timer_map = maps:merge(TimerMap, TimerRefs)}};
+            BaseTimerMap =
+                case maps:is_key(CurrentState, TimerRefs) of
+                    true -> maybe_cancel_timer(CurrentState, TimerMap);
+                    false -> TimerMap
+                end,
+            {noreply, State#state{
+                data = NewData, timer_map = maps:merge(BaseTimerMap, TimerRefs)
+            }};
         %%
         %% if we are transitioning to a new state, cancel any timers associated with this state
         %%
@@ -338,8 +361,10 @@ do_handle_state(EventType, Request, State) ->
     end.
 
 %% @private
-handle_actions(Actions, Context) ->
-    handle_actions(Actions, Context, #{}).
+handle_actions(Actions, Context) when is_list(Actions) ->
+    handle_actions(Actions, Context, #{});
+handle_actions(Action, Context) ->
+    handle_actions([Action], Context, #{}).
 
 %% @private
 handle_actions([], _Context, Accum) ->

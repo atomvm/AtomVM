@@ -89,6 +89,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `r22` or `r23` compiler options
 
 ### Fixed
+- Fixed OTP compatibility bugs in `gen_statem`: retained initial `state_timeout` timer refs and
+  validated/cancelled stale timers on state changes and same-state replacements, matched OTP
+  `call/2` `infinity` default and `call/3` exit MFA, handled `init -> ignore` and
+  `{bad_return_from_init, _}`, made `terminate/3` optional, and accepted single-action tuples
 - Fixed OTP compatibility bugs in `gen_server`: exported/implemented `system_replace_state/2`,
   fixed `stop/3` exiting `noproc` on unregistered names instead of `badarg`, fixed `call/2` exit
   MFA arity (`[ServerRef, Request]`), and unified invalid callback termination reasons to

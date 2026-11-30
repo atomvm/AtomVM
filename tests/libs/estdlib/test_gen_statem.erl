@@ -35,6 +35,9 @@ test() ->
     ok = test_info(),
     ok = test_timeout(),
     ok = test_start_link(),
+    ok = test_init_ignore_and_bad_return(),
+    ok = test_init_state_timeout_cancelled(),
+    ok = test_single_action_and_call_mfa_and_stop_unregistered(),
     ok.
 
 test_call() ->
@@ -103,17 +106,68 @@ test_start_link() ->
     true = erlang:process_flag(trap_exit, false),
     ok.
 
+test_init_ignore_and_bad_return() ->
+    ignore = gen_statem:start(?MODULE, ignore_me, []),
+    {error, {bad_return_from_init, bogus_init}} = gen_statem:start(?MODULE, bad_init, []),
+    ok.
+
+test_init_state_timeout_cancelled() ->
+    {ok, Pid} = gen_statem:start(?MODULE, init_timeout, []),
+    no = gen_statem:call(Pid, are_you_free),
+    ok = gen_statem:cast(Pid, escape),
+    yes = gen_statem:call(Pid, are_you_free),
+    timer:sleep(120),
+    0 = gen_statem:call(Pid, get_num_spurious_timeouts),
+    ok = gen_statem:stop(Pid),
+    ok.
+
+test_single_action_and_call_mfa_and_stop_unregistered() ->
+    {ok, Pid} = gen_statem:start(?MODULE, [], []),
+    single_ok = gen_statem:call(Pid, single_action_reply),
+    ok = gen_statem:stop(Pid),
+    Unreg = unregistered_gen_statem_name,
+    {noproc, {gen_statem, call, [Unreg, ping, infinity]}} =
+        try
+            gen_statem:call(Unreg, ping),
+            unexpected
+        catch
+            exit:Reason2 -> Reason2
+        end,
+    {noproc, {gen_statem, call, [Unreg, ping, 100]}} =
+        try
+            gen_statem:call(Unreg, ping, 100),
+            unexpected
+        catch
+            exit:Reason3 -> Reason3
+        end,
+    noproc =
+        try
+            gen_statem:stop(Unreg),
+            unexpected
+        catch
+            exit:StopReason -> StopReason
+        end,
+    ok.
+
 %%
 %% callbacks
 %%
 
 callback_mode() -> state_functions.
 
+init(ignore_me) ->
+    ignore;
+init(bad_init) ->
+    bogus_init;
+init(init_timeout) ->
+    {ok, jail, #data{}, [{state_timeout, 50, you_are_free}]};
 init(_) ->
     {ok, initial, #data{}}.
 
 initial({call, From}, ping, Data) ->
     {next_state, initial, Data, [{reply, From, pong}]};
+initial({call, From}, single_action_reply, Data) ->
+    {next_state, initial, Data, {reply, From, single_ok}};
 initial(cast, ping, #data{num_casts = NumCasts} = Data) ->
     {next_state, initial, Data#data{num_casts = NumCasts + 1}};
 initial(info, ping, #data{num_infos = NumInfos} = Data) ->
