@@ -99,6 +99,76 @@ Validation on OTP 29.1.3 / Elixir 1.20.5 / Lean 4.36.0
 - `lean_runtime.inventory`: `377/478` sites attributed across all `28` Lean files
   (zero theorem/#guard changes in `Lean/LynxTest/`).
 
+## OTP process and behaviour modules (`proc_lib`, `gen_server`, `gen_statem`, `gen_event`, `supervisor`, `sys`)
+
+Add 179 permanent differential recipes (`28` `proc_lib_ops` + `51`
+`gen_server_ops` + `30` `gen_statem_ops` + `13` `gen_event_ops` + `28`
+`supervisor_ops` + `29` `sys_ops`) covering local `spawn`/`start`/`call`/
+`cast`/`info`/`continue`/timeout/monitor/stop/supervision/system-message flows
+across the six OTP behaviour modules via standalone helpers `proc_lib_ops:observe/2`,
+`gen_server_ops:observe/2`, `gen_statem_ops:observe/2`, `gen_event_ops:observe/2`
+(with `gen_event_aux`), `supervisor_ops:observe/2`, and `sys_ops:observe/2`
+(with `sys_ops_cb`), preserving all 20,918 preceding recipes and metadata; total
+21,097. Fixture counts, `expected_failures.json` (`188`), and Lean attribution
+(`377/478`) are unchanged.
+
+- **Independent pure-Elixir oracle (`OTP_BEHAVIOURS_ORACLE_DRIVER` in
+  `test_validate.py`):** never calls `:proc_lib`, `:gen_server`, `GenServer`,
+  `:gen_statem`, `:gen_event`, `:supervisor`, `Supervisor`, or `:sys`; decodes
+  cases/actuals and checks exact expected outcomes, normalized PIDs/refs/stacks,
+  process cleanup, and `18` negative wrong-result controls (`2+` per module, zero
+  Elixir compiler warnings).
+- **Separate OTP compatibility fixes (`libs/estdlib/src/` +
+  `tests/libs/estdlib/` + `CHANGELOG.md`):**
+  - `sys.erl`: fixed `do_replace_state/3` checking `system_replace_state/1`
+    instead of `/2`, and wrapped `gen:call` exits with OTP `{Reason, {sys, F, Args}}`
+    MFAs on dead/unregistered targets.
+  - `gen_server.erl`: exported and implemented `system_replace_state/2`, fixed
+    `stop/3` on unregistered names to exit `noproc` instead of `badarg`, fixed
+    `call/2` exit MFA to `[ServerRef, Request]`, and unified invalid callback
+    returns to `{bad_return_value, Reply}`.
+  - `gen_statem.erl`: stored initial `state_timeout` timer refs from `init/1` and
+    cancelled stale/replaced timers in `handle_info/2` and `do_handle_state`,
+    changed `call/2` default timeout to `infinity` and `call/3` exit MFA to
+    `[ServerRef, Request, Timeout]`, handled `init -> ignore` and
+    `{bad_return_from_init, Other}`, made `terminate/3` optional, and accepted
+    single-action tuples.
+  - `gen_event.erl`: removed handlers and called `terminate/2` on
+    `remove_handler`, invalid returns, or `throw`/`exit`/`error` in
+    `handle_event/2`, removed handlers when `terminate/2` throws inside
+    `delete_handler/3`, and made `terminate/2` optional.
+  - `supervisor.erl`: handled `init -> ignore`, unwrapped `{Reason, #child{}}`
+    inside `{failed_to_start_child, Id, Reason}` in `start_children/2`, skipped
+    restarting `transient` children on `shutdown` / `{shutdown, _}`, retained
+    cleanly stopped `transient` children with `pid = undefined`, and omitted
+    `temporary` children returning `ignore`.
+- **Validation (`.amp/in/artifacts/lynx-otp-behaviours/`):**
+  - Before-fix baseline: extended regressions pass on OTP `27.3.4.12`, `28.3.1`,
+    and `29.1.3` and fail on unchanged AtomVM (`before-fix-regression.log`).
+  - Targeted standalone suites (`test_sys`, `test_gen_server`, `test_gen_statem`,
+    `test_gen_event`, `test_supervisor`, `test_proc_lib`) pass on OTP
+    `27.3.4.12`, `28.3.1`, and `29.1.3` and all three AtomVM modes (`build`,
+    `.amp/in/build-native`, `.amp/in/build-on-demand`), and
+    `./build/tests/test-erlang` passes.
+  - Differential runs: `build` (`interpreter`) matches `179/179` against OTP;
+    `.amp/in/build-native` (`precompiled/aarch64`) matches `179/179` (`179/179`
+    exact ETF equality with `interpreter`); scoped `.amp/in/build-on-demand`
+    (`on_demand_jit/aarch64`, `125` cases covering all 6 modules and all `70`
+    distinct ops) matches `125/125` (`125/125` exact ETF equality with
+    `interpreter`).
+  - `OTP_BEHAVIOURS_ORACLE_DRIVER` passes with zero compiler warnings across
+    all three modes (`179/179` on interpreter/native, `125/125` on JIT) and
+    rejects all `18` negative controls. Targeted CLI tests
+    (`test_otp_behaviours_ops_and_replay`,
+    `test_remaining_behavioral_probes_have_independent_oracles`) pass (`2` passed).
+  - Observer-only OTP `27.3.4.12`, `28.3.1`, and `29.1.3` parity matches `179/179`
+    across all three OTP versions.
+  - Limits: helpers normalize PIDs/refs/stacktraces/inherited `$ancestors` and
+    exercise deterministic local flows (including synchronous handshakes rather than
+    arbitrary cross-process scheduling races, distributed nodes, or full corpus /
+    embedded runs); OTP-28-only `{timeout, T, Msg}` tuples are omitted from the
+    cross-OTP `gen_server_ops` helper so OTP 27 parity stays green.
+
 ## Thinly covered deterministic modules (`maps`, `json`, `calendar`)
 
 Add 321 direct recipes (`59` `maps_ops` + `156` `json_ops` + `106`

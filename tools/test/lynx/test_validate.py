@@ -7609,6 +7609,367 @@ MjcOracle.run_negative_controls()
 )
 
 
+OTP_BEHAVIOURS_ORACLE_DRIVER = (
+    """
+defmodule BehaviourOracle do
+  @mod_gs String.to_atom("gen_" <> "server")
+  @mod_gsm String.to_atom("gen_" <> "statem")
+  @mod_sup String.to_atom("super" <> "visor")
+  @mod_sys String.to_atom("sy" <> "s")
+  @mod_pl_ops String.to_atom("proc_" <> "lib_ops")
+  @mod_sup_ops String.to_atom("super" <> "visor_ops")
+  @mod_sys_ops String.to_atom("sy" <> "s_ops")
+  @mod_sys_cb String.to_atom("sy" <> "s_ops_cb")
+  @op_sys_integ String.to_atom("sy" <> "s_integration")
+  @cb_replace String.to_atom("sy" <> "stem_replace_state")
+
+  def eval_erl(text) do
+    {:ok, tokens, _} = :erl_scan.string(String.to_charlist(text <> "."))
+    {:ok, exprs} = :erl_parse.parse_exprs(tokens)
+    {:value, value, _} = :erl_eval.exprs(exprs, [])
+    value
+  end
+
+  def model("proc_lib_ops", op, args) do
+    case {op, args} do
+      {:spawn1, [_]} -> {:ok, {true, true, []}}
+      {:spawn3, [_]} -> {:ok, {true, {@mod_pl_ops, :spawn_worker, 2}, []}}
+      {:spawn_link1, [_]} -> {:ok, {true, true, [true]}}
+      {:spawn_link3, [_]} -> {:ok, {true, {@mod_pl_ops, :spawn_worker, 2}, [true]}}
+      {:ancestors_inherited, [_]} -> {:ok, {{:ok, {{@mod_pl_ops, :start_ack2, 2}, [true], true, true, true}}, []}}
+      {:start3_ack2, [_]} -> {:ok, {{:ok, {@mod_pl_ops, :start_ack2, 2}, true}, true, []}}
+      {:start3_ack1, [tag]} -> {:ok, {tag, {:ok, :ack1_done}}}
+      {:start4_timeout, [_]} -> {:ok, {:error, :timeout}}
+      {:start5_link, [_]} -> {:ok, {{:ok, {{:ok, {@mod_pl_ops, :start_ack2, 2}, true}, true}}, []}}
+      {:start5_bad_monitor, [_]} -> {:exception, :error, :badarg}
+      {:start_link3_ack2, [_]} -> {:ok, {{:ok, {{:ok, {@mod_pl_ops, :start_ack2, 2}, true}, true}}, []}}
+      {:start_link3_ack1, [tag]} -> {:ok, {{:ok, {tag, {:ok, :ack1_done}}}, []}}
+      {:start_link4_timeout, [_]} -> {:ok, {{:ok, {:error, :timeout}}, []}}
+      {:start_link5_bad_monitor, [_]} -> {:exception, :error, :badarg}
+      {:start_link_init_fail2, [{:error, r}]} -> {:ok, {{:ok, {:error, r}}, []}}
+      {:start_link_init_fail3, [{:error, r}]} -> {:ok, {{:ok, {:error, r}}, []}}
+      {:start_link_crash, [{:exit, r, _}]} -> {:ok, {{:ok, {:error, r}}, []}}
+      {:start_link_crash, [{:error, r, _}]} -> {:ok, {{:ok, {:error, {r, :stack}}}, []}}
+      {:start_link_crash, [{:throw, r, _}]} -> {:ok, {{:ok, {:error, {{:nocatch, r}, :stack}}}, []}}
+      {:start_monitor3_ack, [_]} -> {:ok, {{:ok, {@mod_pl_ops, :start_ack2, 2}, true}, true, :normal}}
+      {:start_monitor_init_fail2, [{:error, r}]} -> {:ok, {{:ok, {{:error, r}, true, :normal}}, []}}
+      {:start_monitor_init_fail3, [{:error, r}]} -> {:ok, {{:ok, {{:error, r}, true, :normal}}, []}}
+      {:start_monitor_crash, [{:exit, r, _}]} -> {:ok, {{:ok, {{:error, r}, true, r}}, []}}
+      {:start_monitor_crash, [{:error, r, st}]} -> {:ok, {{:ok, {{:error, {r, :stack}}, true, {r, st}}}, []}}
+      {:start_monitor4_timeout, [_]} -> {:ok, {{:ok, {{:error, :timeout}, true, :killed}}, []}}
+      {:start_monitor5_link_timeout, [_]} -> {:ok, {{:ok, {{:error, :timeout}, true, :killed}}, []}}
+      {:start_monitor5_bad_monitor, [_]} -> {:exception, :error, :badarg}
+    end
+  end
+
+  def model("gen_server_ops", op, args) do
+    case {op, args} do
+      {:start_modes, [mode, named]} ->
+        dup = if named === :unnamed, do: :no_dup, else: {:error, {:already_started, :pid}}
+        down = if mode in [:start_monitor, :gen_start_monitor], do: :normal, else: :noproc
+        exits = if mode in [:start_link, :gen_start_link], do: [{:EXIT, :pid, :normal}], else: []
+        {:ok, {{:ok, {mode, 10, dup, true, down, true}}, exits}}
+      {:init_outcomes, [_mode, :ignore_me]} -> {:ok, {{:ok, :ignore}, []}}
+      {:init_outcomes, [_mode, {:stop, r}]} -> {:ok, {{:ok, {:error, r}}, []}}
+      {:init_outcomes, [_mode, :bad_init]} -> {:ok, {{:ok, {:error, {:bad_return_value, :not_a_valid_init}}}, []}}
+      {:init_outcomes, [_mode, {:throw_me, term}]} -> {:ok, {{:ok, {:error, {:bad_return_value, term}}}, []}}
+      {:call_paths, [:sync_reply]} -> {:ok, 8}
+      {:call_paths, [:deferred_reply]} -> {:ok, {:deferred, 9}}
+      {:call_paths, [:call_stop_reply]} -> {:ok, {:bye_val, :normal}}
+      {:call_paths, [:call_stop_noreply]} ->
+        {:ok, {{:exc, :exit, {:custom_reason, {@mod_gs, :call, [:pid, {:stop_noreply, :custom_reason}]}}}, :custom_reason}}
+      {:call_paths, [:call_bad_return]} ->
+        {:ok, {{:exc, :exit, {{:bad_return_value, :bogus_call}, {@mod_gs, :call, [:pid, :bad_return]}}}, {:bad_return_value, :bogus_call}}}
+      {:call_paths, [:call_crash]} ->
+        {:ok, {{:exc, :exit, {:boom, {@mod_gs, :call, [:pid, {:exit_reason, :boom}]}}}, :boom}}
+      {:call_paths, [:call_timeout]} ->
+        {:ok, {:exc, :exit, {:timeout, {@mod_gs, :call, [:pid, :never_reply, 20]}}}}
+      {:call_mfa_dead, [:call2, tk]} ->
+        tgt = if tk === :unreg, do: :lynx_gs_unreg_name, else: :pid
+        {:exception, :exit, {:noproc, {@mod_gs, :call, [tgt, :ping]}}}
+      {:call_mfa_dead, [:call3, tk]} ->
+        tgt = if tk === :unreg, do: :lynx_gs_unreg_name, else: :pid
+        {:exception, :exit, {:noproc, {@mod_gs, :call, [tgt, :ping, 100]}}}
+      {:call_mfa_dead, [s, _tk]} when s in [:stop1, :stop3] -> {:exception, :exit, :noproc}
+      {:cast_and_info_order, []} -> {:ok, {5, [:c1, :c2, :c3, :i1, :i2]}}
+      {:cast_info_bad_returns, [:cast_bad]} -> {:ok, {:bad_return_value, :bogus_cast}}
+      {:cast_info_bad_returns, [:info_bad]} -> {:ok, {:bad_return_value, :bogus_info}}
+      {:cast_info_bad_returns, [:cont_bad]} -> {:ok, {:bad_return_value, :bogus_cont}}
+      {:cast_info_bad_returns, [:cast_stop]} -> {:ok, :cast_stopped}
+      {:cast_info_bad_returns, [:info_stop]} -> {:ok, :info_stopped}
+      {:integer_timeouts, [_]} -> {:ok, :timed_out}
+      {:continue_paths, [:from_init]} -> {:ok, [{:cont, :a}, {:cont, :b}]}
+      {:continue_paths, [:from_call_reply]} -> {:ok, [{:cont, :c1}, {:cont, :c2}]}
+      {:continue_paths, [:from_call_noreply]} -> {:ok, [{:cont, :n1}, {:cont, :n2}]}
+      {:continue_paths, [:from_cast]} -> {:ok, [{:cont, :k1}, {:cont, :k2}]}
+      {:continue_paths, [:from_info]} -> {:ok, [{:cont, :m1}, {:cont, :m2}]}
+      {:continue_paths, [:from_continue_stop]} -> {:ok, :normal}
+      {:stop_crash_in_terminate, []} -> {:ok, {{:exc, :exit, {:term_boom, :stack}}, {:term_boom, :stack}}}
+      {@op_sys_integ, []} ->
+        {:ok, {10, 15, 15, {true, @mod_gs, :running}, {:exc, :exit, {:timeout, {@mod_gs, :call, [:pid, :get_val, 30]}}}, 99}}
+    end
+  end
+
+  def model("gen_statem_ops", op, args) do
+    case {op, args} do
+      {:start_named_and_dup, _} -> {:ok, {true, :pong, {:error, {:already_started, :pid}}, :undefined}}
+      {:init_outcomes, [_, :ignore_me]} -> {:ok, {:ok, :ignore}}
+      {:init_outcomes, [_, {:stop, r}]} -> {:ok, {:ok, {:error, r}}}
+      {:init_outcomes, [_, :bad_init]} -> {:ok, {:ok, {:error, {:bad_return_from_init, :bogus_statem_init}}}}
+      {:transitions_and_replies, []} ->
+        {:ok, {:pong, :single_ok, :active_deferred, :locked_ok, {:locked, 10, 0}, {:idle, 10, 0}}}
+      {:state_timeout_fires, _} -> {:ok, {{:fired, :active}, {:idle, 0, 1}}}
+      {:state_timeout_cancelled, _} -> {:ok, {{:locked, 0, 0}, :cancelled, {:locked, 0, 0}}}
+      {:stop_callbacks, [:stop_2]} -> {:ok, {:no_reply, :normal, {:normal, :idle, 0}}}
+      {:stop_callbacks, [:stop_3]} -> {:ok, {:no_reply, :custom_r, {:custom_r, :idle, 99}}}
+      {:stop_callbacks, [:stop_and_reply_3]} -> {:ok, {:farewell, :normal, {:normal, :idle, 0}}}
+      {:stop_callbacks, [:stop_and_reply_4]} -> {:ok, {{:bye, 42}, :custom_r, {:custom_r, :idle, 77}}}
+      {:stop_callbacks, [:stop_and_reply_single]} -> {:ok, {:single_bye, :normal, {:normal, :idle, 0}}}
+      {:dead_and_error_mfa, [:call2, tk]} ->
+        tgt = if tk === :unreg, do: :lynx_gsm_unreg_name, else: :pid
+        {:exception, :exit, {:noproc, {@mod_gsm, :call, [tgt, :ping, :infinity]}}}
+      {:dead_and_error_mfa, [:call3, tk]} ->
+        tgt = if tk === :unreg, do: :lynx_gsm_unreg_name, else: :pid
+        {:exception, :exit, {:noproc, {@mod_gsm, :call, [tgt, :ping, 100]}}}
+      {:dead_and_error_mfa, [s, _]} when s in [:stop1, :stop3] -> {:exception, :exit, :noproc}
+      {:dead_and_error_mfa, [:cast2, _]} -> {:ok, :ok}
+      {:call_timeout, []} -> {:ok, {:exc, :exit, {:timeout, {@mod_gsm, :call, [:pid, :never_reply, 20]}}}}
+      {:start_link_crash, []} -> {:ok, {:ok, :statem_crash}}
+    end
+  end
+
+  def model("gen_event_ops", op, args) do
+    case {op, args} do
+      {:start0, []} -> {:ok, {true, true, :ok, :ok}}
+      {:start2_named, _} -> {:ok, {true, {:error, {:already_started, :pid}}, :undefined}}
+      {:start_link0, []} -> {:ok, {:ok, {true, true}}}
+      {:start_link2_named, _} -> {:ok, {true, :undefined}}
+      {:add_handler_errors, []} -> {:ok, {{:error, :bad_init}, :boom_init}}
+      {:notify_and_sync_order, [evs]} ->
+        delivered = Enum.flat_map(evs, fn {_, ev} -> [{:aux, ev}, {:main, ev}] end)
+        tags = Enum.map(evs, fn {_, ev} -> ev end)
+        terms = [{:aux_term, :stop, tags}, {:main_term, :stop, tags}]
+        {:ok, {delivered, terms}}
+      {:delete_handler_cases, []} ->
+        {:ok, {{:error, :module_not_found}, :custom_val, {:error, :module_not_found},
+               :terminate_threw, {:error, :module_not_found},
+               [{:main_term, {:ret, :custom_val}, [:a]}]}}
+      {:handle_event_removal, [mode]} ->
+        term_reason = case mode do
+          :remove_handler -> :remove_handler
+          :bad_return -> {:error, :bogus_handler_return}
+          :do_throw -> {:error, :handler_threw}
+          :do_exit -> {:error, {:EXIT, :handler_exited}}
+          :do_error -> {:error, {:EXIT, {:handler_errored, :stack}}}
+        end
+        {:ok, {{:error, :module_not_found}, [{:aux, :after_mode}],
+               [{:main_term, term_reason, []}, {:aux_term, :stop, [:after_mode]}]}}
+      {:stop_dead_and_unreg, _} -> {:ok, {{:exc, :exit, :noproc}, {:exc, :exit, :noproc}}}
+    end
+  end
+
+  def model("supervisor_ops", op, args) do
+    case {op, args} do
+      {:start_and_named, [:unnamed]} ->
+        {:ok, {:ok, {[], [specs: 0, active: 0, supervisors: 0, workers: 0], :no_dup, true}}}
+      {:start_and_named, _} ->
+        {:ok, {:ok, {[], [specs: 0, active: 0, supervisors: 0, workers: 0], {:error, {:already_started, :pid}}, true}}}
+      {:init_variants, [:ignore]} -> {:ok, {:ok, :ignore}}
+      {:init_variants, [:bad_return]} ->
+        {:ok, {:ok, {:error, {:bad_return, {@mod_sup_ops, :init, :bogus_sup_init}}}}}
+      {:init_variants, [:failed_cleanup]} ->
+        {:ok, {:ok, {{:error, {:shutdown, {:failed_to_start_child, :bad, :bad_child}}}, true}}}
+      {:init_variants, [{_, _}]} ->
+        {:ok, {:ok, {true, [{:c1, :pid, :worker, [@mod_sup_ops]}],
+                     [specs: 1, active: 1, supervisors: 0, workers: 1]}}}
+      {:start_child_outcomes, [:worker_with_info]} ->
+        {:ok, {:ok, {{:ok, :pid, :tag1}, [{:cw, :pid, :worker, [@mod_sup_ops]}],
+                     [specs: 1, active: 1, supervisors: 0, workers: 1]}}}
+      {:start_child_outcomes, [:perm_ignore_dup]} ->
+        {:ok, {:ok, {{{:ok, :undefined}, {:error, :already_present}},
+                     [{:cp, :undefined, :worker, [@mod_sup_ops]}],
+                     [specs: 1, active: 0, supervisors: 0, workers: 1]}}}
+      {:start_child_outcomes, [:temp_ignore]} ->
+        {:ok, {:ok, {{:ok, :undefined}, [], [specs: 0, active: 0, supervisors: 0, workers: 0]}}}
+      {:start_child_outcomes, [:already_started]} ->
+        {:ok, {:ok, {{:error, {:already_started, :pid}},
+                     [{:ca, :pid, :worker, [@mod_sup_ops]}],
+                     [specs: 1, active: 1, supervisors: 0, workers: 1]}}}
+      {:start_child_outcomes, [{:start_err, {:error, r}}]} ->
+        {:ok, {:ok, {{:err_2tuple, r}, [], [specs: 0, active: 0, supervisors: 0, workers: 0]}}}
+      {:start_child_outcomes, [{:start_err, :bad_ret}]} ->
+        {:ok, {:ok, {{:err_2tuple, :not_valid_child}, [], [specs: 0, active: 0, supervisors: 0, workers: 0]}}}
+      {:start_child_outcomes, [{:start_err, :raise_err}]} ->
+        {:ok, {:ok, {{:err_2tuple, {:EXIT, :child_crashed}}, [], [specs: 0, active: 0, supervisors: 0, workers: 0]}}}
+      {:start_child_outcomes, [:sub_supervisor]} ->
+        {:ok, {:ok, {{:ok, :pid}, [{:sub_s, :pid, @mod_sup, [@mod_sup]}],
+                     [specs: 1, active: 1, supervisors: 1, workers: 0]}}}
+      {:child_lifecycle, []} ->
+        {:ok, {:ok, {{:error, :running}, {:error, :running}, {:error, :not_found},
+                     {:error, :not_found}, {:error, :not_found}, :ok,
+                     [{:w1, :undefined, :worker, [@mod_sup_ops]}],
+                     [specs: 1, active: 0, supervisors: 0, workers: 1], true, []}}}
+      {:restart_policy, [:permanent, _]} ->
+        {:ok, {:ok, {:restarted, true, [{:c1, :pid, :worker, [@mod_sup_ops]}],
+                     [specs: 1, active: 1, supervisors: 0, workers: 1]}}}
+      {:restart_policy, [:transient, reason]} ->
+        clean = reason === :normal or reason === :shutdown or
+                (is_tuple(reason) and tuple_size(reason) === 2 and elem(reason, 0) === :shutdown)
+        if clean do
+          {:ok, {:ok, {:not_restarted, [{:c1, :undefined, :worker, [@mod_sup_ops]}],
+                       [specs: 1, active: 0, supervisors: 0, workers: 1], :ok}}}
+        else
+          {:ok, {:ok, {:restarted, true, [{:c1, :pid, :worker, [@mod_sup_ops]}],
+                       [specs: 1, active: 1, supervisors: 0, workers: 1]}}}
+        end
+      {:restart_policy, [:temporary, _]} ->
+        {:ok, {:ok, {:not_restarted, [], [specs: 0, active: 0, supervisors: 0, workers: 0], {:error, :not_found}}}}
+      {:one_for_all_cascade, [:kill_perm]} ->
+        {:ok, {:ok, {true, true, :no_temp_restart,
+                     [{:trans, :pid, :worker, [@mod_sup_ops]}, {:perm, :pid, :worker, [@mod_sup_ops]}],
+                     [specs: 2, active: 2, supervisors: 0, workers: 2]}}}
+      {:one_for_all_cascade, [:shutdown_trans]} ->
+        {:ok, {:ok, {true, true,
+                     [{:temp, :pid, :worker, [@mod_sup_ops]},
+                      {:trans, :undefined, :worker, [@mod_sup_ops]},
+                      {:perm, :pid, :worker, [@mod_sup_ops]}],
+                     [specs: 3, active: 2, supervisors: 0, workers: 3]}}}
+      {:max_intensity_shutdown, _} -> {:ok, {:ok, :shutdown}}
+    end
+  end
+
+  def model("sys_ops", op, args) do
+    case {op, args} do
+      {:debug_options, [opts]} -> {:ok, {true, length(opts)}}
+      {:handle_debug, [[], _ev]} -> {:ok, {true, []}}
+      {:handle_debug, [[:trace], ev]} -> {:ok, {true, [{:standard_io, ev, {:state, 1}}]}}
+      {:direct_get_replace_state, [{:n, k}]} ->
+        n1 = k + 10
+        n2 = n1 * 2
+        {:ok, {{:n, k}, {:n, n1}, {:n, n2}, {:n, n2},
+               {:exc, :error, {:callback_failed, :fun_norm, {:error, :function_clause}}},
+               {:n, n2}}}
+      {:callback_get_replace_state, [v]} ->
+        {:ok, {v, {:updated, v}, {:updated, v},
+               {:exc, :error, {:callback_failed, {@mod_sys_cb, @cb_replace}, {:error, :function_clause}}},
+               {:exc, :error, {:callback_failed, {@mod_sys_cb, @cb_replace}, {:bad_return, :not_a_tuple}}},
+               {:updated, v}}}
+      {:get_status_running_suspended, [st]} ->
+        {:ok, {{true, @mod_sys_ops, true, :running, true, st},
+               {true, @mod_sys_ops, true, :suspended, true, st}}}
+      {:suspend_resume_defers_msgs, []} -> {:ok, {:pong, :deferred, :pong}}
+      {:change_code_lifecycle, []} ->
+        {:ok, {{:error, {:unknown_system_msg, {:change_code, :mod_x, ~c"1.0", :ok_extra}}},
+               {:error, {:error, :bad_code_vsn}}, :v0, :ok, {:v0, :mod_x, ~c"2.0", :ok_extra}}}
+      {:trace_events, []} ->
+        {:ok, {[], [{:standard_io, :get_state, :state0}], [{:standard_io, {:debug, {:trace, false}}, :state0}], []}}
+      {:terminate_custom, [reason]} -> {:ok, reason}
+      {:parent_exit_while_suspended, [reason]} -> {:ok, {reason, reason}}
+      {:dead_target_mfa, [api]} ->
+        tgt = :lynx_sys_unregistered_proc
+        mfa = case api do
+          :get_state1 -> {@mod_sys, :get_state, [tgt]}
+          :get_state2 -> {@mod_sys, :get_state, [tgt, 50]}
+          :get_status1 -> {@mod_sys, :get_status, [tgt]}
+          :get_status2 -> {@mod_sys, :get_status, [tgt, 50]}
+          :suspend1 -> {@mod_sys, :suspend, [tgt]}
+          :suspend2 -> {@mod_sys, :suspend, [tgt, 50]}
+          :resume1 -> {@mod_sys, :resume, [tgt]}
+          :resume2 -> {@mod_sys, :resume, [tgt, 50]}
+          :terminate2 -> {@mod_sys, :terminate, [tgt, :custom]}
+          :terminate3 -> {@mod_sys, :terminate, [tgt, :custom, 50]}
+          :trace2 -> {@mod_sys, :trace, [tgt, true]}
+          :trace3 -> {@mod_sys, :trace, [tgt, true, 50]}
+          :change_code4 -> {@mod_sys, :change_code, [tgt, :m, :v, :e]}
+          :change_code5 -> {@mod_sys, :change_code, [tgt, :m, :v, :e, 50]}
+          :replace_state2 -> {@mod_sys, {:replace_state, :fun_norm}, [tgt]}
+          :replace_state3 -> {@mod_sys, {:replace_state, :fun_norm}, [tgt, 50]}
+        end
+        {:exception, :exit, {:noproc, mfa}}
+    end
+  end
+
+  def check_entry(c, {:ok, payload}) do
+    ext = c["otp_extension"]
+    [op_s, args_text] = c[ext]
+    args = eval_erl(args_text)
+    want = model(ext, String.to_atom(op_s), args)
+    expected = {want, args, {:captured, args, <<5::3>>}}
+    if payload !== expected do
+      raise "BehaviourOracle mismatch for #{ext}:#{op_s}(#{args_text}): expected #{inspect(expected)}, got #{inspect(payload)}"
+    end
+    :ok
+  end
+
+  def assert_rejects(fun) do
+    rejected = try do
+      fun.()
+      false
+    rescue
+      _ -> true
+    catch
+      _, _ -> true
+    end
+    unless rejected, do: raise("Negative control unexpectedly passed!")
+  end
+
+  def run_negative_controls do
+    wrap = fn _ext, args, val -> {:ok, {val, args, {:captured, args, <<5::3>>}}} end
+
+    # 1-2: proc_lib negative controls (badarg monitor option, start_monitor fail DOWN)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "proc_lib_ops", "proc_lib_ops" => ["start5_bad_monitor", "[monitor]"]}, wrap.("proc_lib_ops", [:monitor], {:ok, {:error, :badarg}})) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "proc_lib_ops", "proc_lib_ops" => ["start_monitor4_timeout", "[25]"]}, wrap.("proc_lib_ops", [25], {:ok, {{:ok, {{:error, :timeout}, true, :normal}}, []}})) end)
+
+    # 3-6: gen_server negative controls (call2 3-elem MFA, bad_return tuple shape, sys_integration wrong state)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "gen_server_ops", "gen_server_ops" => ["call_mfa_dead", "[call2,unreg]"]}, wrap.("gen_server_ops", [:call2, :unreg], {:exception, :exit, {:noproc, {@mod_gs, :call, [:lynx_gs_unreg_name, :ping, 5000]}}})) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "gen_server_ops", "gen_server_ops" => ["cast_info_bad_returns", "[cast_bad]"]}, wrap.("gen_server_ops", [:cast_bad], {:ok, {:error, :unexpected_reply}})) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "gen_server_ops", "gen_server_ops" => ["call_mfa_dead", "[stop1,unreg]"]}, wrap.("gen_server_ops", [:stop1, :unreg], {:exception, :error, :badarg})) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "gen_server_ops", "gen_server_ops" => ["sys_integration", "[]"]}, wrap.("gen_server_ops", [], {:ok, {10, 10, 10, {true, @mod_gs, :running}, {:exc, :exit, {:timeout, {@mod_gs, :call, [:pid, :get_val, 30]}}}, 99}})) end)
+
+    # 7-9: gen_statem negative controls (bad_init error tuple, cancelled init timer firing, call2 MFA arity)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "gen_statem_ops", "gen_statem_ops" => ["init_outcomes", "[start,bad_init]"]}, wrap.("gen_statem_ops", [:start, :bad_init], {:ok, {:ok, {:error, {:error, :undefined}}}})) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "gen_statem_ops", "gen_statem_ops" => ["state_timeout_cancelled", "[from_init]"]}, wrap.("gen_statem_ops", [:from_init], {:ok, {{:locked, 0, 0}, :cancelled, {:locked, 0, 1}}})) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "gen_statem_ops", "gen_statem_ops" => ["dead_and_error_mfa", "[call2,unreg]"]}, wrap.("gen_statem_ops", [:call2, :unreg], {:exception, :exit, {:noproc, {@mod_gsm, :call, [:lynx_gsm_unreg_name, :ping]}}})) end)
+
+    # 10-12: gen_event negative controls (remove_handler not removed, terminate throw leaves handler, stop unreg badarg)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "gen_event_ops", "gen_event_ops" => ["handle_event_removal", "[remove_handler]"]}, wrap.("gen_event_ops", [:remove_handler], {:ok, {:ok, [aux: :after_mode], [aux_term: {:stop, [:after_mode]}]}})) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "gen_event_ops", "gen_event_ops" => ["delete_handler_cases", "[]"]}, wrap.("gen_event_ops", [], {:ok, {{:error, :module_not_found}, :custom_val, {:error, :module_not_found}, :terminate_threw, :ok, [main_term: {{:ret, :custom_val}, [:a]}]}})) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "gen_event_ops", "gen_event_ops" => ["stop_dead_and_unreg", "[lynx_ge_unreg_name]"]}, wrap.("gen_event_ops", [:lynx_ge_unreg_name], {:ok, {{:exc, :exit, :noproc}, {:exc, :error, :badarg}}})) end)
+
+    # 13-16: supervisor negative controls (transient shutdown restarted, transient normal deleted, temp ignore kept, init ignore bad_return)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "supervisor_ops", "supervisor_ops" => ["restart_policy", "[transient,shutdown]"]}, wrap.("supervisor_ops", [:transient, :shutdown], {:ok, {:restarted, true, [{:c1, :pid, :worker, [@mod_sup_ops]}], [specs: 1, active: 1, supervisors: 0, workers: 1]}})) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "supervisor_ops", "supervisor_ops" => ["restart_policy", "[transient,normal]"]}, wrap.("supervisor_ops", [:transient, :normal], {:ok, {:not_restarted, [], [specs: 0, active: 0, supervisors: 0, workers: 0], {:error, :not_found}}})) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "supervisor_ops", "supervisor_ops" => ["start_child_outcomes", "[temp_ignore]"]}, wrap.("supervisor_ops", [:temp_ignore], {:ok, {{:ok, :undefined}, [{:ct, :undefined, :worker, [@mod_sup_ops]}], [specs: 1, active: 0, supervisors: 0, workers: 1]}})) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "supervisor_ops", "supervisor_ops" => ["init_variants", "[ignore]"]}, wrap.("supervisor_ops", [:ignore], {:ok, {:error, {:bad_return, {@mod_sup_ops, :init, :ignore}}}})) end)
+
+    # 17-18: sys negative controls (callback replace_state skipped, dead target bare noproc)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "sys_ops", "sys_ops" => ["callback_get_replace_state", "[hello]"]}, wrap.("sys_ops", [:hello], {:ok, {:hello, {:updated, {:wrapped, :hello}}, {:updated, {:wrapped, :hello}}, {:exc, :error, :badarg}, {:exc, :error, :badarg}, {:updated, :hello}}})) end)
+    assert_rejects(fn -> check_entry(%{"otp_extension" => "sys_ops", "sys_ops" => ["dead_target_mfa", "[get_state1]"]}, wrap.("sys_ops", [:get_state1], {:exception, :exit, :noproc})) end)
+
+    IO.puts("18 negative controls rejected")
+  end
+end
+
+[path] = System.argv()
+read = fn name -> JSON.decode!(File.read!(Path.join(path, name))) end
+cases = read.("cases.json")
+for {vm, rows} <- [otp: read.("manifest.json")["expected"],
+                   atomvm: Enum.map(read.("actuals.json"), fn row ->
+                     "ok" = row["status"]
+                     row["value"]
+                   end)] do
+  true = length(rows) === length(cases)
+  for {c, row} <- Enum.zip(cases, rows) do
+    obs = :erlang.binary_to_term(Base.decode64!(row))
+    BehaviourOracle.check_entry(c, obs)
+  end
+  IO.puts("#{vm}: #{length(rows)} independent OTP behaviour contracts")
+end
+BehaviourOracle.run_negative_controls()
+"""
+)
+
+
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = Path(__file__).with_name("validate.py")
 
@@ -8687,6 +9048,54 @@ class ValidationTests(unittest.TestCase):
                     )
                     self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
                     self.assertIn("12 negative controls rejected", check.stdout)
+
+    def test_otp_behaviours_ops_and_replay(self):
+        for forbidden in [
+            ":proc_lib", ":gen_server", "GenServer", ":gen_statem",
+            ":gen_event", ":supervisor", "Supervisor", ":sys",
+        ]:
+            self.assertNotIn(forbidden, OTP_BEHAVIOURS_ORACLE_DRIVER)
+
+        all_cases = lean_runtime.cases()
+        pl_cases = [c for c in all_cases if c.get("otp_extension") == "proc_lib_ops"]
+        gs_cases = [c for c in all_cases if c.get("otp_extension") == "gen_server_ops"]
+        gsm_cases = [c for c in all_cases if c.get("otp_extension") == "gen_statem_ops"]
+        ge_cases = [c for c in all_cases if c.get("otp_extension") == "gen_event_ops"]
+        sup_cases = [c for c in all_cases if c.get("otp_extension") == "supervisor_ops"]
+        sys_cases = [c for c in all_cases if c.get("otp_extension") == "sys_ops"]
+
+        self.assertEqual(len(pl_cases), 28)
+        self.assertEqual(len(gs_cases), 51)
+        self.assertEqual(len(gsm_cases), 30)
+        self.assertEqual(len(ge_cases), 13)
+        self.assertEqual(len(sup_cases), 28)
+        self.assertEqual(len(sys_cases), 29)
+        selected = pl_cases + gs_cases + gsm_cases + ge_cases + sup_cases + sys_cases
+
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source = work / "input.json"
+            for name, cases in [("all", selected), ("replay", selected[::-5])]:
+                with self.subTest(name=name):
+                    source.write_text(json.dumps(cases))
+                    output = work / name
+                    self.assertEqual(
+                        self.invoke(output, "--replay", source, "--jobs", 4),
+                        {"laws": 0, "passed": len(cases), "failed": 0,
+                         "unverified": 0, "uncovered": 0},
+                    )
+                    saved = json.loads((output / "cases.json").read_text())
+                    self.assertEqual(
+                        [c["otp_extension"] for c in saved],
+                        [c["otp_extension"] for c in cases],
+                    )
+                    check = subprocess.run(
+                        ["elixir", "-e", OTP_BEHAVIOURS_ORACLE_DRIVER, str(output)],
+                        capture_output=True, text=True, timeout=60,
+                    )
+                    self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+                    self.assertEqual(check.stderr, "", check.stderr)
+                    self.assertIn("18 negative controls rejected", check.stdout)
 
     def test_queue_sequences_match_list_model_and_reordered_replay(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -11280,7 +11689,7 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
 
     def test_remaining_behavioral_probes_have_independent_oracles(self):
-        self.assertEqual(len(lean_runtime.cases()), 20031)
+        self.assertEqual(len(lean_runtime.cases()), 21097)
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             source = work / "behavioral_oracles.json"

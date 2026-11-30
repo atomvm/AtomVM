@@ -1154,6 +1154,48 @@ guards matching AtomVM). See
 [PLAN.md](PLAN.md#thinly-covered-deterministic-modules-maps-json-calendar) for
 results and scope limits.
 
+### 3. OTP process and behaviour modules (`proc_lib`, `gen_server`, `gen_statem`, `gen_event`, `supervisor`, `sys`)
+
+- [x] `proc_lib`: `spawn/1,3`, `spawn_link/1,3`, `start/3,4,5`, `start_link/3,4,5`,
+  `start_monitor/3,4,5`, `init_ack/1,2`, `init_fail/2,3`, inherited `$ancestors`,
+  timeouts, and error/throw/exit init crashes (`28` recipes).
+- [x] `gen_server`: `start/3,4`, `start_link/3,4`, `start_monitor/3,4`, `stop/1,3`,
+  `call/2,3`, `cast/2`, `reply/2`, `gen:start/5,6`, `handle_continue/2`, integer
+  timeouts, `sys` integration, and dead/invalid-return errors (`51` recipes).
+- [x] `gen_statem`: `start/3,4`, `start_link/3,4`, `stop/1,3`, `call/2,3`,
+  `cast/2`, `reply/2`, `state_timeout` trigger & transition cancellation, single
+  actions, `ignore`/`bad_return_from_init`, optional `terminate/3`, and
+  `stop_and_reply` (`30` recipes).
+- [x] `gen_event`: `start/0,2`, `start_link/0,2`, `stop/1`, `add_handler/3`,
+  `delete_handler/3`, `notify/2`, `sync_notify/2`, multi-handler order, handler
+  removal on `remove_handler`/error/crash, and `delete_handler` with throwing
+  `terminate/2` (`13` recipes).
+- [x] `supervisor`: `start_link/2,3`, `start_child/2`, `terminate_child/2`,
+  `restart_child/2`, `delete_child/2`, `which_children/1`, `count_children/1`,
+  `init -> ignore`, `permanent`/`transient`/`temporary` restart & `ignore` rules,
+  `one_for_one` / `one_for_all`, and max restart intensity (`28` recipes).
+- [x] `sys`: `change_code/4,5`, `get_state/1,2`, `get_status/1,2`,
+  `replace_state/2,3`, `resume/1,2`, `suspend/1,2`, `terminate/2,3`, `trace/2,3`,
+  `debug_options/1`, `handle_debug/4`, `handle_system_msg/6`, callback-wrapped
+  state (`sys_ops_cb`), parent exit while suspended, and dead-target MFAs (`29`
+  recipes).
+
+Added 179 permanent recipes (`20,918 -> 21,097`) across `proc_lib_ops`,
+`gen_server_ops`, `gen_statem_ops`, `gen_event_ops` (`gen_event_aux`),
+`supervisor_ops`, and `sys_ops` (`sys_ops_cb`). Fixed OTP compatibility bugs
+separately across `libs/estdlib/src/{sys,gen_server,gen_statem,gen_event,supervisor}.erl`
+with extended regressions in `tests/libs/estdlib/`, `before-fix-regression.log`,
+and `CHANGELOG.md`. Matched `179/179` across interpreter (`build`) and AArch64
+precompiled (`.amp/in/build-native`) (`179/179` exact ETF equality), `125/125`
+on scoped on-demand JIT (`.amp/in/build-on-demand`, all `6` modules & all `70`
+distinct ops; `125/125` exact ETF equality), passed pure-Elixir
+`OTP_BEHAVIOURS_ORACLE_DRIVER` + `18` negative controls with zero warnings across
+all three modes, matched `179/179` observer-only parity on OTP `27.3.4.12`,
+`28.3.1`, and `29.1.3`, and passed all 6 standalone test suites across OTP
+`27/28/29` and all three AtomVM modes plus `./build/tests/test-erlang`. See
+[PLAN.md](PLAN.md#otp-process-and-behaviour-modules-proc_lib-gen_server-gen_statem-gen_event-supervisor-sys)
+for results and limits.
+
 ### Audit scope and exclusions
 
 At audit time the baseline had 6,469 runtime recipes, 2,351 fixture recipes

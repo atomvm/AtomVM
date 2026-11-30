@@ -377,7 +377,7 @@ def validate(args, work):
         (work / "lean-coverage.json").write_text(json.dumps(report, indent=2))
         print("Lean-inspired public-API samples; no Lean proofs or schedule coverage implied.", flush=True)
     (work / "cases.json").write_text(json.dumps(entries))
-    helpers = [work / name for name in ["differential.erl", "queue_callbacks.erl", "set_callbacks.erl", "list_folds.erl", "list_callbacks.erl", "list_zipwith.erl", "list_ordering.erl", "list_keys.erl", "ets_tables.erl", "unicode_conv.erl", "int_atom_conv.erl", "string_ops.erl", "float_conv.erl", "base64_ops.erl", "binary_match.erl", "tuple_ops.erl", "crypto_ops.erl", "filename_ops.erl", "io_lib_ops.erl", "math_ops.erl", "zlib_ops.erl", "maps_ops.erl", "json_ops.erl", "calendar_ops.erl", "estdlib_laws.erl"]]
+    helpers = [work / name for name in ["differential.erl", "queue_callbacks.erl", "set_callbacks.erl", "list_folds.erl", "list_callbacks.erl", "list_zipwith.erl", "list_ordering.erl", "list_keys.erl", "ets_tables.erl", "unicode_conv.erl", "int_atom_conv.erl", "string_ops.erl", "float_conv.erl", "base64_ops.erl", "binary_match.erl", "tuple_ops.erl", "crypto_ops.erl", "filename_ops.erl", "io_lib_ops.erl", "math_ops.erl", "zlib_ops.erl", "maps_ops.erl", "json_ops.erl", "calendar_ops.erl", "proc_lib_ops.erl", "gen_server_ops.erl", "gen_statem_ops.erl", "gen_event_aux.erl", "gen_event_ops.erl", "supervisor_ops.erl", "sys_ops_cb.erl", "sys_ops.erl", "estdlib_laws.erl"]]
     for helper_source in helpers:
         shutil.copyfile(Path(__file__).with_name(helper_source.name), helper_source)
     command(

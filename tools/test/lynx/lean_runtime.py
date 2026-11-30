@@ -5880,6 +5880,13 @@ def cases():
     _append_maps_ops_cases(selected)
     _append_json_ops_cases(selected)
     _append_calendar_ops_cases(selected)
+    # OTP process/behaviour modules: proc_lib, gen_server, gen_statem, gen_event, supervisor, sys.
+    _append_proc_lib_ops_cases(selected)
+    _append_gen_server_ops_cases(selected)
+    _append_gen_statem_ops_cases(selected)
+    _append_gen_event_ops_cases(selected)
+    _append_supervisor_ops_cases(selected)
+    _append_sys_ops_cases(selected)
 
     return selected
 
@@ -6923,6 +6930,286 @@ def _append_calendar_ops_cases(selected):
         ("0", "bogus"),
     ]:
         cal_probe("system_time_to_universal_time", f"[{t_val},{unit}]")
+
+
+def _append_proc_lib_ops_cases(selected):
+    seen = set()
+
+    def pl_probe(op, args_text):
+        expr = f"proc_lib_ops:observe({op},{args_text})"
+        if expr in seen:
+            return
+        seen.add(expr)
+        selected.append({
+            "expression": expr,
+            "otp_extension": "proc_lib_ops",
+            "proc_lib_ops": [op, args_text],
+        })
+
+    pl_probe("spawn1", "[tag_s1]")
+    pl_probe("spawn3", "[tag_s3]")
+    pl_probe("spawn_link1", "[tag_sl1]")
+    pl_probe("spawn_link3", "[tag_sl3]")
+    pl_probe("ancestors_inherited", "[anc_tag]")
+    pl_probe("start3_ack2", "[ack2_tag]")
+    pl_probe("start3_ack1", "[ack1_tag]")
+    pl_probe("start4_timeout", "[25]")
+    pl_probe("start5_link", "[s5_tag]")
+    pl_probe("start5_bad_monitor", "[monitor]")
+    pl_probe("start5_bad_monitor", "[{monitor,[]}]")
+    pl_probe("start_link3_ack2", "[sl_ack2]")
+    pl_probe("start_link3_ack1", "[sl_ack1]")
+    pl_probe("start_link4_timeout", "[25]")
+    pl_probe("start_link5_bad_monitor", "[monitor]")
+    pl_probe("start_link_init_fail2", "[{error,pl_fail2}]")
+    pl_probe("start_link_init_fail3", "[{error,pl_fail3}]")
+    pl_probe("start_link_crash", "[{exit,tested_exit,[]}]")
+    pl_probe("start_link_crash", "[{error,badarg,[]}]")
+    pl_probe("start_link_crash", "[{throw,tested_throw,[]}]")
+    pl_probe("start_monitor3_ack", "[sm_ack]")
+    pl_probe("start_monitor_init_fail2", "[{error,sm_fail2}]")
+    pl_probe("start_monitor_init_fail3", "[{error,sm_fail3}]")
+    pl_probe("start_monitor_crash", "[{exit,sm_exit,[]}]")
+    pl_probe("start_monitor_crash", "[{error,badarg,[]}]")
+    pl_probe("start_monitor4_timeout", "[25]")
+    pl_probe("start_monitor5_link_timeout", "[25]")
+    pl_probe("start_monitor5_bad_monitor", "[monitor]")
+
+
+def _append_gen_server_ops_cases(selected):
+    seen = set()
+
+    def gs_probe(op, args_text):
+        expr = f"gen_server_ops:observe({op},{args_text})"
+        if expr in seen:
+            return
+        seen.add(expr)
+        selected.append({
+            "expression": expr,
+            "otp_extension": "gen_server_ops",
+            "gen_server_ops": [op, args_text],
+        })
+
+    for mode, named in [
+        ("start", "unnamed"),
+        ("start", "lynx_gs_named_1"),
+        ("start_link", "unnamed"),
+        ("start_link", "lynx_gs_named_2"),
+        ("start_monitor", "unnamed"),
+        ("start_monitor", "lynx_gs_named_3"),
+        ("gen_start_link", "unnamed"),
+        ("gen_start_monitor", "lynx_gs_named_4"),
+    ]:
+        gs_probe("start_modes", f"[{mode},{named}]")
+
+    for mode, spec in [
+        ("start", "ignore_me"),
+        ("start", "{stop,init_stopped}"),
+        ("start", "bad_init"),
+        ("start_link", "ignore_me"),
+        ("start_link", "{stop,init_stopped}"),
+        ("start_monitor", "ignore_me"),
+        ("start_monitor", "{throw_me,init_threw}"),
+        ("gen_nolink", "ignore_me"),
+        ("gen_link", "{stop,gen_stopped}"),
+        ("gen_monitor", "ignore_me"),
+    ]:
+        gs_probe("init_outcomes", f"[{mode},{spec}]")
+
+    for kind in [
+        "sync_reply",
+        "deferred_reply",
+        "call_stop_reply",
+        "call_stop_noreply",
+        "call_bad_return",
+        "call_crash",
+        "call_timeout",
+    ]:
+        gs_probe("call_paths", f"[{kind}]")
+
+    for which in ["call2", "call3", "stop1", "stop3"]:
+        for target_kind in ["unreg", "dead"]:
+            gs_probe("call_mfa_dead", f"[{which},{target_kind}]")
+
+    gs_probe("cast_and_info_order", "[]")
+    for kind in ["cast_bad", "info_bad", "cont_bad", "cast_stop", "info_stop"]:
+        gs_probe("cast_info_bad_returns", f"[{kind}]")
+    for src in ["init_zero", "call_zero", "cast_zero", "info_zero"]:
+        gs_probe("integer_timeouts", f"[{src}]")
+    for src in [
+        "from_init",
+        "from_call_reply",
+        "from_call_noreply",
+        "from_cast",
+        "from_info",
+        "from_continue_stop",
+    ]:
+        gs_probe("continue_paths", f"[{src}]")
+    gs_probe("stop_crash_in_terminate", "[]")
+    gs_probe("sys_integration", "[]")
+
+
+def _append_gen_statem_ops_cases(selected):
+    seen = set()
+
+    def gsm_probe(op, args_text):
+        expr = f"gen_statem_ops:observe({op},{args_text})"
+        if expr in seen:
+            return
+        seen.add(expr)
+        selected.append({
+            "expression": expr,
+            "otp_extension": "gen_statem_ops",
+            "gen_statem_ops": [op, args_text],
+        })
+
+    gsm_probe("start_named_and_dup", "[start,lynx_gsm_named_1]")
+    gsm_probe("start_named_and_dup", "[start_link,lynx_gsm_named_2]")
+    for mode in ["start", "start_link"]:
+        for spec in ["ignore_me", "{stop,sm_stopped}", "bad_init"]:
+            gsm_probe("init_outcomes", f"[{mode},{spec}]")
+    gsm_probe("transitions_and_replies", "[]")
+    gsm_probe("state_timeout_fires", "[from_init]")
+    gsm_probe("state_timeout_fires", "[from_state]")
+    gsm_probe("state_timeout_cancelled", "[from_init]")
+    gsm_probe("state_timeout_cancelled", "[from_state]")
+    for kind in [
+        "stop_2",
+        "stop_3",
+        "stop_and_reply_3",
+        "stop_and_reply_4",
+        "stop_and_reply_single",
+    ]:
+        gsm_probe("stop_callbacks", f"[{kind}]")
+    for which in ["call2", "call3", "stop1", "stop3", "cast2"]:
+        for tk in ["unreg", "dead"]:
+            gsm_probe("dead_and_error_mfa", f"[{which},{tk}]")
+    gsm_probe("call_timeout", "[]")
+    gsm_probe("start_link_crash", "[]")
+
+
+def _append_gen_event_ops_cases(selected):
+    seen = set()
+
+    def ge_probe(op, args_text):
+        expr = f"gen_event_ops:observe({op},{args_text})"
+        if expr in seen:
+            return
+        seen.add(expr)
+        selected.append({
+            "expression": expr,
+            "otp_extension": "gen_event_ops",
+            "gen_event_ops": [op, args_text],
+        })
+
+    ge_probe("start0", "[]")
+    ge_probe("start2_named", "[lynx_ge_named_1]")
+    ge_probe("start_link0", "[]")
+    ge_probe("start_link2_named", "[lynx_ge_named_2]")
+    ge_probe("add_handler_errors", "[]")
+    ge_probe("notify_and_sync_order", "[[{notify,e1},{sync,e2},{notify,e3}]]")
+    ge_probe("delete_handler_cases", "[]")
+    for mode in ["remove_handler", "bad_return", "do_throw", "do_exit", "do_error"]:
+        ge_probe("handle_event_removal", f"[{mode}]")
+    ge_probe("stop_dead_and_unreg", "[lynx_ge_unreg_name]")
+
+
+def _append_supervisor_ops_cases(selected):
+    seen = set()
+
+    def sup_probe(op, args_text):
+        expr = f"supervisor_ops:observe({op},{args_text})"
+        if expr in seen:
+            return
+        seen.add(expr)
+        selected.append({
+            "expression": expr,
+            "otp_extension": "supervisor_ops",
+            "supervisor_ops": [op, args_text],
+        })
+
+    sup_probe("start_and_named", "[unnamed]")
+    sup_probe("start_and_named", "[lynx_sup_named_1]")
+    sup_probe("init_variants", "[ignore]")
+    sup_probe("init_variants", "[bad_return]")
+    sup_probe("init_variants", "[failed_cleanup]")
+    sup_probe("init_variants", "[{tuple_style,permanent}]")
+    sup_probe("init_variants", "[{map_style,transient}]")
+    for kind in [
+        "worker_with_info",
+        "perm_ignore_dup",
+        "temp_ignore",
+        "already_started",
+        "{start_err,{error,child_err}}",
+        "{start_err,bad_ret}",
+        "{start_err,raise_err}",
+        "sub_supervisor",
+    ]:
+        sup_probe("start_child_outcomes", f"[{kind}]")
+    sup_probe("child_lifecycle", "[]")
+    for policy, reason in [
+        ("permanent", "normal"),
+        ("permanent", "crash"),
+        ("transient", "normal"),
+        ("transient", "shutdown"),
+        ("transient", "{shutdown,clean}"),
+        ("transient", "crash"),
+        ("temporary", "normal"),
+        ("temporary", "crash"),
+    ]:
+        sup_probe("restart_policy", f"[{policy},{reason}]")
+    sup_probe("one_for_all_cascade", "[kill_perm]")
+    sup_probe("one_for_all_cascade", "[shutdown_trans]")
+    sup_probe("max_intensity_shutdown", "[0]")
+    sup_probe("max_intensity_shutdown", "[2]")
+
+
+def _append_sys_ops_cases(selected):
+    seen = set()
+
+    def sys_probe(op, args_text):
+        expr = f"sys_ops:observe({op},{args_text})"
+        if expr in seen:
+            return
+        seen.add(expr)
+        selected.append({
+            "expression": expr,
+            "otp_extension": "sys_ops",
+            "sys_ops": [op, args_text],
+        })
+
+    sys_probe("debug_options", "[[]]")
+    sys_probe("debug_options", "[[trace]]")
+    sys_probe("handle_debug", "[[],ev1]")
+    sys_probe("handle_debug", "[[trace],ev2]")
+    sys_probe("direct_get_replace_state", "[{n,3}]")
+    sys_probe("callback_get_replace_state", "[hello]")
+    sys_probe("get_status_running_suspended", "[{st,9}]")
+    sys_probe("suspend_resume_defers_msgs", "[]")
+    sys_probe("change_code_lifecycle", "[]")
+    sys_probe("trace_events", "[]")
+    sys_probe("terminate_custom", "[normal]")
+    sys_probe("terminate_custom", "[custom_stop]")
+    sys_probe("parent_exit_while_suspended", "[{shutdown,parent_gone}]")
+    for api in [
+        "get_state1",
+        "get_state2",
+        "get_status1",
+        "get_status2",
+        "suspend1",
+        "suspend2",
+        "resume1",
+        "resume2",
+        "terminate2",
+        "terminate3",
+        "trace2",
+        "trace3",
+        "change_code4",
+        "change_code5",
+        "replace_state2",
+        "replace_state3",
+    ]:
+        sys_probe("dead_target_mfa", f"[{api}]")
 
 
 

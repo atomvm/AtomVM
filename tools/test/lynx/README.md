@@ -504,6 +504,21 @@ fixed separately with extended regressions in
 `tests/erlang_tests/test_system_time.erl` and `tests/libs/estdlib/test_json.erl`;
 see the batch notes for results and limits.
 
+The [OTP process and behaviour modules batch](PLAN.md#otp-process-and-behaviour-modules-proc_lib-gen_server-gen_statem-gen_event-supervisor-sys)
+adds 179 recipes (`28` `proc_lib_ops` + `51` `gen_server_ops` + `30`
+`gen_statem_ops` + `13` `gen_event_ops` + `28` `supervisor_ops` + `29` `sys_ops`)
+covering deterministic local flows across `proc_lib`, `gen_server`,
+`gen_statem`, `gen_event`, `supervisor`, and `sys` via standalone helpers
+(`proc_lib_ops`, `gen_server_ops`, `gen_statem_ops`, `gen_event_ops` +
+`gen_event_aux`, `supervisor_ops`, `sys_ops` + `sys_ops_cb`), bringing the corpus
+to 21,097 without changing `expected_failures.json` (`188`). Independent
+pure-Elixir oracle `OTP_BEHAVIOURS_ORACLE_DRIVER` checks all 179 contracts and
+rejects 18 negative controls with zero warnings. Discovered OTP compatibility
+bugs in `sys`, `gen_server`, `gen_statem`, `gen_event`, and `supervisor` are
+fixed separately in `libs/estdlib/src/` with extended regressions in
+`tests/libs/estdlib/test_{sys,gen_server,gen_statem,gen_event,supervisor}.erl`;
+see the batch notes for validation results and limits.
+
 Seed `20261113` matches all 1,000 mixed cases against OTP 29 in both host
 interpreter and aarch64 precompiled execution, including 112 binary sequences
 with 3,497 operations. There are zero failures or unverified references. Thirteen
