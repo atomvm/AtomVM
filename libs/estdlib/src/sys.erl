@@ -110,7 +110,7 @@
 -spec change_code(Name :: name(), Module :: module(), OldVsn :: undefined | any(), Extra :: any()) ->
     ok | {error, any()}.
 change_code(Name, Module, OldVsn, Extra) ->
-    change_code(Name, Module, OldVsn, Extra, ?DEFAULT_TIMEOUT).
+    send_system_msg(Name, {change_code, Module, OldVsn, Extra}).
 
 %%-----------------------------------------------------------------------------
 %% @param Name process to tell to change code.
@@ -130,13 +130,15 @@ change_code(Name, Module, OldVsn, Extra) ->
     Timeout :: timeout()
 ) -> ok | {error, any()}.
 change_code(Name, Module, OldVsn, Extra, Timeout) ->
-    {ok, Reply} = gen:call(Name, system, {change_code, Module, OldVsn, Extra}, Timeout),
-    Reply.
+    send_system_msg(Name, {change_code, Module, OldVsn, Extra}, Timeout).
 
 %% @equiv get_state(Name, 5000)
 -spec get_state(Name :: name()) -> any().
 get_state(Name) ->
-    get_state(Name, ?DEFAULT_TIMEOUT).
+    case send_system_msg(Name, get_state) of
+        {ok, State} -> State;
+        {error, Reason} -> error(Reason)
+    end.
 
 %%-----------------------------------------------------------------------------
 %% @param Name process to get the state of.
@@ -148,8 +150,7 @@ get_state(Name) ->
 %%-----------------------------------------------------------------------------
 -spec get_state(Name :: name(), timeout()) -> any().
 get_state(Name, Timeout) ->
-    {ok, Reply} = gen:call(Name, system, get_state, Timeout),
-    case Reply of
+    case send_system_msg(Name, get_state, Timeout) of
         {ok, State} -> State;
         {error, Reason} -> error(Reason)
     end.
@@ -157,7 +158,7 @@ get_state(Name, Timeout) ->
 %% @equiv get_state(Name, 5000)
 -spec get_status(Name :: name()) -> any().
 get_status(Name) ->
-    get_status(Name, ?DEFAULT_TIMEOUT).
+    send_system_msg(Name, get_status).
 
 %%-----------------------------------------------------------------------------
 %% @param Name process to get the status of.
@@ -170,13 +171,15 @@ get_status(Name) ->
 -spec get_status(Name :: name(), Timeout :: timeout()) ->
     {status, pid(), {module, module()}, [SItem :: any()]}.
 get_status(Name, Timeout) ->
-    {ok, Reply} = gen:call(Name, system, get_status, Timeout),
-    Reply.
+    send_system_msg(Name, get_status, Timeout).
 
 %% @equiv replace_state(Name, StateFun, 5000)
 -spec replace_state(Name :: name(), StateFun :: fun((any()) -> any())) -> ok.
 replace_state(Name, StateFun) ->
-    replace_state(Name, StateFun, ?DEFAULT_TIMEOUT).
+    case send_system_msg(Name, {replace_state, StateFun}) of
+        {ok, State} -> State;
+        {error, Reason} -> error(Reason)
+    end.
 
 %%-----------------------------------------------------------------------------
 %% @param Name process to replace the state of.
@@ -188,8 +191,7 @@ replace_state(Name, StateFun) ->
 %%-----------------------------------------------------------------------------
 -spec replace_state(Name :: name(), StateFun :: fun((any()) -> any()), Timeout :: timeout()) -> ok.
 replace_state(Name, StateFun, Timeout) ->
-    {ok, Reply} = gen:call(Name, system, {replace_state, StateFun}, Timeout),
-    case Reply of
+    case send_system_msg(Name, {replace_state, StateFun}, Timeout) of
         {ok, State} -> State;
         {error, Reason} -> error(Reason)
     end.
@@ -197,7 +199,7 @@ replace_state(Name, StateFun, Timeout) ->
 %% @equiv resume(Name, 5000)
 -spec resume(Name :: name()) -> ok.
 resume(Name) ->
-    resume(Name, ?DEFAULT_TIMEOUT).
+    ok = send_system_msg(Name, resume).
 
 %%-----------------------------------------------------------------------------
 %% @param Name process to resume.
@@ -208,13 +210,12 @@ resume(Name) ->
 %%-----------------------------------------------------------------------------
 -spec resume(Name :: name(), Timeout :: timeout()) -> ok.
 resume(Name, Timeout) ->
-    {ok, ok} = gen:call(Name, system, resume, Timeout),
-    ok.
+    ok = send_system_msg(Name, resume, Timeout).
 
 %% @equiv suspend(Name, 5000)
 -spec suspend(Name :: name()) -> ok.
 suspend(Name) ->
-    suspend(Name, ?DEFAULT_TIMEOUT).
+    ok = send_system_msg(Name, suspend).
 
 %%-----------------------------------------------------------------------------
 %% @param Name process to suspend.
@@ -226,13 +227,12 @@ suspend(Name) ->
 %%-----------------------------------------------------------------------------
 -spec suspend(Name :: name(), Timeout :: timeout()) -> ok.
 suspend(Name, Timeout) ->
-    {ok, ok} = gen:call(Name, system, suspend, Timeout),
-    ok.
+    ok = send_system_msg(Name, suspend, Timeout).
 
 %% @equiv terminate(Name, Reason, 5000)
 -spec terminate(Name :: name(), Reason :: any()) -> ok.
 terminate(Name, Reason) ->
-    terminate(Name, Reason, ?DEFAULT_TIMEOUT).
+    ok = send_system_msg(Name, {terminate, Reason}).
 
 %%-----------------------------------------------------------------------------
 %% @param Name process to terminate
@@ -244,13 +244,12 @@ terminate(Name, Reason) ->
 %%-----------------------------------------------------------------------------
 -spec terminate(Name :: name(), Reason :: any(), Timeout :: timeout()) -> ok.
 terminate(Name, Reason, Timeout) ->
-    {ok, ok} = gen:call(Name, system, {terminate, Reason}, Timeout),
-    ok.
+    ok = send_system_msg(Name, {terminate, Reason}, Timeout).
 
 %% @equiv trace(Name, Flag, 5000)
 -spec trace(Name :: name(), Flag :: boolean()) -> ok.
 trace(Name, Flag) ->
-    trace(Name, Flag, ?DEFAULT_TIMEOUT).
+    ok = send_system_msg(Name, {debug, {trace, Flag}}).
 
 %%-----------------------------------------------------------------------------
 %% @param Name process to change trace of.
@@ -262,8 +261,7 @@ trace(Name, Flag) ->
 %%-----------------------------------------------------------------------------
 -spec trace(Name :: name(), Flag :: boolean(), Timeout :: timeout()) -> ok.
 trace(Name, Flag, Timeout) ->
-    {ok, ok} = gen:call(Name, system, {debug, {trace, Flag}}, Timeout),
-    ok.
+    ok = send_system_msg(Name, {debug, {trace, Flag}}, Timeout).
 
 %%-----------------------------------------------------------------------------
 %% Process Implementation Functions
@@ -397,7 +395,7 @@ do_get_state(Mod, Misc) ->
 
 %% @private
 do_replace_state(StateFun, Mod, Misc0) ->
-    case erlang:function_exported(Mod, system_replace_state, 1) of
+    case erlang:function_exported(Mod, system_replace_state, 2) of
         true ->
             try Mod:system_replace_state(StateFun, Misc0) of
                 {ok, State, Misc1} ->
@@ -442,3 +440,40 @@ do_change_code(Mod, Module, Vsn, Extra, Misc0) ->
         {ok, Misc1} -> {ok, Misc1};
         Other -> {{error, Other}, Misc0}
     end.
+
+%% @private
+send_system_msg(Name, Request) ->
+    try
+        {ok, Reply} = gen:call(Name, system, Request, ?DEFAULT_TIMEOUT),
+        Reply
+    catch
+        exit:Reason ->
+            exit({Reason, mfa(Name, Request)})
+    end.
+
+%% @private
+send_system_msg(Name, Request, Timeout) ->
+    try
+        {ok, Reply} = gen:call(Name, system, Request, Timeout),
+        Reply
+    catch
+        exit:Reason ->
+            exit({Reason, mfa(Name, Request, Timeout)})
+    end.
+
+%% @private
+mfa(Name, {change_code, Mod, Vsn, Extra}) ->
+    {?MODULE, change_code, [Name, Mod, Vsn, Extra]};
+mfa(Name, {replace_state, StateFun}) ->
+    {?MODULE, {replace_state, StateFun}, [Name]};
+mfa(Name, {terminate, Reason}) ->
+    {?MODULE, terminate, [Name, Reason]};
+mfa(Name, {debug, {trace, Flag}}) ->
+    {?MODULE, trace, [Name, Flag]};
+mfa(Name, Req) ->
+    {?MODULE, Req, [Name]}.
+
+%% @private
+mfa(Name, Req, Timeout) ->
+    {Mod, Func, Args} = mfa(Name, Req),
+    {Mod, Func, Args ++ [Timeout]}.
