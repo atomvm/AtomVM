@@ -33,6 +33,8 @@ test() ->
     ok = test_sync_notify(),
     ok = test_crash_handler_init(),
     ok = test_crash_handler_notify(),
+    ok = test_remove_and_crash_removes_handler(),
+    ok = test_stop_unregistered(),
     ok.
 
 test_add_handler() ->
@@ -67,6 +69,7 @@ test_delete_handler() ->
 
     ok = gen_event:add_handler(Pid, ?MODULE, self()),
     crashme = gen_event:delete_handler(Pid, ?MODULE, crashme),
+    {error, module_not_found} = gen_event:delete_handler(Pid, ?MODULE, whatever),
 
     ok = gen_event:stop(Pid),
     ok.
@@ -128,10 +131,63 @@ test_crash_handler_notify() ->
     ok = gen_event:stop(Pid),
     ok.
 
+test_remove_and_crash_removes_handler() ->
+    {ok, Pid} = gen_event:start(),
+    ok = gen_event:add_handler(Pid, ?MODULE, {track, self()}),
+    ok = gen_event:sync_notify(Pid, remove_me),
+    remove_handler =
+        receive
+            {terminated, Arg1} -> Arg1
+        after 1000 -> timeout
+        end,
+    {error, module_not_found} = gen_event:delete_handler(Pid, ?MODULE, cleanup),
+
+    ok = gen_event:add_handler(Pid, ?MODULE, {track, self()}),
+    ok = gen_event:sync_notify(Pid, return_error),
+    {error, {error, return_error}} =
+        receive
+            {terminated, Arg2} -> Arg2
+        after 1000 -> timeout
+        end,
+    {error, module_not_found} = gen_event:delete_handler(Pid, ?MODULE, cleanup),
+
+    ok = gen_event:add_handler(Pid, ?MODULE, {track, self()}),
+    ok = gen_event:sync_notify(Pid, crashme),
+    {error, crashme} =
+        receive
+            {terminated, Arg3} -> Arg3
+        after 1000 -> timeout
+        end,
+    {error, module_not_found} = gen_event:delete_handler(Pid, ?MODULE, cleanup),
+
+    ok = gen_event:add_handler(Pid, ?MODULE, {track, self()}),
+    ok = gen_event:sync_notify(Pid, exitme),
+    {error, {'EXIT', exitme}} =
+        receive
+            {terminated, Arg4} -> Arg4
+        after 1000 -> timeout
+        end,
+    {error, module_not_found} = gen_event:delete_handler(Pid, ?MODULE, cleanup),
+
+    ok = gen_event:stop(Pid),
+    ok.
+
+test_stop_unregistered() ->
+    noproc =
+        try
+            gen_event:stop(unregistered_gen_event_name),
+            unexpected
+        catch
+            exit:Reason -> Reason
+        end,
+    ok.
+
 %%
 %% callbacks
 %%
 
+init({track, Pid}) ->
+    {ok, {track, Pid}};
 init(return_error) ->
     {error, return_error};
 init(crashme) ->
@@ -139,14 +195,21 @@ init(crashme) ->
 init(Pid) when is_pid(Pid) ->
     {ok, #state{pid = Pid}}.
 
+handle_event(remove_me, _State) ->
+    remove_handler;
 handle_event(return_error, _State) ->
     {error, return_error};
 handle_event(crashme, _State) ->
     throw(crashme);
+handle_event(exitme, _State) ->
+    exit(exitme);
 handle_event(Event, State) ->
     State#state.pid ! Event,
     {ok, State}.
 
+terminate(Args, {track, Pid}) ->
+    Pid ! {terminated, Args},
+    ok;
 terminate(let_me_know, _State) ->
     let_me_know;
 terminate(crashme, _State) ->

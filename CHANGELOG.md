@@ -89,6 +89,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `r22` or `r23` compiler options
 
 ### Fixed
+- Fixed OTP compatibility bugs in `gen_event`: removed handlers and notified `terminate/2` on
+  `remove_handler`, invalid returns, or crashes during event handling, removed handlers when
+  `terminate/2` throws inside `delete_handler/3`, and made `terminate/2` optional
 - Fixed OTP compatibility bugs in `gen_statem`: retained initial `state_timeout` timer refs and
   validated/cancelled stale timers on state changes and same-state replacements, matched OTP
   `call/2` `infinity` default and `call/3` exit MFA, handled `init -> ignore` and
