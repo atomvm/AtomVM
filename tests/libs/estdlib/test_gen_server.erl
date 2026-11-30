@@ -70,8 +70,11 @@ test() ->
     ok = test_call_noproc(),
     ok = test_stop_noproc(),
     ok = test_sys_get_state_status(),
+    ok = test_sys_replace_state(),
     ok = test_sys_suspend_resume(),
     ok = test_sys_change_code(),
+    ok = test_stop_unregistered(),
+    ok = test_call_mfa_and_bad_return(),
     ok.
 
 test_call() ->
@@ -751,6 +754,82 @@ test_sys_change_code() ->
     ok = gen_server:stop(Pid),
     ok.
 
+test_sys_replace_state() ->
+    {ok, Pid} = gen_server:start(?MODULE, [], []),
+    #state{num_casts = 5} = sys:replace_state(
+        Pid, fun(#state{num_casts = N} = S) -> S#state{num_casts = N + 5} end
+    ),
+    #state{num_casts = 5} = sys:get_state(Pid),
+    5 = gen_server:call(Pid, get_num_casts),
+    ok = gen_server:stop(Pid),
+    ok.
+
+test_stop_unregistered() ->
+    noproc =
+        try
+            gen_server:stop(unregistered_gen_server_name),
+            unexpected
+        catch
+            exit:Reason -> Reason
+        end,
+    ok.
+
+test_call_mfa_and_bad_return() ->
+    Unreg = unregistered_gen_server_name,
+    {noproc, {gen_server, call, [Unreg, ping]}} =
+        try
+            gen_server:call(Unreg, ping),
+            unexpected
+        catch
+            exit:Reason2 -> Reason2
+        end,
+    {noproc, {gen_server, call, [Unreg, ping, 100]}} =
+        try
+            gen_server:call(Unreg, ping, 100),
+            unexpected
+        catch
+            exit:Reason3 -> Reason3
+        end,
+    {ok, Pid1} = gen_server:start(?MODULE, [], []),
+    Ref1 = monitor(process, Pid1),
+    {bad_return_value, bogus_call_reply} =
+        try
+            gen_server:call(Pid1, bad_return),
+            unexpected
+        catch
+            exit:{ReasonCall, {gen_server, call, [Pid1, bad_return]}} -> ReasonCall
+        end,
+    {bad_return_value, bogus_call_reply} =
+        receive
+            {'DOWN', Ref1, process, Pid1, R1} -> R1
+        after 1000 -> timeout
+        end,
+    {ok, Pid2} = gen_server:start(?MODULE, [], []),
+    Ref2 = monitor(process, Pid2),
+    ok = gen_server:cast(Pid2, bad_return),
+    {bad_return_value, bogus_cast_reply} =
+        receive
+            {'DOWN', Ref2, process, Pid2, R2} -> R2
+        after 1000 -> timeout
+        end,
+    {ok, Pid3} = gen_server:start(?MODULE, [], []),
+    Ref3 = monitor(process, Pid3),
+    Pid3 ! bad_return,
+    {bad_return_value, bogus_info_reply} =
+        receive
+            {'DOWN', Ref3, process, Pid3, R3} -> R3
+        after 1000 -> timeout
+        end,
+    {ok, Pid4} = gen_server:start(?MODULE, [], []),
+    Ref4 = monitor(process, Pid4),
+    ok = gen_server:cast(Pid4, continue_bad_return),
+    {bad_return_value, bogus_continue_reply} =
+        receive
+            {'DOWN', Ref4, process, Pid4, R4} -> R4
+        after 1000 -> timeout
+        end,
+    ok.
+
 get_otp_version() ->
     case erlang:system_info(machine) of
         "BEAM" ->
@@ -799,7 +878,9 @@ handle_continue({message, Pid, From}, State) ->
     gen_server:reply(From, ok),
     {noreply, State};
 handle_continue({timeout_reply, Pid}, State) ->
-    {noreply, State, {timeout, 1, {timeout_reply, Pid, continue}}}.
+    {noreply, State, {timeout, 1, {timeout_reply, Pid, continue}}};
+handle_continue(bad_return, _State) ->
+    bogus_continue_reply.
 
 handle_call(ping, _From, State) ->
     {reply, pong, State};
@@ -842,6 +923,8 @@ handle_call(crash_me, _From, State) ->
     {reply, noop, State};
 handle_call(crash_in_terminate, _From, State) ->
     {reply, ok, State#state{crash_in_terminate = true}};
+handle_call(bad_return, _From, _State) ->
+    bogus_call_reply;
 handle_call({req_timeout_reply, Replyto}, _From, State) ->
     Ref = make_ref(),
     {reply, {ok, Ref}, State, {timeout, 1, {timeout_reply, Replyto, Ref}}}.
@@ -861,6 +944,10 @@ handle_cast({set_info_timeout, Timeout, Client, Ref}, State) ->
     {noreply, State#state{info_timeout = {Timeout, Client, Ref, 0}}};
 handle_cast({req_timeout_reply, Pid}, State) ->
     {noreply, State, {timeout, 1, {timeout_reply, Pid, cast}}};
+handle_cast(bad_return, _State) ->
+    bogus_cast_reply;
+handle_cast(continue_bad_return, State) ->
+    {noreply, State, {continue, bad_return}};
 handle_cast({request_info_timeout, Pid}, State) ->
     {noreply, State, {timeout, 1, {request_info_timeout, Pid}}};
 handle_cast(_Request, State) ->
@@ -909,6 +996,8 @@ handle_info({do_tuple_timeouts, 0, Caller}, State) ->
 handle_info({do_tuple_timeouts, Timeouts, Caller}, #state{num_timeouts = TimeoutCt} = State) ->
     {noreply, State#state{num_timeouts = TimeoutCt + 1},
         {timeout, 1, {do_tuple_timeouts, Timeouts - 1, Caller}}};
+handle_info(bad_return, _State) ->
+    bogus_info_reply;
 handle_info(_Info, #state{info_timeout = InfoTimeout} = State) ->
     case InfoTimeout of
         none ->

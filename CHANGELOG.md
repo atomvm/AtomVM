@@ -89,6 +89,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `r22` or `r23` compiler options
 
 ### Fixed
+- Fixed OTP compatibility bugs in `gen_server`: exported/implemented `system_replace_state/2`,
+  fixed `stop/3` exiting `noproc` on unregistered names instead of `badarg`, fixed `call/2` exit
+  MFA arity (`[ServerRef, Request]`), and unified invalid callback termination reasons to
+  `{bad_return_value, Reply}`
 - Fixed OTP compatibility bugs in `sys`: `sys:do_replace_state/3` checking `system_replace_state/1`
   instead of `/2`, and client APIs exiting with `{Reason, {sys, Func, Args}}` MFAs on dead or
   unregistered targets
