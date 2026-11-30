@@ -53,17 +53,17 @@
 -spec join(Components :: [string()]) -> string().
 join([]) ->
     error(function_clause);
-join([Name]) ->
+join([Name]) when is_list(Name) ->
     normalize(Name);
-join([Name | Rest]) ->
+join([Name | Rest]) when is_list(Name) ->
     join([do_join(Name, hd(Rest)) | tl(Rest)]).
 
 %% @private
-do_join(Left, []) ->
+do_join(Left, []) when is_list(Left) ->
     normalize(Left);
-do_join(_Left, Right) when hd(Right) =:= $/ ->
+do_join(Left, Right) when is_list(Left), is_list(Right), hd(Right) =:= $/ ->
     normalize(Right);
-do_join(Left, Right) ->
+do_join(Left, Right) when is_list(Left), is_list(Right) ->
     normalize(Left ++ "/" ++ Right).
 
 %%-----------------------------------------------------------------------------
@@ -81,7 +81,7 @@ split([]) ->
     [];
 split([$/ | Rest]) ->
     ["/" | split_rel(skip_slashes(Rest))];
-split(Name) ->
+split(Name) when is_list(Name) ->
     split_rel(Name).
 
 %% @private
@@ -149,9 +149,9 @@ strip_trailing_slash([C | Rest]) -> [C | strip_trailing_slash(Rest)].
 %% @end
 %%-----------------------------------------------------------------------------
 -spec join(Name1 :: string(), Name2 :: string()) -> string().
-join(Name1, []) ->
+join(Name1, []) when is_list(Name1) ->
     join([Name1]);
-join(Name1, Name2) ->
+join(Name1, Name2) when is_list(Name1), is_list(Name2) ->
     join([Name1, Name2]).
 
 %%-----------------------------------------------------------------------------
@@ -161,7 +161,7 @@ join(Name1, Name2) ->
 %% @end
 %%-----------------------------------------------------------------------------
 -spec dirname(Name :: string()) -> string().
-dirname(Name) ->
+dirname(Name) when is_list(Name) ->
     %% Drop the last component (the characters after the last slash, which
     %% may be empty for names with a trailing slash), then the separating
     %% slash run; what remains, reversed, is the directory.
@@ -189,7 +189,7 @@ drop_component([_ | Rest]) -> drop_component(Rest).
 %% @end
 %%-----------------------------------------------------------------------------
 -spec basename(Name :: string()) -> string().
-basename(Name) ->
+basename(Name) when is_list(Name) ->
     basename(Name, []).
 
 %%-----------------------------------------------------------------------------
@@ -201,7 +201,7 @@ basename(Name) ->
 %% @end
 %%-----------------------------------------------------------------------------
 -spec basename(Name :: string(), Ext :: string()) -> string().
-basename(Name, Ext) ->
+basename(Name, Ext) when is_list(Name), is_list(Ext) ->
     basename(Name, Ext, []).
 
 %% @private
@@ -228,7 +228,7 @@ basename([], _Ext, Tail) ->
 %% @end
 %%-----------------------------------------------------------------------------
 -spec extension(Name :: string()) -> string().
-extension(Name) ->
+extension(Name) when is_list(Name) ->
     case extension_split(Name) of
         {_Root, Ext} -> Ext
     end.
@@ -240,7 +240,7 @@ extension(Name) ->
 %% @end
 %%-----------------------------------------------------------------------------
 -spec rootname(Name :: string()) -> string().
-rootname(Name) ->
+rootname(Name) when is_list(Name) ->
     case leading_dot_only(Name) of
         true ->
             [];
@@ -266,7 +266,7 @@ leading_dot_only(_) ->
 %% @end
 %%-----------------------------------------------------------------------------
 -spec rootname(Name :: string(), Ext :: string()) -> string().
-rootname(Name, Ext) ->
+rootname(Name, Ext) when is_list(Name), is_list(Ext) ->
     strip_root_suffix(Name, Ext, [], Name).
 
 %% @private

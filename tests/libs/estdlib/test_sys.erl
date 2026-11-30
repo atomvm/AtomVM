@@ -32,6 +32,7 @@ test() ->
     ok = test_suspend_resume(),
     ok = test_change_code(),
     ok = test_trace(),
+    ok = test_dead_process_mfa(),
     ok.
 
 test_get_state_status() ->
@@ -190,3 +191,38 @@ system_code_change(State, Module, Vsn, Extra) ->
 
 format_event(Parent, Dev, Event, State) ->
     Parent ! {debug_event, self(), Dev, Event, State}.
+
+test_dead_process_mfa() ->
+    Unreg = test_sys_unregistered_proc,
+    ok = expect_noproc(fun() -> sys:get_state(Unreg) end, {sys, get_state, [Unreg]}),
+    ok = expect_noproc(fun() -> sys:get_state(Unreg, 100) end, {sys, get_state, [Unreg, 100]}),
+    ok = expect_noproc(fun() -> sys:get_status(Unreg) end, {sys, get_status, [Unreg]}),
+    ok = expect_noproc(fun() -> sys:suspend(Unreg) end, {sys, suspend, [Unreg]}),
+    ok = expect_noproc(fun() -> sys:resume(Unreg) end, {sys, resume, [Unreg]}),
+    ok = expect_noproc(
+        fun() -> sys:terminate(Unreg, normal) end, {sys, terminate, [Unreg, normal]}
+    ),
+    ok = expect_noproc(fun() -> sys:trace(Unreg, true) end, {sys, trace, [Unreg, true]}),
+    ok = expect_noproc(
+        fun() -> sys:change_code(Unreg, m, v, e) end, {sys, change_code, [Unreg, m, v, e]}
+    ),
+    Fun = fun(X) -> X end,
+    {noproc, {sys, {replace_state, Fun}, [Unreg]}} =
+        try
+            sys:replace_state(Unreg, Fun),
+            unexpected
+        catch
+            exit:Reason -> Reason
+        end,
+    ok.
+
+expect_noproc(Fun, ExpectedMfa) ->
+    Expected = {noproc, ExpectedMfa},
+    Expected =
+        try
+            Fun(),
+            unexpected
+        catch
+            exit:Reason -> Reason
+        end,
+    ok.

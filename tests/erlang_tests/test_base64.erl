@@ -84,6 +84,7 @@ start() ->
 
     test_padding_option(),
     test_urlsafe_mode(),
+    test_padding_edge_cases(),
 
     0.
 
@@ -286,3 +287,73 @@ expect_error(F, _Reason) ->
                 %% R = Reason,
                 error
         end.
+
+expect_badarg_on_avm(F) ->
+    error =
+        try
+            F(),
+            ok
+        catch
+            E:R ->
+                case erlang:system_info(machine) of
+                    "BEAM" ->
+                        error;
+                    _ ->
+                        error = E,
+                        badarg = R,
+                        error
+                end
+        end.
+
+test_padding_edge_cases() ->
+    %% Partial single-'=' padding under padding => false
+    <<0>> = base64:decode(<<"AA=">>, #{padding => false}),
+    <<255>> = base64:decode(<<"/x=">>, #{padding => false}),
+    [255] = base64:decode_to_string(<<"/x=">>, #{padding => false}),
+    [255] = base64:decode_to_string("/x=", #{padding => false}),
+    <<255>> = base64:decode(<<"_x=">>, #{mode => urlsafe, padding => false}),
+    <<1, 2, 3, 4>> = base64:decode(<<"AQIDBA=">>, #{padding => false}),
+    [1, 2, 3, 4] = base64:decode_to_string("AQIDBA=", #{padding => false}),
+    <<0, 0, 0, 0>> = base64:decode(<<"AAAAAA=">>, #{padding => false}),
+
+    %% Invalid trailing-'=' inputs under padding => false
+    InvalidPadded = [
+        <<"=">>,
+        <<"==">>,
+        <<"===">>,
+        <<"====">>,
+        <<"A=">>,
+        <<"A==">>,
+        <<"A===">>,
+        <<"AAAA=">>,
+        <<"AAAA==">>,
+        <<"AAAAA=">>,
+        <<"/xA==">>,
+        <<"AA===">>
+    ],
+    [expect_badarg_on_avm(fun() -> base64:decode(In, #{padding => false}) end) || In <- InvalidPadded],
+    [
+        expect_badarg_on_avm(fun() -> base64:decode(In, #{padding => false}) end)
+     || In <- ["==", "A=", "A==", "AAAA==", "AAAAA="]
+    ],
+    [
+        expect_badarg_on_avm(fun() -> base64:decode_to_string(In, #{padding => false}) end)
+     || In <- [<<"==">>, <<"A=">>, <<"A==">>, <<"AAAA==">>, <<"AAAAA=">>]
+    ],
+
+    %% Non-zero trailing padding bits match OTP truncation semantics
+    <<0>> = base64:decode(<<"AB==">>),
+    <<0>> = base64:decode(<<"AB">>, #{padding => false}),
+    <<255>> = base64:decode(<<"/x==">>),
+    <<255>> = base64:decode(<<"/x">>, #{padding => false}),
+    <<0, 0>> = base64:decode(<<"AAB=">>),
+    <<255, 255>> = base64:decode(<<"///=">>),
+
+    %% Option map fallback compatibility
+    <<"+/8=">> = base64:encode(<<251, 255>>, #{mode => bogus}),
+    <<"-_8=">> = base64:encode(<<251, 255>>, #{mode => urlsafe, padding => bogus}),
+    <<"+/8=">> = base64:encode(<<251, 255>>, #{unknown => 1}),
+    <<251, 239, 255>> = base64:decode(<<"++//">>, #{mode => bogus}),
+    <<0>> = base64:decode(<<"AA==">>, #{padding => bogus}),
+
+    ok.

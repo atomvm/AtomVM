@@ -73,6 +73,7 @@ test_hash() ->
     ok = expect(badarg, fun() -> crypto:hash(sha, ["not", "a", "byte", -1]) end),
     ok = expect(badarg, fun() -> crypto:hash(sha, ["not", "a", "byte", 32768]) end),
     ok = expect(badarg, fun() -> crypto:hash(sha, ["not", "a", "byte", 34359738367]) end),
+    ok = expect(badarg, fun() -> crypto:hash(sha, ["not", "a", "byte", 1 bsl 64]) end),
 
     ok.
 
@@ -175,6 +176,64 @@ test_crypto_one_time() ->
     true = is_list(File3),
     true = is_integer(Line3),
     true = is_list(Message3),
+
+    %% Multi-block ECB and default truncation
+    Key16 = <<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15>>,
+    IV16 = <<16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31>>,
+    B32 = <<"0123456789abcdef0123456789abcdef">>,
+    B35 = <<"0123456789abcdef0123456789abcdef123">>,
+    Ecb32 = crypto:crypto_one_time(aes_128_ecb, Key16, B32, true),
+    32 = byte_size(Ecb32),
+    B32 = crypto:crypto_one_time(aes_128_ecb, Key16, Ecb32, false),
+    Ecb32 = crypto:crypto_one_time(aes_128_ecb, Key16, B35, true),
+
+    Key24 = <<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23>>,
+    Ecb192 = crypto:crypto_one_time(aes_192_ecb, Key24, B32, true),
+    32 = byte_size(Ecb192),
+    B32 = crypto:crypto_one_time(aes_192_ecb, Key24, Ecb192, false),
+
+    Key32 = <<0:256>>,
+    Ecb256 = crypto:crypto_one_time(aes_256_ecb, Key32, B32, true),
+    32 = byte_size(Ecb256),
+    B32 = crypto:crypto_one_time(aes_256_ecb, Key32, Ecb256, false),
+
+    %% Explicit {padding, none} on exact vs partial blocks
+    B16 = <<"0123456789abcdef">>,
+    Ecb16 = crypto:crypto_one_time(aes_128_ecb, Key16, B16, [{encrypt, true}, {padding, none}]),
+    16 = byte_size(Ecb16),
+    {error, {_F4, _L4}, _M4} = get_error(fun() ->
+        crypto:crypto_one_time(aes_128_ecb, Key16, <<"short">>, [{encrypt, true}, {padding, none}])
+    end),
+    {error, {_F5, _L5}, _M5} = get_error(fun() ->
+        crypto:crypto_one_time(aes_128_cbc, Key16, IV16, <<"short">>, [{encrypt, true}, {padding, none}])
+    end),
+    {error, {_F6, _L6}, _M6} = get_error(fun() ->
+        crypto:crypto_one_time(aes_128_cbc, Key16, IV16, <<"0123456789abcdef1234">>, [{encrypt, true}, {padding, none}])
+    end),
+
+    %% OFB roundtrip (128/192/256)
+    Ofb128 = crypto:crypto_one_time(aes_128_ofb, Key16, IV16, <<"hello ofb">>, true),
+    <<"hello ofb">> = crypto:crypto_one_time(aes_128_ofb, Key16, IV16, Ofb128, false),
+    Ofb192 = crypto:crypto_one_time(aes_192_ofb, Key24, IV16, <<"hello ofb">>, true),
+    <<"hello ofb">> = crypto:crypto_one_time(aes_192_ofb, Key24, IV16, Ofb192, false),
+    Ofb256 = crypto:crypto_one_time(aes_256_ofb, Key32, IV16, <<"hello ofb">>, true),
+    <<"hello ofb">> = crypto:crypto_one_time(aes_256_ofb, Key32, IV16, Ofb256, false),
+
+    %% Option list defaults and strict validation
+    16 = byte_size(crypto:crypto_one_time(aes_128_ecb, Key16, B16, [])),
+    CbcPkcs = crypto:crypto_one_time(aes_128_cbc, Key16, IV16, <<"hi">>, [{padding, pkcs_padding}]),
+    <<"hi">> = crypto:crypto_one_time(aes_128_cbc, Key16, IV16, CbcPkcs, [{encrypt, false}, {padding, pkcs_padding}]),
+    {badarg, {_F7, _L7}, _M7} = get_error(fun() ->
+        crypto:crypto_one_time(aes_128_ecb, Key16, B16, [{encrypt, true}, {bogus, 1}])
+    end),
+    {badarg, {_F8, _L8}, _M8} = get_error(fun() ->
+        crypto:crypto_one_time(aes_128_ecb, Key16, B16, [{encrypt, true} | bogus])
+    end),
+
+    %% Bad PKCS7 padding raises {error, ...}
+    {error, {_F9, _L9}, _M9} = get_error(fun() ->
+        crypto:crypto_one_time(aes_128_cbc, Key16, IV16, B16, [{encrypt, false}, {padding, pkcs_padding}])
+    end),
 
     ok.
 

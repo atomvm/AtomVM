@@ -64,6 +64,7 @@ get_non_networking_tests(_OTPVersion) ->
         test_binary,
         test_lists,
         test_calendar,
+        test_crypto,
         test_gen_event,
         test_gen_server,
         test_gen_statem,

@@ -102,11 +102,16 @@ handle_call({add_handler, Handler, Args}, _From, State) ->
     {reply, Reply, State#state{handlers = NewHandlers}};
 handle_call({delete_handler, Handler, Args}, _From, State) ->
     {Reply, NewHandlers} =
-        case maybe_terminate_handler(State#state.handlers, Handler, Args) of
-            {ok, Term} ->
-                {Term, lists:keydelete(Handler, 1, State#state.handlers)};
-            Error ->
-                {Error, State#state.handlers}
+        case lists:keyfind(Handler, 1, State#state.handlers) of
+            false ->
+                {{error, module_not_found}, State#state.handlers};
+            {Handler, HandlerState} ->
+                Reply0 =
+                    case try_terminate_handler(Handler, Args, HandlerState) of
+                        {ok, Term} -> Term;
+                        Error -> Error
+                    end,
+                {Reply0, lists:keydelete(Handler, 1, State#state.handlers)}
         end,
     {reply, Reply, State#state{handlers = NewHandlers}};
 handle_call({sync_notify, Event}, _From, State) ->
@@ -140,33 +145,39 @@ try_init_handler(Handler, Args) ->
 
 try_notify_handlers([], _Event, Accum) ->
     lists:reverse(Accum);
-try_notify_handlers([{Handler, HandlerState} = H | Rest], Event, Accum) ->
-    try
-        case Handler:handle_event(Event, HandlerState) of
-            {ok, NewHandlerState} ->
-                NewAccum = [{Handler, NewHandlerState} | Accum],
-                try_notify_handlers(Rest, Event, NewAccum);
-            _Error ->
-                try_notify_handlers(Rest, Event, [H | Accum])
-        end
+try_notify_handlers([{Handler, HandlerState} | Rest], Event, Accum) ->
+    try Handler:handle_event(Event, HandlerState) of
+        {ok, NewHandlerState} ->
+            NewAccum = [{Handler, NewHandlerState} | Accum],
+            try_notify_handlers(Rest, Event, NewAccum);
+        remove_handler ->
+            try_terminate_handler(Handler, remove_handler, HandlerState),
+            try_notify_handlers(Rest, Event, Accum);
+        Other ->
+            try_terminate_handler(Handler, {error, Other}, HandlerState),
+            try_notify_handlers(Rest, Event, Accum)
     catch
-        _C:_E ->
-            try_notify_handlers(Rest, Event, [H | Accum])
-    end.
-
-maybe_terminate_handler(Handlers, Handler, Args) ->
-    case lists:keyfind(Handler, 1, Handlers) of
-        false ->
-            {error, module_not_found};
-        {Handler, HandlerState} ->
-            try_terminate_handler(Handler, Args, HandlerState)
+        throw:Term ->
+            try_terminate_handler(Handler, {error, Term}, HandlerState),
+            try_notify_handlers(Rest, Event, Accum);
+        exit:Reason ->
+            try_terminate_handler(Handler, {error, {'EXIT', Reason}}, HandlerState),
+            try_notify_handlers(Rest, Event, Accum);
+        error:Reason:Stack ->
+            try_terminate_handler(Handler, {error, {'EXIT', {Reason, Stack}}}, HandlerState),
+            try_notify_handlers(Rest, Event, Accum)
     end.
 
 try_terminate_handler(Handler, Args, HandlerState) ->
-    try
-        Term = Handler:terminate(Args, HandlerState),
-        {ok, Term}
-    catch
-        _:E ->
-            E
+    case erlang:function_exported(Handler, terminate, 2) of
+        true ->
+            try
+                Term = Handler:terminate(Args, HandlerState),
+                {ok, Term}
+            catch
+                _:E ->
+                    E
+            end;
+        false ->
+            {ok, ok}
     end.

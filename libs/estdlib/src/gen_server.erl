@@ -51,7 +51,13 @@
 ]).
 
 -export([init_it/4, init_it/5]).
--export([system_continue/3, system_terminate/4, system_code_change/4, system_get_state/1]).
+-export([
+    system_continue/3,
+    system_terminate/4,
+    system_code_change/4,
+    system_get_state/1,
+    system_replace_state/2
+]).
 
 -export_type([
     server_ref/0,
@@ -369,7 +375,14 @@ stop(ServerRef) ->
     ok | {error, Reason :: term()}.
 stop(ServerRef, Reason, Timeout) ->
     MonitorRef = monitor(process, ServerRef),
-    ServerRef ! {'$stop', Reason},
+    ok =
+        try
+            ServerRef ! {'$stop', Reason},
+            ok
+        catch
+            error:badarg ->
+                ok
+        end,
     receive
         {'DOWN', MonitorRef, process, _, Reason} ->
             ok;
@@ -388,7 +401,12 @@ stop(ServerRef, Reason, Timeout) ->
 -spec call(ServerRef :: server_ref(), Request :: term()) ->
     Reply :: term() | {error, Reason :: term()}.
 call(ServerRef, Request) ->
-    call(ServerRef, Request, 5000).
+    try gen:call(ServerRef, '$gen_call', Request, 5000) of
+        {ok, Result} -> Result
+    catch
+        exit:Reason ->
+            exit({Reason, {?MODULE, ?FUNCTION_NAME, [ServerRef, Request]}})
+    end.
 
 %%-----------------------------------------------------------------------------
 %% @param   ServerRef a reference to the gen_server acquired via start
@@ -458,7 +476,9 @@ system_continue(
         {noreply, NewModState, Timeout} ->
             system_continue(Parent, Debug, State#state{mod_state = NewModState, timeout = Timeout});
         {stop, Reason, NewModState} ->
-            system_terminate(Reason, Parent, Debug, State#state{mod_state = NewModState})
+            system_terminate(Reason, Parent, Debug, State#state{mod_state = NewModState});
+        Reply ->
+            system_terminate({bad_return_value, Reply}, Parent, Debug, State)
     end;
 system_continue(Parent, Debug, #state{timeout = {timeout, Timeout, Info}} = State) ->
     receive
@@ -514,8 +534,8 @@ handle_msg(Msg, Parent, Debug, #state{mod = Mod, mod_state = ModState} = State) 
                     system_terminate(Reason, Parent, Debug, State#state{mod_state = NewModState});
                 {stop, Reason, NewModState} ->
                     system_terminate(Reason, Parent, Debug, State#state{mod_state = NewModState});
-                _ ->
-                    system_terminate({error, unexpected_reply}, Parent, Debug, State)
+                Reply ->
+                    system_terminate({bad_return_value, Reply}, Parent, Debug, State)
             end;
         {'$gen_cast', Request} ->
             case Mod:handle_cast(Request, ModState) of
@@ -533,8 +553,8 @@ handle_msg(Msg, Parent, Debug, #state{mod = Mod, mod_state = ModState} = State) 
                     });
                 {stop, Reason, NewModState} ->
                     system_terminate(Reason, Parent, Debug, State#state{mod_state = NewModState});
-                _ ->
-                    system_terminate({error, unexpected_reply}, Parent, Debug, State)
+                Reply ->
+                    system_terminate({bad_return_value, Reply}, Parent, Debug, State)
             end;
         {'$stop', Reason} ->
             system_terminate(Reason, Parent, Debug, State);
@@ -552,8 +572,8 @@ handle_msg(Msg, Parent, Debug, #state{mod = Mod, mod_state = ModState} = State) 
                     });
                 {stop, Reason, NewModState} ->
                     system_terminate(Reason, Parent, Debug, State#state{mod_state = NewModState});
-                _ ->
-                    system_terminate({error, unexpected_reply}, Parent, Debug, State)
+                Reply ->
+                    system_terminate({bad_return_value, Reply}, Parent, Debug, State)
             end
     end.
 
@@ -568,8 +588,8 @@ handle_timeout(Parent, Msg, Debug, #state{mod = Mod, mod_state = ModState} = Sta
             });
         {stop, Reason, NewModState} ->
             system_terminate(Reason, Parent, Debug, State#state{mod_state = NewModState});
-        _ ->
-            system_terminate({error, unexpected_reply}, Parent, Debug, State)
+        Reply ->
+            system_terminate({bad_return_value, Reply}, Parent, Debug, State)
     end.
 
 %% @private
@@ -601,3 +621,8 @@ system_code_change(
 %% @private
 system_get_state(#state{mod_state = ModState}) ->
     {ok, ModState}.
+
+%% @private
+system_replace_state(StateFun, #state{mod_state = ModState} = State) ->
+    NewModState = StateFun(ModState),
+    {ok, NewModState, State#state{mod_state = NewModState}}.

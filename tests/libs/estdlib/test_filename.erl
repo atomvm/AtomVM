@@ -32,6 +32,7 @@ test() ->
     ok = test_basename(),
     ok = test_extension(),
     ok = test_rootname(),
+    ok = test_invalid_inputs(),
     ok.
 
 test_join2() ->
@@ -197,3 +198,21 @@ test_split() ->
     ?ASSERT_MATCH(filename:split("foo/../bar"), ["foo", "..", "bar"]),
 
     ok.
+
+test_invalid_inputs() ->
+    ?ASSERT_ERROR(filename:dirname(id(123)), function_clause),
+    ?ASSERT_ERROR(filename:extension(id(123)), function_clause),
+    ?ASSERT_ERROR(filename:rootname(id(123)), function_clause),
+    ?ASSERT_ERROR(filename:rootname(id("a"), id(123)), function_clause),
+    ?ASSERT_ERROR(filename:rootname(id(123), id(".erl")), function_clause),
+    ?ASSERT_ERROR(filename:basename(id(123)), function_clause),
+    ?ASSERT_ERROR(filename:basename(id("a"), id(123)), function_clause),
+    ?ASSERT_ERROR(filename:split(id(123)), function_clause),
+    ?ASSERT_ERROR(filename:join(id(123)), function_clause),
+    ?ASSERT_ERROR(filename:join(id([123])), function_clause),
+    ?ASSERT_ERROR(filename:join(id(123), id("a")), function_clause),
+    ?ASSERT_ERROR(filename:join(id("a"), id(123)), function_clause),
+    ok.
+
+id(X) ->
+    X.

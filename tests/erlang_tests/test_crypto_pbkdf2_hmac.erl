@@ -115,48 +115,53 @@ test_keylen_truncation() ->
     ok.
 
 test_bad_digest() ->
-    try
-        crypto:pbkdf2_hmac(?MODULE:get_bad(), <<"password">>, <<"salt">>, 1, 20)
-    catch
-        error:_ ->
-            exp_err
-    end,
+    exp_err =
+        try
+            crypto:pbkdf2_hmac(?MODULE:get_bad(), <<"password">>, <<"salt">>, 1, 20)
+        catch
+            error:_ ->
+                exp_err
+        end,
     ok.
 
 test_bad_pass() ->
-    try
-        crypto:pbkdf2_hmac(sha256, ?MODULE:get_bad(), <<"salt">>, 1, 20)
-    catch
-        error:_ ->
-            exp_err
-    end,
+    exp_err =
+        try
+            crypto:pbkdf2_hmac(sha256, ?MODULE:get_bad(), <<"salt">>, 1, 20)
+        catch
+            error:_ ->
+                exp_err
+        end,
     ok.
 
 test_bad_salt() ->
-    try
-        crypto:pbkdf2_hmac(sha256, <<"password">>, ?MODULE:get_bad(), 1, 20)
-    catch
-        error:_ ->
-            exp_err
-    end,
+    exp_err =
+        try
+            crypto:pbkdf2_hmac(sha256, <<"password">>, ?MODULE:get_bad(), 1, 20)
+        catch
+            error:_ ->
+                exp_err
+        end,
     ok.
 
 test_bad_iter() ->
-    try
-        crypto:pbkdf2_hmac(sha256, <<"password">>, <<"salt">>, 0, 20)
-    catch
-        error:_ ->
-            exp_err
-    end,
+    exp_err =
+        try
+            crypto:pbkdf2_hmac(sha256, <<"password">>, <<"salt">>, 0, 20)
+        catch
+            error:_ ->
+                exp_err
+        end,
     ok.
 
 test_bad_keylen() ->
-    try
-        crypto:pbkdf2_hmac(sha256, <<"password">>, <<"salt">>, 1, 0)
-    catch
-        error:_ ->
-            exp_err
-    end,
+    exp_err =
+        try
+            crypto:pbkdf2_hmac(sha256, <<"password">>, <<"salt">>, 1, 0)
+        catch
+            error:_ ->
+                exp_err
+        end,
     ok.
 
 get_bad() -> foo.

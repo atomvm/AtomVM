@@ -23,8 +23,28 @@
 -export([start/0, f/1, t/2]).
 
 start() ->
+    ok = test_bounds(),
     f(t({hello, test, world}, 2)) + f(t({hello, test, world}, 1)) * 2 +
         f(t({hello, test, world}, 3)) * 4.
+
+test_bounds() ->
+    badarg = fail_delete(3, {a, b}),
+    badarg = fail_delete(2, {a}),
+    badarg = fail_delete(1, {}),
+    badarg = fail_delete(0, {}),
+    badarg = fail_delete(0, {a, b}),
+    badarg = fail_delete(-1, {a, b}),
+    badarg = fail_delete(1 bsl 64, {a, b}),
+    badarg = fail_delete(-(1 bsl 64), {a, b}),
+    {} = t({only}, 1),
+    ok.
+
+fail_delete(I, Tuple) ->
+    try t(Tuple, I) of
+        Res -> {unexpected, Res}
+    catch
+        error:Reason -> Reason
+    end.
 
 t(T, I) ->
     erlang:delete_element(I, T).

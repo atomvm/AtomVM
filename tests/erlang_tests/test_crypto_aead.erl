@@ -29,6 +29,7 @@
     test_aes_128_ccm/0,
     test_aes_128_ccm_short_tag/0,
     test_aes_256_ccm/0,
+    test_aes_ccm_default_tag/0,
     test_gcm_empty_aad/0,
     test_gcm_empty_plaintext/0,
     test_gcm_single_byte/0,
@@ -57,6 +58,7 @@ start() ->
     ok = mbedtls_conditional_run(test_aes_128_ccm, 16#03000000),
     ok = mbedtls_conditional_run(test_aes_128_ccm_short_tag, 16#03000000),
     ok = mbedtls_conditional_run(test_aes_256_ccm, 16#03000000),
+    ok = mbedtls_conditional_run(test_aes_ccm_default_tag, 16#03000000),
     ok = mbedtls_conditional_run(test_gcm_empty_aad, 16#03000000),
     ok = mbedtls_conditional_run(test_gcm_empty_plaintext, 16#03000000),
     ok = mbedtls_conditional_run(test_gcm_single_byte, 16#03000000),
@@ -192,6 +194,30 @@ test_aes_256_ccm() ->
 
     {ExpCT, ExpTag} = crypto:crypto_one_time_aead(aes_256_ccm, Key, IV, Text, AAD, 16, true),
     Text = crypto:crypto_one_time_aead(aes_256_ccm, Key, IV, ExpCT, AAD, ExpTag, false),
+    ok.
+
+test_aes_ccm_default_tag() ->
+    IV = <<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11>>,
+    Text = <<"Hello World!">>,
+    AAD = <<"additional data">>,
+
+    Key16 = <<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15>>,
+    {C128, T128} = crypto:crypto_one_time_aead(aes_128_ccm, Key16, IV, Text, AAD, true),
+    12 = byte_size(T128),
+    Text = crypto:crypto_one_time_aead(aes_128_ccm, Key16, IV, C128, AAD, T128, false),
+
+    Key24 =
+        <<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23>>,
+    {C192, T192} = crypto:crypto_one_time_aead(aes_192_ccm, Key24, IV, Text, AAD, true),
+    12 = byte_size(T192),
+    Text = crypto:crypto_one_time_aead(aes_192_ccm, Key24, IV, C192, AAD, T192, false),
+
+    Key32 =
+        <<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+            25, 26, 27, 28, 29, 30, 31>>,
+    {C256, T256} = crypto:crypto_one_time_aead(aes_256_ccm, Key32, IV, Text, AAD, true),
+    12 = byte_size(T256),
+    Text = crypto:crypto_one_time_aead(aes_256_ccm, Key32, IV, C256, AAD, T256, false),
     ok.
 
 test_gcm_empty_aad() ->
@@ -397,6 +423,34 @@ test_bad_enc_flag() ->
         catch
             error:{badarg, {File1, Line1}, _Desc1} when
                 is_list(File1) andalso is_integer(Line1)
+            ->
+                exp_err
+        end,
+
+    exp_err =
+        try
+            crypto:crypto_one_time_aead(aes_128_gcm, Key, IV, <<"test">>, <<>>, false)
+        catch
+            error:_ ->
+                exp_err
+        end,
+
+    exp_err =
+        try
+            crypto:crypto_one_time_aead(aes_128_gcm, Key, IV, <<"test">>, <<>>, 0, true)
+        catch
+            error:{error, {File2, Line2}, _Desc2} when
+                is_list(File2) andalso is_integer(Line2)
+            ->
+                exp_err
+        end,
+
+    exp_err =
+        try
+            crypto:crypto_one_time_aead(aes_128_gcm, Key, IV, <<"test">>, <<>>, 17, true)
+        catch
+            error:{error, {File3, Line3}, _Desc3} when
+                is_list(File3) andalso is_integer(Line3)
             ->
                 exp_err
         end,
