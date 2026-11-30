@@ -89,6 +89,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `r22` or `r23` compiler options
 
 ### Fixed
+- Fixed OTP compatibility bugs in `supervisor`: handled `init -> ignore`, unwrapped `#child{}`
+  records from `{failed_to_start_child, Id, Reason}` in `start_children/2`, skipped restarting
+  `transient` children on `shutdown` / `{shutdown, _}`, retained cleanly stopped `transient`
+  children with `pid = undefined`, and omitted `temporary` children returning `ignore`
 - Fixed OTP compatibility bugs in `gen_event`: removed handlers and notified `terminate/2` on
   `remove_handler`, invalid returns, or crashes during event handling, removed handlers when
   `terminate/2` throws inside `delete_handler/3`, and made `terminate/2` optional

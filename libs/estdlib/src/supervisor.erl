@@ -225,6 +225,8 @@ init({Mod, Args}) ->
                 period = Period
             }),
             init_start_children(State);
+        ignore ->
+            ignore;
         Error ->
             % TODO: log supervisor init failure
             {stop, {bad_return, {Mod, init, Error}}}
@@ -293,8 +295,12 @@ init_state([], State) ->
     {ok, [#child{}]} | {error, ChildId :: term(), Reason :: term(), Started :: [#child{}]}.
 start_children([#child{id = ID} = Child | T], StartedC) ->
     case try_start(Child) of
+        {ok, undefined, _Result} when Child#child.restart =:= temporary ->
+            start_children(T, StartedC);
         {ok, Pid, _Result} ->
             start_children(T, [Child#child{pid = Pid} | StartedC]);
+        {error, {Reason, _Child}} ->
+            {error, ID, Reason, StartedC};
         {error, Reason} ->
             {error, ID, Reason, StartedC}
     end;
@@ -314,6 +320,8 @@ handle_call({start_child, ChildSpec}, _From, #state{children = Children} = State
             {reply, {error, {already_started, Pid}}, State};
         false ->
             case try_start(Child) of
+                {ok, undefined, Result} when Child#child.restart =:= temporary ->
+                    {reply, Result, State};
                 {ok, Pid, Result} ->
                     UpdatedChild = Child#child{pid = Pid},
                     %% The last child to start should always be at the end of the child
@@ -484,7 +492,15 @@ handle_child_exit(Pid, Reason, State) ->
                             {stop, shutdown, State1#state{children = RemainingChildren}}
                     end;
                 false ->
-                    Children = lists:keydelete(Pid, #child.pid, State#state.children),
+                    Children =
+                        case Child#child.restart of
+                            temporary ->
+                                lists:keydelete(Pid, #child.pid, State#state.children);
+                            transient ->
+                                lists:keyreplace(Pid, #child.pid, State#state.children, Child#child{
+                                    pid = undefined
+                                })
+                        end,
                     {noreply, State#state{children = Children}}
             end
     end.
@@ -536,11 +552,14 @@ should_restart(_Reason, permanent) ->
     true;
 should_restart(_Reason, temporary) ->
     false;
-should_restart(Reason, transient) ->
-    case Reason of
-        normal -> false;
-        _any -> true
-    end.
+should_restart(normal, transient) ->
+    false;
+should_restart(shutdown, transient) ->
+    false;
+should_restart({shutdown, _Reason}, transient) ->
+    false;
+should_restart(_Reason, transient) ->
+    true.
 
 loop_terminate([#child{pid = undefined} | Tail], AccRemaining) ->
     loop_terminate(Tail, AccRemaining);

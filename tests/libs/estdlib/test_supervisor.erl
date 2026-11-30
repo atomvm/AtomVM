@@ -44,6 +44,9 @@ test() ->
     ok = test_forged_restart_message(),
     ok = test_restart_survives_messages_one_for_all(),
     ok = test_retry_survives_messages_one_for_one(),
+    ok = test_init_ignore(),
+    ok = test_transient_shutdown_and_normal_kept(),
+    ok = test_temporary_ignore_not_kept(),
     ok.
 
 test_basic_supervisor() ->
@@ -208,6 +211,15 @@ test_terminate_timeout() ->
 
 child_start(ignore) ->
     ignore;
+child_start({exitable, Parent, Tag}) ->
+    Pid = spawn_link(fun() ->
+        Parent ! {exitable_started, Tag, self()},
+        receive
+            {exit_with, Reason} -> exit(Reason);
+            ok -> ok
+        end
+    end),
+    {ok, Pid};
 child_start(start) ->
     Pid = spawn_link(fun() ->
         receive
@@ -371,6 +383,17 @@ get_and_test_server() ->
 start_link(Parent) ->
     supervisor:start_link(?MODULE, {test_basic_supervisor, Parent}).
 
+init(test_ignore) ->
+    ignore;
+init({test_init_temp_ignore}) ->
+    {ok, {#{strategy => one_for_one, intensity => 5, period => 60}, [
+        #{
+            id => temp_ignore,
+            start => {?MODULE, child_start, [ignore]},
+            restart => temporary,
+            shutdown => brutal_kill
+        }
+    ]}};
 init({test_basic_supervisor, Parent}) ->
     ChildSpecs = [
         {test_child, {ping_pong_server, start_link, [Parent]}, transient, brutal_kill, worker, [
@@ -712,7 +735,7 @@ test_failed_child_cleanup_releases_names() ->
     %% Bad child returns {error, _}; good child registers Name. Supervisor
     %% start must fail AND release the registered name before returning.
     Result = supervisor:start_link(?MODULE, {test_failed_child_cleanup, Name}),
-    {error, {shutdown, {failed_to_start_child, bad_child, _}}} = Result,
+    {error, {shutdown, {failed_to_start_child, bad_child, child_error}}} = Result,
     undefined = whereis(Name),
     process_flag(trap_exit, false),
     ok.
@@ -966,3 +989,80 @@ wait_ping_server_and_child_pid0(Ref, PingPongPid, ChildPid) ->
                 error({timeout, no_child_pid, either})
         end
     end.
+
+test_init_ignore() ->
+    ignore = supervisor:start_link(?MODULE, test_ignore),
+    ok.
+
+test_transient_shutdown_and_normal_kept() ->
+    Self = self(),
+    {ok, SupPid} = supervisor:start_link(?MODULE, {test_no_child, Self}),
+    lists:foreach(
+        fun(Reason) ->
+            Id = {transient_child, Reason},
+            Spec = #{
+                id => Id,
+                start => {?MODULE, child_start, [{exitable, Self, Id}]},
+                restart => transient,
+                shutdown => brutal_kill,
+                type => worker,
+                modules => [?MODULE]
+            },
+            {ok, C1} = supervisor:start_child(SupPid, Spec),
+            receive
+                {exitable_started, Id, C1} -> ok
+            after 1000 -> error({no_start, Id})
+            end,
+            Mon = monitor(process, C1),
+            C1 ! {exit_with, Reason},
+            receive
+                {'DOWN', Mon, process, C1, _} -> ok
+            after 1000 -> error({no_down, Id})
+            end,
+            [{Id, undefined, worker, [?MODULE]}] = supervisor:which_children(SupPid),
+            [{specs, 1}, {active, 0}, {supervisors, 0}, {workers, 1}] =
+                supervisor:count_children(SupPid),
+            no_restart =
+                receive
+                    {exitable_started, Id, _} -> unexpected_restart
+                after 50 -> no_restart
+                end,
+            {ok, C2} = supervisor:restart_child(SupPid, Id),
+            true = is_pid(C2) andalso C2 =/= C1,
+            receive
+                {exitable_started, Id, C2} -> ok
+            after 1000 -> error({no_restart, Id})
+            end,
+            Mon2 = monitor(process, C2),
+            C2 ! {exit_with, normal},
+            receive
+                {'DOWN', Mon2, process, C2, normal} -> ok
+            after 1000 -> error({no_down2, Id})
+            end,
+            [{Id, undefined, worker, [?MODULE]}] = supervisor:which_children(SupPid),
+            ok = supervisor:delete_child(SupPid, Id),
+            [] = supervisor:which_children(SupPid)
+        end,
+        [normal, shutdown, {shutdown, reason}]
+    ),
+    unlink(SupPid),
+    exit(SupPid, shutdown),
+    ok.
+
+test_temporary_ignore_not_kept() ->
+    {ok, Sup1} = supervisor:start_link(?MODULE, {test_init_temp_ignore}),
+    [] = supervisor:which_children(Sup1),
+    unlink(Sup1),
+    exit(Sup1, shutdown),
+
+    {ok, Sup2} = supervisor:start_link(?MODULE, {test_no_child, self()}),
+    {ok, undefined} = supervisor:start_child(Sup2, #{
+        id => temp_ignore_dyn,
+        start => {?MODULE, child_start, [ignore]},
+        restart => temporary,
+        shutdown => brutal_kill
+    }),
+    [] = supervisor:which_children(Sup2),
+    unlink(Sup2),
+    exit(Sup2, shutdown),
+    ok.
