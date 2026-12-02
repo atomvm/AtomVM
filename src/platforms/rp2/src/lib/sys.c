@@ -115,6 +115,12 @@ void sys_init_platform(GlobalContext *glb)
     platform->random_is_initialized = false;
 }
 
+void sys_stop_select_thread(GlobalContext *global)
+{
+    // There is no dedicated select thread on this platform.
+    UNUSED(global);
+}
+
 void sys_free_platform(GlobalContext *glb)
 {
 #ifdef LIB_PICO_CYW43_ARCH

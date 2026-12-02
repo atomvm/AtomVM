@@ -604,6 +604,12 @@ void sys_init_platform(GlobalContext *global)
     global->platform_data = platform;
 }
 
+void sys_stop_select_thread(GlobalContext *global)
+{
+    // There is no dedicated select thread on this platform.
+    UNUSED(global);
+}
+
 void sys_free_platform(GlobalContext *global)
 {
     struct GenericUnixPlatformData *platform = global->platform_data;

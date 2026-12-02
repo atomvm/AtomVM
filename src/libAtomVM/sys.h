@@ -285,6 +285,16 @@ void sys_init_platform(GlobalContext *global);
 void sys_free_platform(GlobalContext *global);
 
 /**
+ * @brief Stop and join the platform select thread, if any.
+ *
+ * @details Must be called before the select event registry is torn down:
+ * the select thread accesses select events and their locks while the
+ * registry is being rebuilt, so it must no longer run when they are freed.
+ * Does not free any platform data.
+ */
+void sys_stop_select_thread(GlobalContext *global);
+
+/**
  * @brief Map precompiled native code to a module entry point.
  *
  * @details If mmap module is executable, returns native_code + offset.

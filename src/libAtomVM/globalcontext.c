@@ -252,8 +252,6 @@ COLD_FUNC void globalcontext_destroy(GlobalContext *glb)
     smp_scheduler_join_all();
 #endif
 
-    sys_free_platform(glb);
-
     struct ListHead *item;
     struct ListHead *tmp;
 
@@ -288,6 +286,11 @@ COLD_FUNC void globalcontext_destroy(GlobalContext *glb)
         sys_listener_destroy(item);
     }
     synclist_destroy(&glb->listeners);
+
+    // Stop the platform select thread, if any, before its select events are
+    // freed: the thread accesses the select event list while it is being
+    // torn down.
+    sys_stop_select_thread(glb);
 
     // Destroy select events before resources
     struct ListHead *select_events = synclist_nolock(&glb->select_events);
@@ -333,6 +336,12 @@ COLD_FUNC void globalcontext_destroy(GlobalContext *glb)
     synclist_destroy(&glb->processes_table);
 
     atom_table_destroy(glb->atom_table);
+
+    // Free the platform data last: destroying the processes above fires the
+    // monitors of the resources they own (e.g. socket_down, which unregisters
+    // their select events), and the select event teardown reads the platform
+    // data.
+    sys_free_platform(glb);
 
     free(glb);
 }

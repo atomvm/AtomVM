@@ -244,6 +244,12 @@ void sys_init_platform(GlobalContext *glb)
     glb->platform_data = platform;
 }
 
+void sys_stop_select_thread(GlobalContext *global)
+{
+    // There is no dedicated select thread on this platform.
+    UNUSED(global);
+}
+
 void sys_free_platform(GlobalContext *glb)
 {
     struct EmscriptenPlatformData *platform = glb->platform_data;
