@@ -36,7 +36,10 @@
 
 start() ->
     ok = sweep(0),
-    0.
+    receive
+        rethrow_seen -> 0
+    after 0 -> error(no_successful_rethrow)
+    end.
 
 sweep(?MAX_HEAP) ->
     ok;
@@ -66,11 +69,7 @@ no_wrong_exception() ->
 
 worker({Parent, Cells}) ->
     Data = fill(Cells, []),
-    case rethrow(Data) of
-        {error, boom} -> ok;
-        {error, out_of_memory} -> ok;
-        _ -> Parent ! wrong_exception
-    end,
+    rethrow(Data, Parent),
     % Data stays alive across the raise.
     Cells = length(Data),
     ok.
@@ -80,15 +79,19 @@ fill(N, Acc) -> fill(N - 1, [N | Acc]).
 
 % The inner try only catches throws: the compiler rethrows anything else
 % with the raise instruction, which reads the class from the stacktrace.
-rethrow(Data) ->
+rethrow(Data, Parent) ->
     try
         try
             ?MODULE:fail(Data)
         catch
             throw:_ -> thrown
         end
+    of
+        _ -> Parent ! wrong_exception
     catch
-        Class:Reason -> {Class, Reason}
+        error:boom -> Parent ! rethrow_seen;
+        error:out_of_memory -> ok;
+        _:_ -> Parent ! wrong_exception
     end.
 
 fail(_Data) ->
