@@ -46,7 +46,9 @@ monitored(How, Cells) ->
         monitor, {max_heap_size, ?MAX_HEAP}
     ]),
     receive
-        {'DOWN', Ref, process, Pid, Reason} -> ok = expected(Cells, Reason)
+        {'DOWN', Ref, process, Pid, Reason} -> ok = expected(How, Cells, Reason)
+    after 5000 ->
+        error({missing_down, How, Cells})
     end,
     monitored(How, Cells + 1).
 
@@ -62,19 +64,23 @@ linked(_How, ?MAX_HEAP) ->
 linked(How, Cells) ->
     Pid = spawn_opt(?MODULE, worker, [{How, Cells}], [link, {max_heap_size, ?MAX_HEAP}]),
     receive
-        {'EXIT', Pid, Reason} -> ok = expected(Cells, Reason)
+        {'EXIT', Pid, Reason} -> ok = expected(How, Cells, Reason)
+    after 5000 ->
+        error({missing_exit, How, Cells})
     end,
     linked(How, Cells + 1).
 
 % The reason may live on the heap of the process that died: it must arrive
 % whole. A worker may also run out of memory before it gets to exit.
-expected(Cells, {data, Data}) -> check_data(Data, Cells);
-expected(_Cells, {boom, _Stacktrace}) -> ok;
-expected(_Cells, boom) -> ok;
-expected(_Cells, out_of_memory) -> ok;
-expected(_Cells, {out_of_memory, _}) -> ok;
-expected(_Cells, killed) -> ok;
-expected(_Cells, Other) -> {unexpected, Other}.
+expected(exit_with_data, Cells, {data, Data}) -> check_data(Data, Cells);
+% This small worker has room to construct its reason; do not accept OOM here.
+expected(exit_with_data, 1, Other) -> {unexpected, Other};
+expected(fail, _Cells, {boom, _Stacktrace}) -> ok;
+expected(fail, _Cells, boom) -> ok;
+expected(_How, _Cells, out_of_memory) -> ok;
+expected(_How, _Cells, {out_of_memory, _}) -> ok;
+expected(_How, _Cells, killed) -> ok;
+expected(_How, _Cells, Other) -> {unexpected, Other}.
 
 check_data(Data, Cells) ->
     Data = fill(Cells, []),
