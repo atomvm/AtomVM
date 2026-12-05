@@ -101,7 +101,9 @@
     xor_/3,
     shift_right_arith/3,
     div_reg/3,
-    rem_reg/3
+    rem_reg/3,
+    set_vm_record_type/3,
+    get_vm_record_type/2
 ]).
 
 -compile([warnings_as_errors]).
@@ -1347,6 +1349,17 @@ add_label(
     State#state{labels = Labels#{Label => LabelOff}}.
 
 get_regs_tracking(#state{regs = Regs}) -> Regs.
+
+%% @doc Record a type assertion for a VM x/y register. This is a no-op on
+%% wasm32: unlike the native backends, wasm32 has no write tracking
+%% (`jit_regs:invalidate_vm_loc/2' is never called), so a recorded type would
+%% outlive the value held in the register until the next C call or label.
+set_vm_record_type(State, _VmLoc, _Type) ->
+    State.
+
+%% @doc Look up the type assertion previously recorded for a VM x/y register.
+get_vm_record_type(#state{regs = Regs}, VmLoc) ->
+    jit_regs:get_vm_type(Regs, VmLoc).
 
 %%=============================================================================
 %% Internal helpers
