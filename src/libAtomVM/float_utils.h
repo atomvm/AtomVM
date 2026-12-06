@@ -49,7 +49,8 @@ extern "C" {
  */
 typedef enum
 {
-    /** Shortest roundtrip representation (Grisu3 for doubles, best-effort for floats).
+    /** Shortest roundtrip representation (uscale for doubles, optional snprintf fallback under
+     *  AVM_FLOAT_USE_LIBC, best-effort for 32-bit floats).
      *  Within (-2^53, 2^53): whichever notation is shorter.
      *  Outside that range: always scientific notation.
      *  Precision parameter is ignored. */
@@ -95,7 +96,7 @@ int double_write_to_ascii_buf(double value, float_format_t format, int precision
  *
  * Same interface as double_write_to_ascii_buf but for 32-bit floats.
  * For FloatFormatShort, uses snprintf with trailing-zero removal
- * (best-effort, output may be longer than the Grisu3 double version).
+ * (best-effort, output may be longer than the uscale double version).
  *
  * @param value the float to convert
  * @param format output format

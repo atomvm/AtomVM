@@ -52,6 +52,8 @@ endif()
 
 # Must be declared before project(), which configures libAtomVM
 option(AVM_MINIMAL_OPCODES "Reduce VM size by excluding opcodes that only legacy compiler options emit (no_bs_create_bin, no_bs_match, no_ssa_opt_bs_ensure)" ON)
+option(AVM_FLOAT_SHORT_FAST "Use full ~9.6 KB pow10 lookup table and fast paths for shortest float formatting (OFF uses 384 B compact uscale)" OFF)
+option(AVM_FLOAT_USE_LIBC "Use low-flash snprintf fallback for 64-bit [short] float formatting instead of uscale (saves flash; output may not be shortest)" OFF)
 
 # On Esp32, select is run in a loop in a dedicated task
 set(AVM_SELECT_IN_TASK ON)

@@ -90,6 +90,12 @@ struct Test
 #define SKIP_NO_BS_MATCH false
 #endif
 
+#if defined(AVM_FLOAT_USE_LIBC) && !defined(AVM_USE_SINGLE_PRECISION)
+#define SKIP_FLOAT_TO_SHORT true
+#else
+#define SKIP_FLOAT_TO_SHORT false
+#endif
+
 // Enabling this will override malloc and calloc weak symbols,
 // so we can force an alternative version of malloc that returns
 // NULL when size is 0.
@@ -488,7 +494,7 @@ struct Test tests[] = {
     TEST_CASE_EXPECTED(float2bin2scientific, 31),
     TEST_CASE_EXPECTED(float2bin2decimals, 255),
     TEST_CASE_EXPECTED(float2bin2, 31),
-    TEST_CASE(float_to_short),
+    TEST_CASE_COND(float_to_short, 0, SKIP_FLOAT_TO_SHORT),
     TEST_CASE_EXPECTED(float2list2scientific, 31),
     TEST_CASE(float_bif),
     TEST_CASE_EXPECTED(float2list2decimals, 255),

@@ -31,6 +31,8 @@ endif ()
 # Options that make sense for this platform
 option(AVM_DISABLE_SMP "Disable SMP." OFF)
 option(AVM_USE_32BIT_FLOAT "Use 32 bit floats." OFF)
+option(AVM_FLOAT_SHORT_FAST "Use full ~9.6 KB pow10 lookup table and fast paths for shortest float formatting (OFF uses 384 B compact uscale)" OFF)
+option(AVM_FLOAT_USE_LIBC "Use low-flash snprintf fallback for 64-bit [short] float formatting instead of uscale (saves flash; output may not be shortest)" OFF)
 option(AVM_VERBOSE_ABORT "Print module and line number on VM abort" OFF)
 option(AVM_CREATE_STACKTRACES "Create stacktraces" ON)
 

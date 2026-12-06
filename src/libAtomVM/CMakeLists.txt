@@ -40,6 +40,7 @@ set(HEADER_FILES
     exportedfunction.h
     external_term.h
     float_utils.h
+    float_utils_pow10.h
     globalcontext.h
     iff.h
     interop.h
@@ -280,6 +281,12 @@ define_if_symbol_exists(libAtomVM PATH_MAX "limits.h" PUBLIC HAVE_PATH_MAX)
 
 if (AVM_USE_32BIT_FLOAT)
     target_compile_definitions(libAtomVM PUBLIC AVM_USE_SINGLE_PRECISION)
+endif()
+
+if (AVM_FLOAT_USE_LIBC)
+    target_compile_definitions(libAtomVM PUBLIC AVM_FLOAT_USE_LIBC)
+elseif (AVM_FLOAT_SHORT_FAST)
+    target_compile_definitions(libAtomVM PUBLIC AVM_FLOAT_SHORT_FAST)
 endif()
 
 if (AVM_VERBOSE_ABORT)

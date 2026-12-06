@@ -1,16 +1,11 @@
 /*
  * This file is part of AtomVM.
  *
- * Copyright 2014-2020 Jukka Jylänki
  * Copyright 2026 Davide Bettio <davide@uninstall.it>
+ * Copyright 2026 Peter M <petermm@gmail.com>
  *
- * Original Grisu3 implementation:
- * https://github.com/juj/MathGeoLib/blob/master/src/Math/grisu3.c
- *
- * Based on the Grisu3 algorithm described in:
- * "Printing Floating-Point Numbers Quickly And Accurately with Integers"
- * by Florian Loitsch (PLDI 2010)
- * http://www.cs.tufts.edu/~nr/cs257/archive/florian-loitsch/printf.pdf
+ * Shortest float formatting uses Russ Cox's unrounded scaling (uscale)
+ * algorithm: https://research.swtch.com/fp
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -43,291 +38,31 @@ _Static_assert(sizeof(double) == sizeof(uint64_t), "double must be 64 bits");
 _Static_assert(DBL_MANT_DIG == 53, "double must be IEEE 754 binary64");
 #endif
 
-#ifdef _MSC_VER
-#pragma warning(disable : 4204)
+#if defined(__GNUC__) || defined(__clang__)
+#define FP_NOINLINE __attribute__((noinline))
+#define FP_FORCE_INLINE __attribute__((always_inline)) inline
+#elif defined(_MSC_VER)
+#define FP_NOINLINE __declspec(noinline)
+#define FP_FORCE_INLINE __forceinline
+#else
+#define FP_NOINLINE
+#define FP_FORCE_INLINE inline
 #endif
 
-#ifdef FLOAT_UTILS_ENABLE_DOUBLE_API
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(AVM_FLOAT_USE_LIBC) && defined(FLOAT_UTILS_ENABLE_DOUBLE_API)
+#include <intrin.h>
+#endif
 
-/* ------------------------------------------------------------------ */
-/*  Grisu3 internals                                                  */
-/* ------------------------------------------------------------------ */
-
-#define D64_SIGN UINT64_C(0x8000000000000000)
-#define D64_EXP_MASK UINT64_C(0x7FF0000000000000)
-#define D64_FRACT_MASK UINT64_C(0x000FFFFFFFFFFFFF)
-#define D64_IMPLICIT_ONE UINT64_C(0x0010000000000000)
-#define D64_EXP_POS 52
-#define D64_EXP_BIAS 1075
-#define DIYFP_FRACT_SIZE 64
-#define D_1_LOG2_10 0.30102999566398114
-#define MIN_TARGET_EXP -60
-#define MASK32 UINT64_C(0xFFFFFFFF)
-
-/* 2^53: threshold for forcing scientific notation in short format */
-#define TWO_POW_53 9007199254740992.0
-
+#if defined(FLOAT_UTILS_ENABLE_DOUBLE_API) && defined(AVM_FLOAT_USE_LIBC)
 static inline uint64_t cast_u64(double d)
 {
     uint64_t u;
     memcpy(&u, &d, sizeof(u));
     return u;
 }
+#endif
 
-#define MIN(x, y) ((x) <= (y) ? (x) : (y))
-#define MAX(x, y) ((x) >= (y) ? (x) : (y))
-
-#define MIN_CACHED_EXP -348
-#define CACHED_EXP_STEP 8
-
-typedef struct diy_fp
-{
-    uint64_t f;
-    int32_t e;
-} diy_fp;
-
-static const uint64_t pow_cache_fract[] = { UINT64_C(0xfa8fd5a0081c0288),
-    UINT64_C(0xbaaee17fa23ebf76), UINT64_C(0x8b16fb203055ac76), UINT64_C(0xcf42894a5dce35ea),
-    UINT64_C(0x9a6bb0aa55653b2d), UINT64_C(0xe61acf033d1a45df), UINT64_C(0xab70fe17c79ac6ca),
-    UINT64_C(0xff77b1fcbebcdc4f), UINT64_C(0xbe5691ef416bd60c), UINT64_C(0x8dd01fad907ffc3c),
-    UINT64_C(0xd3515c2831559a83), UINT64_C(0x9d71ac8fada6c9b5), UINT64_C(0xea9c227723ee8bcb),
-    UINT64_C(0xaecc49914078536d), UINT64_C(0x823c12795db6ce57), UINT64_C(0xc21094364dfb5637),
-    UINT64_C(0x9096ea6f3848984f), UINT64_C(0xd77485cb25823ac7), UINT64_C(0xa086cfcd97bf97f4),
-    UINT64_C(0xef340a98172aace5), UINT64_C(0xb23867fb2a35b28e), UINT64_C(0x84c8d4dfd2c63f3b),
-    UINT64_C(0xc5dd44271ad3cdba), UINT64_C(0x936b9fcebb25c996), UINT64_C(0xdbac6c247d62a584),
-    UINT64_C(0xa3ab66580d5fdaf6), UINT64_C(0xf3e2f893dec3f126), UINT64_C(0xb5b5ada8aaff80b8),
-    UINT64_C(0x87625f056c7c4a8b), UINT64_C(0xc9bcff6034c13053), UINT64_C(0x964e858c91ba2655),
-    UINT64_C(0xdff9772470297ebd), UINT64_C(0xa6dfbd9fb8e5b88f), UINT64_C(0xf8a95fcf88747d94),
-    UINT64_C(0xb94470938fa89bcf), UINT64_C(0x8a08f0f8bf0f156b), UINT64_C(0xcdb02555653131b6),
-    UINT64_C(0x993fe2c6d07b7fac), UINT64_C(0xe45c10c42a2b3b06), UINT64_C(0xaa242499697392d3),
-    UINT64_C(0xfd87b5f28300ca0e), UINT64_C(0xbce5086492111aeb), UINT64_C(0x8cbccc096f5088cc),
-    UINT64_C(0xd1b71758e219652c), UINT64_C(0x9c40000000000000), UINT64_C(0xe8d4a51000000000),
-    UINT64_C(0xad78ebc5ac620000), UINT64_C(0x813f3978f8940984), UINT64_C(0xc097ce7bc90715b3),
-    UINT64_C(0x8f7e32ce7bea5c70), UINT64_C(0xd5d238a4abe98068), UINT64_C(0x9f4f2726179a2245),
-    UINT64_C(0xed63a231d4c4fb27), UINT64_C(0xb0de65388cc8ada8), UINT64_C(0x83c7088e1aab65db),
-    UINT64_C(0xc45d1df942711d9a), UINT64_C(0x924d692ca61be758), UINT64_C(0xda01ee641a708dea),
-    UINT64_C(0xa26da3999aef774a), UINT64_C(0xf209787bb47d6b85), UINT64_C(0xb454e4a179dd1877),
-    UINT64_C(0x865b86925b9bc5c2), UINT64_C(0xc83553c5c8965d3d), UINT64_C(0x952ab45cfa97a0b3),
-    UINT64_C(0xde469fbd99a05fe3), UINT64_C(0xa59bc234db398c25), UINT64_C(0xf6c69a72a3989f5c),
-    UINT64_C(0xb7dcbf5354e9bece), UINT64_C(0x88fcf317f22241e2), UINT64_C(0xcc20ce9bd35c78a5),
-    UINT64_C(0x98165af37b2153df), UINT64_C(0xe2a0b5dc971f303a), UINT64_C(0xa8d9d1535ce3b396),
-    UINT64_C(0xfb9b7cd9a4a7443c), UINT64_C(0xbb764c4ca7a44410), UINT64_C(0x8bab8eefb6409c1a),
-    UINT64_C(0xd01fef10a657842c), UINT64_C(0x9b10a4e5e9913129), UINT64_C(0xe7109bfba19c0c9d),
-    UINT64_C(0xac2820d9623bf429), UINT64_C(0x80444b5e7aa7cf85), UINT64_C(0xbf21e44003acdd2d),
-    UINT64_C(0x8e679c2f5e44ff8f), UINT64_C(0xd433179d9c8cb841), UINT64_C(0x9e19db92b4e31ba9),
-    UINT64_C(0xeb96bf6ebadf77d9), UINT64_C(0xaf87023b9bf0ee6b) };
-
-static const int16_t pow_cache_b_exp[] = { -1220, -1193, -1166, -1140, -1113, -1087, -1060, -1034,
-    -1007, -980, -954, -927, -901, -874, -847, -821, -794, -768, -741, -715, -688, -661, -635, -608,
-    -582, -555, -529, -502, -475, -449, -422, -396, -369, -343, -316, -289, -263, -236, -210, -183,
-    -157, -130, -103, -77, -50, -24, 3, 30, 56, 83, 109, 136, 162, 189, 216, 242, 269, 295, 322,
-    348, 375, 402, 428, 455, 481, 508, 534, 561, 588, 614, 641, 667, 694, 720, 747, 774, 800, 827,
-    853, 880, 907, 933, 960, 986, 1013, 1039, 1066 };
-
-static const int16_t pow_cache_d_exp[] = { -348, -340, -332, -324, -316, -308, -300, -292, -284,
-    -276, -268, -260, -252, -244, -236, -228, -220, -212, -204, -196, -188, -180, -172, -164, -156,
-    -148, -140, -132, -124, -116, -108, -100, -92, -84, -76, -68, -60, -52, -44, -36, -28, -20, -12,
-    -4, 4, 12, 20, 28, 36, 44, 52, 60, 68, 76, 84, 92, 100, 108, 116, 124, 132, 140, 148, 156, 164,
-    172, 180, 188, 196, 204, 212, 220, 228, 236, 244, 252, 260, 268, 276, 284, 292, 300, 308, 316,
-    324, 332, 340 };
-
-static int32_t cached_pow(int32_t exp, diy_fp *p)
-{
-    volatile double val = (exp + DIYFP_FRACT_SIZE - 1) * D_1_LOG2_10;
-    int32_t k = (int32_t) ceil(val);
-    int32_t i = (k - MIN_CACHED_EXP - 1) / CACHED_EXP_STEP + 1;
-    p->f = pow_cache_fract[i];
-    p->e = pow_cache_b_exp[i];
-    return pow_cache_d_exp[i];
-}
-
-static diy_fp minus(diy_fp x, diy_fp y)
-{
-    diy_fp d;
-    d.f = x.f - y.f;
-    d.e = x.e;
-    assert(x.e == y.e && x.f >= y.f);
-    return d;
-}
-
-static diy_fp multiply(diy_fp x, diy_fp y)
-{
-    uint64_t a, b, c, d, ac, bc, ad, bd, tmp;
-    diy_fp r;
-    a = x.f >> 32;
-    b = x.f & MASK32;
-    c = y.f >> 32;
-    d = y.f & MASK32;
-    ac = a * c;
-    bc = b * c;
-    ad = a * d;
-    bd = b * d;
-    tmp = (bd >> 32) + (ad & MASK32) + (bc & MASK32);
-    tmp += UINT64_C(1) << 31; // round
-    r.f = ac + (ad >> 32) + (bc >> 32) + (tmp >> 32);
-    r.e = x.e + y.e + 64;
-    return r;
-}
-
-static diy_fp normalize_diy_fp(diy_fp n)
-{
-    assert(n.f != 0);
-    while (!(n.f & UINT64_C(0xFFC0000000000000))) {
-        n.f <<= 10;
-        n.e -= 10;
-    }
-    while (!(n.f & D64_SIGN)) {
-        n.f <<= 1;
-        --n.e;
-    }
-    return n;
-}
-
-static diy_fp double2diy_fp(double d)
-{
-    diy_fp fp;
-    uint64_t u64 = cast_u64(d);
-    if (!(u64 & D64_EXP_MASK)) {
-        fp.f = u64 & D64_FRACT_MASK;
-        fp.e = 1 - D64_EXP_BIAS;
-    } else {
-        fp.f = (u64 & D64_FRACT_MASK) + D64_IMPLICIT_ONE;
-        fp.e = (int32_t) ((u64 & D64_EXP_MASK) >> D64_EXP_POS) - D64_EXP_BIAS;
-    }
-    return fp;
-}
-
-// pow10_cache[i] = 10^(i-1)
-static const uint32_t pow10_cache[]
-    = { 0, 1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000 };
-
-static int32_t largest_pow10(uint32_t n, int32_t n_bits, uint32_t *power)
-{
-    int32_t guess = ((n_bits + 1) * 1233 >> 12) + 1 /*skip first entry*/;
-    if (n < pow10_cache[guess]) {
-        --guess; // We don't have any guarantees that 2^n_bits <= n.
-    }
-    *power = pow10_cache[guess];
-    return guess;
-}
-
-static int32_t round_weed(char *buffer, int32_t len, uint64_t wp_W, uint64_t delta, uint64_t rest,
-    uint64_t ten_kappa, uint64_t ulp)
-{
-    uint64_t wp_Wup = wp_W - ulp;
-    uint64_t wp_Wdown = wp_W + ulp;
-    while (rest < wp_Wup && delta - rest >= ten_kappa
-        && (rest + ten_kappa < wp_Wup || wp_Wup - rest >= rest + ten_kappa - wp_Wup)) {
-        --buffer[len - 1];
-        rest += ten_kappa;
-    }
-    if (rest < wp_Wdown && delta - rest >= ten_kappa
-        && (rest + ten_kappa < wp_Wdown || wp_Wdown - rest > rest + ten_kappa - wp_Wdown)) {
-        return 0;
-    }
-
-    return 2 * ulp <= rest && rest <= delta - 4 * ulp;
-}
-
-static int32_t digit_gen(
-    diy_fp low, diy_fp w, diy_fp high, char *buffer, int32_t *length, int32_t *kappa)
-{
-    uint64_t unit = 1;
-    diy_fp too_low = { low.f - unit, low.e };
-    diy_fp too_high = { high.f + unit, high.e };
-    diy_fp unsafe_interval = minus(too_high, too_low);
-    diy_fp one = { UINT64_C(1) << -w.e, w.e };
-    uint32_t p1 = (uint32_t) (too_high.f >> -one.e);
-    uint64_t p2 = too_high.f & (one.f - 1);
-    uint32_t div;
-    *kappa = largest_pow10(p1, DIYFP_FRACT_SIZE + one.e, &div);
-    *length = 0;
-
-    while (*kappa > 0) {
-        uint64_t rest;
-        int32_t digit = p1 / div;
-        buffer[*length] = (char) ('0' + digit);
-        ++*length;
-        p1 %= div;
-        --*kappa;
-        rest = ((uint64_t) p1 << -one.e) + p2;
-        if (rest < unsafe_interval.f) {
-            return round_weed(buffer, *length, minus(too_high, w).f, unsafe_interval.f, rest,
-                (uint64_t) div << -one.e, unit);
-        }
-        div /= 10;
-    }
-
-    for (;;) {
-        int32_t digit;
-        p2 *= 10;
-        unit *= 10;
-        unsafe_interval.f *= 10;
-        // Integer division by one.
-        digit = (int32_t) (p2 >> -one.e);
-        buffer[*length] = (char) ('0' + digit);
-        ++*length;
-        p2 &= one.f - 1; // Modulo by one.
-        --*kappa;
-        if (p2 < unsafe_interval.f) {
-            return round_weed(
-                buffer, *length, minus(too_high, w).f * unit, unsafe_interval.f, p2, one.f, unit);
-        }
-    }
-}
-
-static int32_t grisu3(double v, char *buffer, int32_t *length, int32_t *d_exp)
-{
-    int32_t mk, kappa, success;
-    diy_fp dfp = double2diy_fp(v);
-    diy_fp w = normalize_diy_fp(dfp);
-
-    // normalize boundaries
-    diy_fp t = { (dfp.f << 1) + 1, dfp.e - 1 };
-    diy_fp b_plus = normalize_diy_fp(t);
-    diy_fp b_minus;
-    diy_fp c_mk; // Cached power of ten: 10^-k
-    uint64_t u64 = cast_u64(v);
-    if (!(v > 0 && v <= 1.7976931348623157e308)) {
-        return 0; // Grisu only handles strictly positive finite numbers.
-    }
-    if (!(u64 & D64_FRACT_MASK) && (u64 & D64_EXP_MASK) != 0) {
-        b_minus.f = (dfp.f << 2) - 1;
-        b_minus.e = dfp.e - 2;
-    } // lower boundary is closer?
-    else {
-        b_minus.f = (dfp.f << 1) - 1;
-        b_minus.e = dfp.e - 1;
-    }
-    b_minus.f = b_minus.f << (b_minus.e - b_plus.e);
-    b_minus.e = b_plus.e;
-
-    mk = cached_pow(MIN_TARGET_EXP - DIYFP_FRACT_SIZE - w.e, &c_mk);
-
-    w = multiply(w, c_mk);
-    b_minus = multiply(b_minus, c_mk);
-    b_plus = multiply(b_plus, c_mk);
-
-    success = digit_gen(b_minus, w, b_plus, buffer, length, &kappa);
-    *d_exp = kappa - mk;
-    return success;
-}
-
-/* ------------------------------------------------------------------ */
-/*  Grisu3 formatting (dtoa_grisu3)                                   */
-/* ------------------------------------------------------------------ */
-
-static int32_t write_exponent(int32_t exp, char *dst)
-{
-    char tmp[INT32_WRITE_TO_ASCII_BUF_LEN];
-    char *end = tmp + sizeof(tmp);
-    size_t exp_len = int32_write_to_ascii_buf(exp, 10, end);
-    memcpy(dst, end - exp_len, exp_len);
-    return (int32_t) exp_len;
-}
-
-#endif /* FLOAT_UTILS_ENABLE_DOUBLE_API — Grisu3 internals */
-
+#if defined(FLOAT_UTILS_ENABLE_FLOAT_API) || (defined(FLOAT_UTILS_ENABLE_DOUBLE_API) && defined(AVM_FLOAT_USE_LIBC))
 /*
  * Post-process %g output to match Erlang/OTP short format:
  *  - Ensure decimal point with at least one fractional digit
@@ -391,104 +126,866 @@ static int fixup_g_format(char *buf, int len)
 
     return len;
 }
+#endif /* FLOAT_UTILS_ENABLE_FLOAT_API || AVM_FLOAT_USE_LIBC */
 
 #ifdef FLOAT_UTILS_ENABLE_DOUBLE_API
-static int32_t dtoa_grisu3(double v, char *dst)
+
+#ifdef AVM_FLOAT_USE_LIBC
+
+#define D64_SIGN UINT64_C(0x8000000000000000)
+/* 2^53: threshold for forcing scientific notation in short format */
+#define TWO_POW_53 9007199254740992.0
+
+static int dtoa_short_snprintf(double v, char *dst)
 {
-    int32_t d_exp, len, success, decimals, i;
     uint64_t u64 = cast_u64(v);
     char *s2 = dst;
     assert(dst);
 
-    // Prehandle negative values.
     if ((u64 & D64_SIGN) != 0) {
         *s2++ = '-';
         v = -v;
         u64 = cast_u64(v);
     }
-    // Prehandle zero.
     if (!u64) {
         *s2++ = '0';
         *s2++ = '.';
         *s2++ = '0';
         *s2 = '\0';
-        return (int32_t) (s2 - dst);
+        return (int) (s2 - dst);
     }
 
-    success = grisu3(v, s2, &len, &d_exp);
-    // If grisu3 was not able to convert the number to a string,
-    // use unlocalized_snprintf (locale-independent).
-    if (!success) {
-        // Use %.16e (17 sig digits, scientific) for values >= 2^53,
-        // matching the force_scientific rule in the main path.
-        // Otherwise %.17g picks the shorter notation automatically.
-        const char *fmt = (v >= TWO_POW_53) ? "%.16e" : "%.17g";
-        int32_t fb_len = unlocalized_snprintf(s2, 64, fmt, v);
-        if (fb_len < 0 || fb_len >= 64) {
-            return -1;
-        }
-        fb_len = fixup_g_format(s2, fb_len);
-        return fb_len + (int32_t) (s2 - dst);
+    const char *fmt = (v >= TWO_POW_53) ? "%.16e" : "%.17g";
+    int fb_len = unlocalized_snprintf(s2, 64, fmt, v);
+    if (fb_len < 0 || fb_len >= 64) {
+        return -1;
     }
-
-    /* Force scientific notation for values outside (-2^53, 2^53) */
-    int32_t force_scientific = (v >= TWO_POW_53);
-
-    if (d_exp < 0 && (len + d_exp) > 0 && !force_scientific) {
-        // Decimal point falls within digits: "314159" d_exp=-5 -> "3.14159"
-        decimals = -d_exp;
-        for (i = 0; i < decimals; ++i) {
-            s2[len - i] = s2[len - i - 1];
-        }
-        s2[len++ - decimals] = '.';
-        d_exp = 0;
-    } else if (d_exp < 0 && (len + d_exp) >= -3 && !force_scientific) {
-        // Small value: "25" d_exp=-2 -> "0.25", "5" d_exp=-3 -> "0.005"
-        int32_t leading_zeros = -(len + d_exp);
-        // Shift digits right to make room for "0." and leading zeros
-        for (i = len - 1; i >= 0; --i) {
-            s2[2 + leading_zeros + i] = s2[i];
-        }
-        s2[0] = '0';
-        s2[1] = '.';
-        for (i = 0; i < leading_zeros; ++i) {
-            s2[2 + i] = '0';
-        }
-        len = 2 + leading_zeros + len;
-    } else if (d_exp < 0 || d_exp > 2 || force_scientific) {
-        // Add scientific notation
-        if (len > 1) {
-            // Insert decimal point: "12345" -> "1.2345"
-            for (i = len; i > 1; --i) {
-                s2[i] = s2[i - 1];
-            }
-            s2[1] = '.';
-            len++;
-            d_exp += len - 2;
-        } else {
-            // Single digit: "1" -> "1.0", adjust exponent
-            s2[1] = '.';
-            s2[2] = '0';
-            len = 3;
-        }
-        s2[len++] = 'e';
-        len += write_exponent(d_exp, s2 + len);
-    } else if (d_exp > 0) {
-        // Add trailing zeroes instead of scientific notation
-        while (d_exp-- > 0) {
-            s2[len++] = '0';
-        }
-        s2[len++] = '.';
-        s2[len++] = '0';
-    } else {
-        // d_exp == 0, len == 1: single digit like "5" -> "5.0"
-        s2[len++] = '.';
-        s2[len++] = '0';
-    }
-    s2[len] = '\0';
-    return (int32_t) (s2 + len - dst);
+    fb_len = fixup_g_format(s2, fb_len);
+    return fb_len + (int) (s2 - dst);
 }
-#endif /* FLOAT_UTILS_ENABLE_DOUBLE_API — Grisu3 formatting */
+
+#else /* !AVM_FLOAT_USE_LIBC — uscale shortest formatting */
+
+#include "float_utils_pow10.h"
+
+/* ------------------------------------------------------------------ */
+/*  64x64 -> 128 bit multiplication & small helpers                   */
+/* ------------------------------------------------------------------ */
+
+#if defined(AVM_FLOAT_SHORT_FAST) || defined(__SIZEOF_INT128__) || (defined(_MSC_VER) && defined(_M_X64))
+#define FP_MUL64_ATTR inline
+#else
+#define FP_MUL64_ATTR FP_NOINLINE
+#endif
+
+#ifdef AVM_FLOAT_SHORT_FAST
+#define FP_STICKY_THRESH 1
+#else
+/*
+ * The compact S=27 factorized pow10 approximation has 0 <= eps < 2.52 ULPs
+ * at bit 0 of the 128-bit multiplier, so exact multiples yield
+ * (mid - mid2) <= 3, while continued-fraction analysis across all 617
+ * exponents guarantees every non-exact IEEE-754 double has (mid - mid2) >= 11.
+ */
+#define FP_STICKY_THRESH 3
+#endif
+
+static FP_MUL64_ATTR void fp_mul64(uint64_t a, uint64_t b, uint64_t *hip, uint64_t *lop)
+{
+#if defined(__SIZEOF_INT128__)
+    __extension__ typedef unsigned __int128 fp_uint128_t;
+    fp_uint128_t p = (fp_uint128_t) a * (fp_uint128_t) b;
+    *lop = (uint64_t) p;
+    *hip = (uint64_t) (p >> 64);
+#elif defined(_MSC_VER) && defined(_M_X64)
+    *lop = _umul128(a, b, hip);
+#else
+    uint64_t a0 = (uint32_t) a;
+    uint64_t a1 = a >> 32;
+    uint64_t b0 = (uint32_t) b;
+    uint64_t b1 = b >> 32;
+    uint64_t w0 = a0 * b0;
+    uint64_t t = a1 * b0 + (w0 >> 32);
+    uint64_t w1 = (uint32_t) t;
+    uint64_t w2 = t >> 32;
+    w1 += a0 * b1;
+    *hip = a1 * b1 + w2 + (w1 >> 32);
+    *lop = (w1 << 32) | (uint32_t) w0;
+#endif
+}
+
+static inline int fp_clz64(uint64_t x)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_clzll(x);
+#elif defined(_MSC_VER) && defined(_M_X64)
+    unsigned long i;
+    _BitScanReverse64(&i, x);
+    return 63 - (int) i;
+#else
+    int n = 0;
+    if ((x >> 32) == 0) {
+        n += 32;
+        x <<= 32;
+    }
+    if ((x >> 48) == 0) {
+        n += 16;
+        x <<= 16;
+    }
+    if ((x >> 56) == 0) {
+        n += 8;
+        x <<= 8;
+    }
+    if ((x >> 60) == 0) {
+        n += 4;
+        x <<= 4;
+    }
+    if ((x >> 62) == 0) {
+        n += 2;
+        x <<= 2;
+    }
+    if ((x >> 63) == 0) {
+        n += 1;
+    }
+    return n;
+#endif
+}
+
+#ifdef AVM_FLOAT_SHORT_FAST
+static inline int fp_bits_len64(uint64_t x)
+{
+    return 64 - fp_clz64(x);
+}
+
+static inline uint64_t fp_rotr64(uint64_t x, int s)
+{
+    return (x >> s) | (x << (64 - s));
+}
+
+/* 10**d for d in [0, 17] (shortest binary64 has at most 17 digits). */
+static const uint64_t fp_uint64_pow10[] = {
+    UINT64_C(1), UINT64_C(10), UINT64_C(100), UINT64_C(1000), UINT64_C(10000), UINT64_C(100000),
+    UINT64_C(1000000), UINT64_C(10000000), UINT64_C(100000000), UINT64_C(1000000000),
+    UINT64_C(10000000000), UINT64_C(100000000000), UINT64_C(1000000000000),
+    UINT64_C(10000000000000), UINT64_C(100000000000000), UINT64_C(1000000000000000),
+    UINT64_C(10000000000000000), UINT64_C(100000000000000000)
+};
+#endif
+
+/* floor(log10(2**x)) */
+static inline int fp_log10_pow2(int x)
+{
+    return (int) (((int64_t) x * 78913) >> 18);
+}
+
+/* floor(log2(10**x)) */
+static inline int fp_log2_pow10(int x)
+{
+    return (int) (((int64_t) x * 108853) >> 15);
+}
+
+/* floor(log10(3/4 * 2**e)) */
+static inline int fp_skewed(int e)
+{
+    return (int) (((int64_t) e * 631305 - 261663) >> 21);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Unrounded scaling core                                            */
+/* ------------------------------------------------------------------ */
+
+/* u represents a value with two bits below the binary point. */
+typedef uint64_t fp_unrounded;
+
+static inline uint64_t fp_ufloor(fp_unrounded u)
+{
+    return u >> 2;
+}
+
+static inline uint64_t fp_uceil(fp_unrounded u)
+{
+    return (u + 3) >> 2;
+}
+
+static inline fp_unrounded fp_unudge(fp_unrounded u, int d)
+{
+    return u + (fp_unrounded) d;
+}
+
+static inline uint64_t fp_uround(fp_unrounded u)
+{
+    return (u + 1 + ((u >> 2) & 1)) >> 2;
+}
+
+#ifdef AVM_FLOAT_SHORT_FAST
+
+static inline fp_unrounded fp_uscale_from_prod(
+    uint64_t hi, uint64_t mid, uint64_t x, uint64_t pm_lo, int s)
+{
+    uint64_t sticky = 1;
+
+    if (UNLIKELY((hi & ((UINT64_C(1) << s) - 1)) == 0)) {
+        uint64_t mid2, low2;
+        fp_mul64(x, pm_lo, &mid2, &low2);
+        (void) low2;
+        sticky = (mid - mid2 > FP_STICKY_THRESH);
+        hi -= (mid < mid2);
+    }
+    return (hi >> s) | sticky;
+}
+
+static inline fp_unrounded fp_uscale_raw(uint64_t x, uint64_t pm_hi, uint64_t pm_lo, int s)
+{
+    uint64_t hi, mid;
+
+    fp_mul64(x, pm_hi, &hi, &mid);
+    return fp_uscale_from_prod(hi, mid, x, pm_lo, s);
+}
+
+static inline void fp_prescale(
+    int e, int p, int lp, uint64_t *pm_hi, uint64_t *pm_lo, int *s)
+{
+    int idx = p - FP_POW10_MIN;
+    *pm_hi = fp_pow10[idx][0];
+    *pm_lo = fp_pow10[idx][1];
+    *s = -(e + lp + 3);
+}
+
+#else /* !AVM_FLOAT_SHORT_FAST */
+
+static inline fp_unrounded fp_uscale_raw(uint64_t x, uint64_t pm_hi, uint64_t pm_lo, int s)
+{
+    uint64_t hi, mid;
+    uint64_t sticky = 1;
+
+    fp_mul64(x, pm_hi, &hi, &mid);
+    if (UNLIKELY((hi & ((UINT64_C(1) << s) - 1)) == 0)) {
+        uint64_t mid2, low2;
+        fp_mul64(x, pm_lo, &mid2, &low2);
+        (void) low2;
+        sticky = (mid - mid2 > FP_STICKY_THRESH);
+        hi -= (mid < mid2);
+    }
+    return (hi >> s) | sticky;
+}
+
+static FP_NOINLINE void fp_prescale(
+    int e, int p, int lp, uint64_t *pm_hi, uint64_t *pm_lo, int *s)
+{
+    unsigned u = (unsigned) (p + FP_POW10_COARSE_OFFSET);
+    unsigned q = (u * 2428U) >> 16; /* exact u / 27 for u in [0, 621] */
+    unsigned r = u - q * FP_POW10_COARSE_STEP;
+    uint64_t res_hi = fp_pow10_coarse[q][0];
+    uint64_t res_lo = fp_pow10_coarse[q][1];
+
+    if (r != 0) {
+        uint64_t f5 = 1;
+        for (unsigned i = 0; i < r; i++) {
+            f5 += f5 << 2;
+        }
+        uint64_t p0_hi, w0, w2, p1_lo;
+        fp_mul64(res_lo, f5, &p0_hi, &w0);
+        fp_mul64(res_hi, f5, &w2, &p1_lo);
+        uint64_t w1 = p1_lo + p0_hi;
+        w2 += (w1 < p1_lo);
+        int lz = fp_clz64(w2);
+        int sh = 64 - lz;
+        res_hi = (w2 << lz) | (w1 >> sh);
+        res_lo = (w1 << lz) | (w0 >> sh);
+        if ((w0 << lz) != 0) {
+            res_lo++;
+            res_hi += (res_lo == 0);
+        }
+    }
+    *pm_lo = UINT64_C(0) - res_lo;
+    *pm_hi = res_hi + (res_lo != 0);
+    *s = -(e + lp + 3);
+}
+
+#endif /* AVM_FLOAT_SHORT_FAST */
+
+static inline uint64_t fp_double_to_bits(double f)
+{
+    uint64_t bits;
+
+    memcpy(&bits, &f, sizeof(bits));
+#ifdef DOUBLE_MIDDLE_ENDIAN
+    bits = (bits << 32) | (bits >> 32);
+#endif
+    return bits;
+}
+
+static inline void fp_unpack64_bits(uint64_t b, uint64_t *mp, int *ep)
+{
+    uint64_t m = (b & ((UINT64_C(1) << 52) - 1)) << 11;
+    int e = (int) ((b >> 52) & 0x7ff) - 1086;
+
+    if (e == -1086) {
+        e = -1085;
+        int s = fp_clz64(m);
+        m <<= s;
+        e -= s;
+    } else {
+        m |= UINT64_C(1) << 63;
+    }
+
+    *mp = m;
+    *ep = e;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Shortest decimal computation & ASCII formatting                   */
+/* ------------------------------------------------------------------ */
+
+typedef struct
+{
+    uint64_t d;
+    int p;
+} FpDecimal;
+
+static inline uint64_t fp_div10(uint64_t x)
+{
+    uint64_t hi, lo;
+
+    fp_mul64(x, UINT64_C(0xcccccccccccccccd), &hi, &lo);
+    (void) lo;
+    return hi >> 3;
+}
+
+static const char fp_i2a[] = "00010203040506070809"
+                             "10111213141516171819"
+                             "20212223242526272829"
+                             "30313233343536373839"
+                             "40414243444546474849"
+                             "50515253545556575859"
+                             "60616263646566676869"
+                             "70717273747576777879"
+                             "80818283848586878889"
+                             "90919293949596979899";
+
+#ifdef AVM_FLOAT_SHORT_FAST
+
+static inline uint64_t fp_div1e8(uint64_t x)
+{
+    uint64_t hi, lo;
+
+    fp_mul64(x, UINT64_C(0xabcc77118461cefd), &hi, &lo);
+    (void) lo;
+    return hi >> 26;
+}
+
+static inline FpDecimal fp_trim_zeros(uint64_t x, int p)
+{
+    const uint64_t max_uint64 = ~UINT64_C(0);
+    const uint64_t div1e8m = UINT64_C(0xc767074b22e90e21);
+    const uint64_t div1e4m = UINT64_C(0xd288ce703afb7e91);
+    const uint64_t div1e2m = UINT64_C(0x8f5c28f5c28f5c29);
+    const uint64_t div1e1m = UINT64_C(0xcccccccccccccccd);
+    const uint64_t div1e8le = max_uint64 / 100000000;
+    const uint64_t div1e4le = max_uint64 / 10000;
+    const uint64_t div1e2le = max_uint64 / 100;
+    const uint64_t div1e1le = max_uint64 / 10;
+    uint64_t d;
+    FpDecimal r;
+
+    if ((d = fp_rotr64(x * div1e1m, 1)) <= div1e1le) {
+        x = d;
+        p++;
+    } else {
+        r.d = x;
+        r.p = p;
+        return r;
+    }
+
+    if ((d = fp_rotr64(x * div1e8m, 8)) <= div1e8le) {
+        x = d;
+        p += 8;
+    }
+    if ((d = fp_rotr64(x * div1e4m, 4)) <= div1e4le) {
+        x = d;
+        p += 4;
+    }
+    if ((d = fp_rotr64(x * div1e2m, 2)) <= div1e2le) {
+        x = d;
+        p += 2;
+    }
+    if ((d = fp_rotr64(x * div1e1m, 1)) <= div1e1le) {
+        x = d;
+        p += 1;
+    }
+
+    r.d = x;
+    r.p = p;
+    return r;
+}
+
+/*
+ * Cold path for fp_short(): subnormals and exact powers of two (~0.05% of inputs).
+ */
+static FP_NOINLINE FpDecimal fp_short_slow(uint64_t bits)
+{
+    uint64_t m, min, max, dmin, dmax, d;
+    int e, p, b, odd, lp, s;
+    uint64_t pm_hi, pm_lo;
+    FpDecimal res;
+
+    fp_unpack64_bits(bits, &m, &e);
+
+    b = 11;
+    if (UNLIKELY(m == (UINT64_C(1) << 63) && e > -1085)) {
+        p = -fp_skewed(e + b);
+        min = m - (UINT64_C(1) << (b - 2));
+    } else {
+        if (UNLIKELY(e < -1085)) {
+            b = 11 + (-1085 - e);
+        }
+        p = -fp_log10_pow2(e + b);
+        min = m - (UINT64_C(1) << (b - 1));
+    }
+    max = m + (UINT64_C(1) << (b - 1));
+    odd = (int) ((m >> b) & 1);
+
+    lp = fp_log2_pow10(p);
+    fp_prescale(e, p, lp, &pm_hi, &pm_lo, &s);
+
+    dmin = fp_uceil(fp_unudge(fp_uscale_raw(min, pm_hi, pm_lo, s), +odd));
+    dmax = fp_ufloor(fp_unudge(fp_uscale_raw(max, pm_hi, pm_lo, s), -odd));
+
+    d = fp_div10(dmax);
+    if (d * 10 >= dmin) {
+        return fp_trim_zeros(d, -(p - 1));
+    }
+
+    d = dmin;
+    if (d < dmax) {
+        d = fp_uround(fp_uscale_raw(m, pm_hi, pm_lo, s));
+    }
+    res.d = d;
+    res.p = -p;
+    return res;
+}
+
+/*
+ * Fast path for normal, non-power-of-two doubles (~99.95% of inputs).
+ */
+static inline FpDecimal fp_short(uint64_t bits)
+{
+    uint64_t frac = bits & ((UINT64_C(1) << 52) - 1);
+    int exp_bits = (int) ((bits >> 52) & 0x7ff);
+    uint64_t m, dmin, dmax, d;
+    int e, p, odd, lp, s;
+    uint64_t pm_hi, pm_lo;
+    uint64_t prod_hi, prod_lo, delta_hi, delta_lo;
+    uint64_t min_hi, min_lo, max_hi, max_lo;
+    FpDecimal res;
+
+    if (UNLIKELY(exp_bits == 0 || frac == 0)) {
+        return fp_short_slow(bits);
+    }
+
+    m = (UINT64_C(1) << 63) | (frac << 11);
+    e = exp_bits - 1086;
+    p = -fp_log10_pow2(e + 11);
+    odd = (int) (frac & 1);
+    lp = fp_log2_pow10(p);
+    fp_prescale(e, p, lp, &pm_hi, &pm_lo, &s);
+
+    fp_mul64(m, pm_hi, &prod_hi, &prod_lo);
+    delta_hi = pm_hi >> 54;
+    delta_lo = pm_hi << 10;
+    min_lo = prod_lo - delta_lo;
+    min_hi = prod_hi - delta_hi - (prod_lo < delta_lo);
+    max_lo = prod_lo + delta_lo;
+    max_hi = prod_hi + delta_hi + (max_lo < prod_lo);
+
+    dmin = fp_uceil(fp_unudge(
+        fp_uscale_from_prod(min_hi, min_lo, m - (UINT64_C(1) << 10), pm_lo, s), +odd));
+    dmax = fp_ufloor(fp_unudge(
+        fp_uscale_from_prod(max_hi, max_lo, m + (UINT64_C(1) << 10), pm_lo, s), -odd));
+
+    d = fp_div10(dmax);
+    if (d * 10 >= dmin) {
+        return fp_trim_zeros(d, -(p - 1));
+    }
+    {
+        uint64_t u = fp_uscale_from_prod(prod_hi, prod_lo, m, pm_lo, s);
+        uint64_t dmid = fp_uround(u);
+        d = (dmin < dmax) ? dmid : dmin;
+    }
+    res.d = d;
+    res.p = -p;
+    return res;
+}
+
+/*
+ * Fast path for exact integers in [1, 2**53) (common in JSON and Erlang terms).
+ * Returns r.d != 0 if handled (caller rejects +/-0.0 earlier).
+ */
+static inline FpDecimal fp_small_int(uint64_t bits)
+{
+    unsigned exp_bits = (unsigned) ((bits >> 52) & 0x7ff);
+    FpDecimal r = { 0, 0 };
+
+    if (exp_bits < 1023 || exp_bits > 1075) {
+        return r;
+    }
+
+    int k = 1075 - (int) exp_bits;
+    uint64_t frac = bits & UINT64_C(0x000fffffffffffff);
+    uint64_t m2 = (UINT64_C(1) << 52) | frac;
+    if ((m2 & ((UINT64_C(1) << k) - 1)) != 0) {
+        return r;
+    }
+
+    m2 >>= k;
+    int p = 0;
+    for (;;) {
+        uint64_t q = fp_div10(m2);
+        if (m2 - q * 10 != 0) {
+            break;
+        }
+        m2 = q;
+        p++;
+    }
+    r.d = m2;
+    r.p = p;
+    return r;
+}
+
+static inline int fp_count_digits(uint64_t d)
+{
+    int nd = fp_log10_pow2(fp_bits_len64(d));
+    return nd + (d >= fp_uint64_pow10[nd]);
+}
+
+static inline void fp_write_8digits(char *dst, uint32_t v)
+{
+    uint32_t hi = (uint32_t) (((uint64_t) v * UINT64_C(109951163)) >> 40);
+    uint32_t lo = v - hi * 10000U;
+    uint32_t h1 = (hi * 5243U) >> 19;
+    uint32_t h0 = hi - h1 * 100U;
+    uint32_t l1 = (lo * 5243U) >> 19;
+    uint32_t l0 = lo - l1 * 100U;
+
+    memcpy(dst + 0, fp_i2a + h1 * 2U, 2);
+    memcpy(dst + 2, fp_i2a + h0 * 2U, 2);
+    memcpy(dst + 4, fp_i2a + l1 * 2U, 2);
+    memcpy(dst + 6, fp_i2a + l0 * 2U, 2);
+}
+
+/* Format exactly nd digits of d (no leading zeros) into dst. */
+static inline void fp_format_digits(char *dst, uint64_t d, int nd)
+{
+    int i = nd;
+
+    /*
+     * A shortest double representation has at most 17 digits, so at
+     * most two 8-digit chunks are needed.
+     */
+    if (nd > 8) {
+        uint64_t q = fp_div1e8(d);
+        uint32_t r = (uint32_t) (d - q * UINT64_C(100000000));
+
+        fp_write_8digits(dst + nd - 8, r);
+        nd -= 8;
+        d = q;
+        if (nd > 8) {
+            /* 17 digits: d is in [100000000, 999999999]. */
+            uint32_t d32 = (uint32_t) d;
+            uint32_t top = (uint32_t) fp_div1e8(d32);
+
+            dst[0] = (char) ('0' + top);
+            fp_write_8digits(dst + 1, d32 - top * 100000000U);
+            return;
+        }
+        i = nd;
+    }
+
+    uint32_t x = (uint32_t) d;
+    if (nd == 8) {
+        fp_write_8digits(dst, x);
+        return;
+    }
+    if (i >= 4) {
+        uint32_t q = (uint32_t) (((uint64_t) x * UINT64_C(109951163)) >> 40);
+        uint32_t c = x - q * 10000U;
+        uint32_t hi = (c * 5243U) >> 19;
+        uint32_t lo = c - hi * 100U;
+
+        memcpy(dst + i - 4, fp_i2a + hi * 2U, 2);
+        memcpy(dst + i - 2, fp_i2a + lo * 2U, 2);
+        x = q;
+        i -= 4;
+    }
+    if (i >= 2) {
+        uint32_t q = (x * 5243U) >> 19;
+        uint32_t c = x - q * 100U;
+
+        memcpy(dst + i - 2, fp_i2a + c * 2U, 2);
+        x = q;
+        i -= 2;
+    }
+    if (i == 1) {
+        dst[0] = (char) ('0' + x);
+    }
+}
+
+static FP_FORCE_INLINE int fp_format_exponent(char *dst, int p)
+{
+    int neg = (p < 0);
+    int ap = neg ? -p : p;
+    int len = neg;
+
+    dst[0] = '-';
+    if (ap >= 100) {
+        int q = (ap * 5243) >> 19;
+
+        dst[len++] = (char) ('0' + q);
+        memcpy(dst + len, fp_i2a + (ap - q * 100) * 2, 2);
+        len += 2;
+    } else {
+        int ge10 = (ap >= 10);
+        const char *pair = fp_i2a + ap * 2;
+
+        dst[len] = pair[1 - ge10];
+        dst[len + 1] = pair[1];
+        len += 1 + ge10;
+    }
+    return len;
+}
+
+#else /* !AVM_FLOAT_SHORT_FAST — compact shortest formatter */
+
+/*
+ * Single unified shortest decimal solver covering normals, powers of 2, and
+ * subnormals without separate fast/slow paths.
+ */
+static FpDecimal fp_short(uint64_t bits)
+{
+    uint64_t m, min, max, dmin, dmax, d;
+    int e, p, b, odd, lp, s;
+    uint64_t pm_hi, pm_lo;
+    FpDecimal res;
+
+    fp_unpack64_bits(bits, &m, &e);
+
+    b = 11;
+    if (UNLIKELY(m == (UINT64_C(1) << 63) && e > -1085)) {
+        p = -fp_skewed(e + b);
+        min = m - (UINT64_C(1) << (b - 2));
+    } else {
+        if (UNLIKELY(e < -1085)) {
+            b = 11 + (-1085 - e);
+        }
+        p = -fp_log10_pow2(e + b);
+        min = m - (UINT64_C(1) << (b - 1));
+    }
+    max = m + (UINT64_C(1) << (b - 1));
+    odd = (int) ((m >> b) & 1);
+
+    lp = fp_log2_pow10(p);
+    fp_prescale(e, p, lp, &pm_hi, &pm_lo, &s);
+
+    dmin = fp_uceil(fp_unudge(fp_uscale_raw(min, pm_hi, pm_lo, s), +odd));
+    dmax = fp_ufloor(fp_unudge(fp_uscale_raw(max, pm_hi, pm_lo, s), -odd));
+
+    d = fp_div10(dmax);
+    if (d * 10 >= dmin) {
+        int p_out = -(p - 1);
+        for (;;) {
+            uint64_t q = fp_div10(d);
+            if (d - q * 10 != 0) {
+                break;
+            }
+            d = q;
+            p_out++;
+        }
+        res.d = d;
+        res.p = p_out;
+        return res;
+    }
+
+    d = dmin;
+    if (d < dmax) {
+        d = fp_uround(fp_uscale_raw(m, pm_hi, pm_lo, s));
+    }
+    res.d = d;
+    res.p = -p;
+    return res;
+}
+
+static int fp_format_digits_rev(char *rev, uint64_t d)
+{
+    int nd = 0;
+
+    while (d >= 100) {
+        /* Exact floor(d / 100) for d <= 15534100272597517099 (binary64 shortest has d < 10^17). */
+        uint64_t hi, lo;
+        fp_mul64(d, UINT64_C(0xa3d70a3d70a3d70b), &hi, &lo);
+        (void) lo;
+        uint64_t q = hi >> 6;
+        unsigned rem = (unsigned) (d - q * 100);
+        rev[nd++] = fp_i2a[rem * 2 + 1];
+        rev[nd++] = fp_i2a[rem * 2];
+        d = q;
+    }
+    if (d >= 10) {
+        unsigned rem = (unsigned) d;
+        rev[nd++] = fp_i2a[rem * 2 + 1];
+        rev[nd++] = fp_i2a[rem * 2];
+    } else {
+        rev[nd++] = (char) ('0' + d);
+    }
+    return nd;
+}
+
+static int fp_format_exponent(char *dst, int p)
+{
+    char tmp[INT32_WRITE_TO_ASCII_BUF_LEN];
+    char *end = tmp + sizeof(tmp);
+    size_t exp_len = int32_write_to_ascii_buf(p, 10, end);
+    memcpy(dst, end - exp_len, exp_len);
+    return (int) exp_len;
+}
+
+#endif /* AVM_FLOAT_SHORT_FAST */
+
+static int dtoa_uscale(double f, char *buf)
+{
+    assert(buf);
+
+    uint64_t bits = fp_double_to_bits(f);
+    uint64_t abs_bits = bits & UINT64_C(0x7fffffffffffffff);
+
+    if (UNLIKELY(abs_bits == 0 || abs_bits >= UINT64_C(0x7ff0000000000000))) {
+        if (abs_bits == 0) {
+            if (bits >> 63) {
+                memcpy(buf, "-0.0", 5);
+                return 4;
+            }
+            memcpy(buf, "0.0", 4);
+            return 3;
+        }
+        buf[0] = '\0';
+        return -1;
+    }
+
+    int sign = (int) (bits >> 63);
+
+#ifdef AVM_FLOAT_SHORT_FAST
+    FpDecimal dec = fp_small_int(bits);
+    if (dec.d == 0) {
+        dec = fp_short(bits);
+    }
+    uint64_t d = dec.d;
+    int p = dec.p;
+    int nd = fp_count_digits(d);
+#else
+    char rev[20];
+    FpDecimal dec = fp_short(bits);
+    uint64_t d = dec.d;
+    int p = dec.p;
+    int nd = fp_format_digits_rev(rev, d);
+#endif
+    int sci_exp = p + nd - 1;
+    int use_scientific;
+
+    if (nd == 1) {
+        use_scientific = !(-4 <= p && p <= 2);
+    } else if (sci_exp >= 10) {
+        use_scientific = !(-(nd + 2) <= p && p <= 2);
+    } else {
+        use_scientific = !(-(nd + 2) <= p && p <= 1);
+    }
+
+    if (!use_scientific) {
+        if ((d >= (UINT64_C(1) << 53) && p == 0)
+            || (d > ((UINT64_C(1) << 52) / 5) && p == 1)
+            || (d > ((UINT64_C(1) << 51) / 25) && p == 2)) {
+            use_scientific = 1;
+        }
+    }
+
+    buf[0] = '-';
+    buf += sign;
+
+    int n;
+    if (UNLIKELY(use_scientific && nd == 1)) {
+        buf[0] = (char) ('0' + d);
+        buf[1] = '.';
+        buf[2] = '0';
+        buf[3] = 'e';
+        n = 4 + fp_format_exponent(buf + 4, sci_exp);
+        buf[n] = '\0';
+        return n + sign;
+    }
+
+    int digit_off;
+    if (use_scientific || (p < 0 && nd + p > 0)) {
+        digit_off = 1;
+    } else if (p >= 0) {
+        digit_off = 0;
+    } else {
+        /* zeros = -(nd + p) is always in [0, 3] for fixed format. */
+        buf[0] = '0';
+        buf[1] = '.';
+        buf[2] = '0';
+        buf[3] = '0';
+        buf[4] = '0';
+        digit_off = 2 - (nd + p);
+    }
+
+#ifdef AVM_FLOAT_SHORT_FAST
+    fp_format_digits(buf + digit_off, d, nd);
+#else
+    for (int i = 0; i < nd; i++) {
+        buf[digit_off + i] = rev[nd - 1 - i];
+    }
+#endif
+
+    if (use_scientific) {
+        /*
+         * Digits were written at buf[1..nd]; move the first digit into
+         * place and overwrite buf[1] with the decimal point.
+         */
+        buf[0] = buf[1];
+        buf[1] = '.';
+        n = nd + 1;
+        buf[n++] = 'e';
+        n += fp_format_exponent(buf + n, sci_exp);
+    } else if (p >= 0) {
+        /* p is at most 2 in fixed format. */
+        n = nd;
+        buf[n] = '0';
+        buf[n + 1] = '0';
+        n += p;
+        buf[n++] = '.';
+        buf[n++] = '0';
+    } else {
+        int whole = nd + p;
+
+        if (whole > 0) {
+            /* Shift the whole digits left instead of calling memmove(). */
+#if defined(__clang__)
+#pragma clang loop vectorize(disable) unroll(disable)
+#endif
+            for (int k = 0; k < whole; k++) {
+                buf[k] = buf[k + 1];
+            }
+            buf[whole] = '.';
+            n = nd + 1;
+        } else {
+            n = digit_off + nd;
+        }
+    }
+
+    buf[n] = '\0';
+    return n + sign;
+}
+
+#endif /* AVM_FLOAT_USE_LIBC */
+
+#endif /* FLOAT_UTILS_ENABLE_DOUBLE_API */
 
 /* ------------------------------------------------------------------ */
 /*  Public API                                                        */
@@ -536,7 +1033,11 @@ int double_write_to_ascii_buf(double value, float_format_t format, int precision
 
     switch (format) {
         case FloatFormatShort:
-            return dtoa_grisu3(value, buf);
+#ifdef AVM_FLOAT_USE_LIBC
+            return dtoa_short_snprintf(value, buf);
+#else
+            return dtoa_uscale(value, buf);
+#endif
 
         case FloatFormatScientific:
             ret = unlocalized_snprintf(

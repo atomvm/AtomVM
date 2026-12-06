@@ -233,6 +233,11 @@ jobs:
       run: |
         ./tests/test-enif
 
+    - name: "Test: test-float_utils"
+      working-directory: build
+      run: |
+        ./tests/test-float_utils
+
     - name: "Test: test-heap"
       working-directory: build
       run: |
