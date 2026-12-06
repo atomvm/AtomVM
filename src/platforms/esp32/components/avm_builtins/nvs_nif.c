@@ -23,6 +23,7 @@
 
 #include <atom.h>
 #include <defaultatoms.h>
+#include <esp_log.h>
 #include <interop.h>
 #include <memory.h>
 #include <nifs.h>
@@ -32,16 +33,21 @@
 #include <term.h>
 
 #include "esp32_sys.h"
+#include "platform_defaultatoms.h"
 
 //#define ENABLE_TRACE
 #include "trace.h"
 
 #define MAX_NVS_KEY_SIZE 15
 
+#define TAG "atomvm_nvs"
+
 static void nvs_nif_init(GlobalContext *global);
 static const struct Nif *nvs_nif_get_nif(const char *nifname);
 
 static int write_atom_c_string(Context *ctx, char *buf, size_t bufsize, term t);
+
+static term make_error_tuple(Context *ctx, term action, esp_err_t err);
 
 static term nif_esp_nvs_fetch_binary(Context *ctx, int argc, term argv[])
 {
@@ -153,15 +159,20 @@ static term nif_esp_nvs_put_binary(Context *ctx, int argc, term argv[])
     }
 
     err = nvs_set_blob(nvs, key, term_binary_data(binary), size);
-    nvs_close(nvs);
-    switch (err) {
-        case ESP_OK:
-            TRACE("Wrote blob to NVS. namespace '%s' key '%s' size: %i\n", namespace, key, size);
-            return OK_ATOM;
-        default:
-            fprintf(stderr, "Unable to set NVS blob. namespace='%s' key='%s' size=%i err=%i\n", namespace, key, size, err);
-            RAISE_ERROR(term_from_int(err));
+    if (UNLIKELY(err != ESP_OK)) {
+        ESP_LOGD(TAG, "Unable to set NVS blob. namespace='%s' key='%s' size=%i err=%i", namespace, key, size, err);
+        nvs_close(nvs);
+        return make_error_tuple(ctx, WRITE_ATOM, err);
     }
+    err = nvs_commit(nvs);
+    if (UNLIKELY(err != ESP_OK)) {
+        ESP_LOGD(TAG, "Unable to commit NVS. namespace='%s' key='%s' err=%i", namespace, key, err);
+        nvs_close(nvs);
+        return make_error_tuple(ctx, FLUSH_ATOM, err);
+    }
+    nvs_close(nvs);
+    TRACE("Wrote blob to NVS. namespace '%s' key '%s' size: %i\n", namespace, key, size);
+    return OK_ATOM;
 }
 
 static term nif_esp_nvs_erase_key(Context *ctx, int argc, term argv[])
@@ -190,18 +201,24 @@ static term nif_esp_nvs_erase_key(Context *ctx, int argc, term argv[])
     }
 
     err = nvs_erase_key(nvs, key);
-    nvs_close(nvs);
-    switch (err) {
-        case ESP_OK:
-            TRACE("Erased key. namespace '%s' key '%s'\n", namespace, key);
-            return OK_ATOM;
-        case ESP_ERR_NVS_NOT_FOUND:
-            TRACE("No such entry -- ok.  namespace='%s' key='%s'\n", namespace, key);
-            return OK_ATOM;
-        default:
-            fprintf(stderr, "Unable to erase key. namespace='%s' key='%s' err=%i\n", namespace, key, err);
-            RAISE_ERROR(term_from_int(err));
+    if (UNLIKELY(err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)) {
+        ESP_LOGD(TAG, "Unable to erase key. namespace='%s' key='%s' err=%i", namespace, key, err);
+        nvs_close(nvs);
+        return make_error_tuple(ctx, WRITE_ATOM, err);
     }
+    if (err == ESP_OK) {
+        err = nvs_commit(nvs);
+        if (UNLIKELY(err != ESP_OK)) {
+            ESP_LOGD(TAG, "Unable to commit NVS. namespace='%s' key='%s' err=%i", namespace, key, err);
+            nvs_close(nvs);
+            return make_error_tuple(ctx, FLUSH_ATOM, err);
+        }
+        TRACE("Erased key. namespace '%s' key '%s'\n", namespace, key);
+    } else {
+        TRACE("No such entry -- ok.  namespace='%s' key='%s'\n", namespace, key);
+    }
+    nvs_close(nvs);
+    return OK_ATOM;
 }
 
 static term nif_esp_nvs_erase_all(Context *ctx, int argc, term argv[])
@@ -225,15 +242,20 @@ static term nif_esp_nvs_erase_all(Context *ctx, int argc, term argv[])
     }
 
     err = nvs_erase_all(nvs);
-    nvs_close(nvs);
-    switch (err) {
-        case ESP_OK:
-            TRACE("Erased all. namespace '%s'\n", namespace);
-            return OK_ATOM;
-        default:
-            fprintf(stderr, "Unable to erase all. namespace='%s' err=%i\n", namespace, err);
-            RAISE_ERROR(term_from_int(err));
+    if (UNLIKELY(err != ESP_OK)) {
+        ESP_LOGD(TAG, "Unable to erase all. namespace='%s' err=%i", namespace, err);
+        nvs_close(nvs);
+        return make_error_tuple(ctx, WRITE_ATOM, err);
     }
+    err = nvs_commit(nvs);
+    if (UNLIKELY(err != ESP_OK)) {
+        ESP_LOGD(TAG, "Unable to commit NVS. namespace='%s' err=%i", namespace, err);
+        nvs_close(nvs);
+        return make_error_tuple(ctx, FLUSH_ATOM, err);
+    }
+    nvs_close(nvs);
+    TRACE("Erased all. namespace '%s'\n", namespace);
+    return OK_ATOM;
 }
 
 static term nif_esp_nvs_reformat(Context *ctx, int argc, term argv[])
@@ -331,6 +353,20 @@ static int write_atom_c_string(Context *ctx, char *buf, size_t bufsize, term t)
     memcpy(buf, t_atom_data, t_atom_len);
     buf[t_atom_len] = 0;
     return 0;
+}
+
+static term make_error_tuple(Context *ctx, term action, esp_err_t err)
+{
+    if (UNLIKELY(memory_ensure_free(ctx, 2 * TUPLE_SIZE(2)) != MEMORY_GC_OK)) {
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+    }
+    term action_error_tuple = term_alloc_tuple(2, &ctx->heap);
+    term_put_tuple_element(action_error_tuple, 0, action);
+    term_put_tuple_element(action_error_tuple, 1, esp_err_to_term(ctx->global, err));
+    term error_tuple = term_alloc_tuple(2, &ctx->heap);
+    term_put_tuple_element(error_tuple, 0, ERROR_ATOM);
+    term_put_tuple_element(error_tuple, 1, action_error_tuple);
+    return error_tuple;
 }
 
 REGISTER_NIF_COLLECTION(nvs, nvs_nif_init, NULL, nvs_nif_get_nif)

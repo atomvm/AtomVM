@@ -47,13 +47,63 @@ start_dev_mode() ->
 
 erase_net_config() ->
     io:format("Erasing net config.~n"),
-    esp:nvs_erase_key(atomvm, sta_ssid),
-    esp:nvs_erase_key(atomvm, sta_psk).
+    case esp:nvs_erase_key(atomvm, sta_ssid) of
+        ok ->
+            case esp:nvs_erase_key(atomvm, sta_psk) of
+                ok -> ok;
+                Error -> report_nvs_error(erase, Error)
+            end;
+        Error ->
+            report_nvs_error(erase, Error)
+    end.
 
 save_net_config(SSID, Pass) ->
     io:format("Saving config: SSID: ~p Pass: ~p.~n", [SSID, Pass]),
-    esp:nvs_set_binary(atomvm, sta_ssid, erlang:list_to_binary(SSID)),
-    esp:nvs_set_binary(atomvm, sta_psk, erlang:list_to_binary(Pass)).
+    case esp:nvs_set_binary(atomvm, sta_ssid, erlang:list_to_binary(SSID)) of
+        ok ->
+            case esp:nvs_set_binary(atomvm, sta_psk, erlang:list_to_binary(Pass)) of
+                ok -> ok;
+                Error -> report_nvs_error(save, Error)
+            end;
+        Error ->
+            report_nvs_error(save, Error)
+    end.
+
+report_nvs_error(_Operation, {error, {flush, Reason}}) ->
+    io:format(
+        "Warning: NVS commit failed (~p), changes may not persist after reboot.~n",
+        [Reason]
+    ),
+    {error, {flush, Reason}};
+report_nvs_error(erase, {error, {write, Reason}}) ->
+    io:format("NVS erase failed (~p); network settings may be partially erased.~n", [Reason]),
+    {error, {write, Reason}};
+report_nvs_error(save, {error, {write, Reason}}) ->
+    io:format(
+        "NVS write failed (~p), the change may not have been applied to NVS "
+        "and may not persist after reboot.~n",
+        [Reason]
+    ),
+    {error, {write, Reason}}.
+
+save_error_body({error, {write, Reason}}) ->
+    erlang:iolist_to_binary(
+        io_lib:format(
+            "<html><body><h1>Could not save the Wi-Fi configuration</h1>"
+            "<p>NVS write failed (~p); the configuration may be partially saved.</p>"
+            "</body></html>",
+            [Reason]
+        )
+    );
+save_error_body({error, {flush, Reason}}) ->
+    erlang:iolist_to_binary(
+        io_lib:format(
+            "<html><body><h1>Wi-Fi configuration may not persist</h1>"
+            "<p>NVS commit failed (~p); the configuration was written but may not "
+            "survive a restart.</p></body></html>",
+            [Reason]
+        )
+    ).
 
 get_net_config() ->
     case esp:nvs_get_binary(atomvm, sta_ssid) of
@@ -295,18 +345,21 @@ handle_req("POST", [], Conn) ->
 
     SSID = proplists:get_value("ssid", Params),
     Pass = proplists:get_value("pass", Params),
-    save_net_config(SSID, Pass),
-
-    Body =
-        <<
-            "<html>\n"
-            "   <body>\n"
-            "       <h1>Configuration</h1>\n"
-            "       <p>Configured, restart device to apply wifi configuration.</p>\n"
-            "   </body>\n"
-            "</html>"
-        >>,
-    http_server:reply(200, Body, Conn);
+    case save_net_config(SSID, Pass) of
+        ok ->
+            Body =
+                <<
+                    "<html>\n"
+                    "   <body>\n"
+                    "       <h1>Configuration</h1>\n"
+                    "       <p>Configured, restart device to apply wifi configuration.</p>\n"
+                    "   </body>\n"
+                    "</html>"
+                >>,
+            http_server:reply(200, Body, Conn);
+        Error ->
+            http_server:reply(500, save_error_body(Error), Conn)
+    end;
 handle_req(Method, Path, Conn) ->
     erlang:display(Conn),
     erlang:display({Method, Path}),
