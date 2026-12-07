@@ -387,10 +387,12 @@ static bool globalcontext_get_process_trylock(GlobalContext *glb, int32_t proces
 
         if (p->process_id == process_id) {
             *output = p;
-            break;
+            return true;
         }
     }
 
+    synclist_unlock(&glb->processes_table);
+    *output = NULL;
     return true;
 }
 #endif
