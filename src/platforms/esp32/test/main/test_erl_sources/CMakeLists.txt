@@ -119,6 +119,7 @@ compile_erlang(test_no_line_info_stacktrace)
 compile_erlang(test_nvs)
 compile_erlang(test_rtc_slow)
 compile_erlang(test_select)
+compile_erlang(test_select_dead_process)
 compile_erlang(test_socket)
 compile_erlang(test_spi)
 if(CONFIG_MBEDTLS_SSL_PROTO_TLS1_3)
@@ -132,6 +133,7 @@ compile_erlang(test_twdt)
 compile_erlang(test_tz)
 compile_erlang(test_deep_sleep_hold)
 compile_erlang(test_wifi_scan)
+compile_erlang(test_wifi_scan_dead_process)
 
 set(erlang_test_beams
     test_jit_compile.beam
@@ -158,6 +160,7 @@ set(erlang_test_beams
     test_nvs.beam
     test_rtc_slow.beam
     test_select.beam
+    test_select_dead_process.beam
     test_socket.beam
     test_spi.beam
     test_ssl.beam
@@ -167,6 +170,7 @@ set(erlang_test_beams
     test_tz.beam
     test_deep_sleep_hold.beam
     test_wifi_scan.beam
+    test_wifi_scan_dead_process.beam
 )
 
 if(NOT AVM_DISABLE_JIT)
