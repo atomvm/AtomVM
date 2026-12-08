@@ -34,6 +34,7 @@
     {active, boolean()}
     | {buffer, pos_integer()}
     | {timeout, timeout()}
+    | {reuseaddr, boolean()}
     | list
     | binary
     | {binary, boolean()}.
@@ -100,7 +101,7 @@ recv(Socket, Length, Timeout) ->
     {ok, ListeningSocket :: inet:socket()} | {error, Reason :: reason()}.
 listen(Port, Options) ->
     Socket = open_port({spawn, "socket"}, []),
-    Params = merge(Options, ?DEFAULT_PARAMS),
+    Params = merge(normalize_reuseaddr(Options), ?DEFAULT_PARAMS),
     InitParams = [
         {proto, tcp},
         {listen, true},
@@ -186,6 +187,26 @@ connect(DriverPid, Address, Port, Params) ->
     end.
 
 %% TODO implement this in lists
+
+%% @private
+%% As on OTP: the last {reuseaddr, Boolean} in the list wins and the driver
+%% sees it as the only occurrence; an invalid value or the bare reuseaddr
+%% option raises badarg.
+normalize_reuseaddr(Options) ->
+    normalize_reuseaddr(Options, undefined, []).
+
+normalize_reuseaddr([], undefined, Acc) ->
+    lists:reverse(Acc);
+normalize_reuseaddr([], Value, Acc) ->
+    [{reuseaddr, Value} | lists:reverse(Acc)];
+normalize_reuseaddr([{reuseaddr, Bool} | Rest], _Previous, Acc) when is_boolean(Bool) ->
+    normalize_reuseaddr(Rest, Bool, Acc);
+normalize_reuseaddr([reuseaddr | _Rest], _Previous, _Acc) ->
+    erlang:error(badarg);
+normalize_reuseaddr([{reuseaddr, _Invalid} | _Rest], _Previous, _Acc) ->
+    erlang:error(badarg);
+normalize_reuseaddr([Option | Rest], Previous, Acc) ->
+    normalize_reuseaddr(Rest, Previous, [Option | Acc]).
 
 %% @private
 merge(Config, Defaults) ->
