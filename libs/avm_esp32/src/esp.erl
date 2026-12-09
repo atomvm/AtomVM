@@ -445,7 +445,8 @@ nvs_get_binary(Namespace, Key, Default) when
 %% @deprecated Please use nvs_put_binary instead.
 %% @end
 %%-----------------------------------------------------------------------------
--spec nvs_set_binary(Key :: atom(), Value :: binary()) -> ok.
+-spec nvs_set_binary(Key :: atom(), Value :: binary()) ->
+    ok | {error, {write | flush, atom() | integer()}}.
 nvs_set_binary(Key, Value) when is_atom(Key) andalso is_binary(Value) ->
     nvs_set_binary(?ATOMVM_NVS_NS, Key, Value).
 
@@ -453,13 +454,18 @@ nvs_set_binary(Key, Value) when is_atom(Key) andalso is_binary(Value) ->
 %% @param   Namespace NVS namespace
 %% @param   Key NVS key
 %% @param   Value binary value
-%% @returns ok
+%% @returns ok, or {error, {write, Reason}} if the NVS write failed,
+%%          or {error, {flush, Reason}} if the commit failed. An error
+%%          does not imply that storage was left unchanged; a failed
+%%          commit does not confirm durability. Reason is an ESP error
+%%          atom or integer code.
 %% @doc     Set an binary value associated with a key.  If a value exists
 %%          for the specified key, it is over-written.
 %% @deprecated Please use nvs_put_binary instead.
 %% @end
 %%-----------------------------------------------------------------------------
--spec nvs_set_binary(Namespace :: atom(), Key :: atom(), Value :: binary()) -> ok.
+-spec nvs_set_binary(Namespace :: atom(), Key :: atom(), Value :: binary()) ->
+    ok | {error, {write | flush, atom() | integer()}}.
 nvs_set_binary(Namespace, Key, Value) when
     is_atom(Namespace) andalso is_atom(Key) andalso is_binary(Value)
 ->
@@ -469,12 +475,17 @@ nvs_set_binary(Namespace, Key, Value) when
 %% @param   Namespace NVS namespace
 %% @param   Key NVS key
 %% @param   Value binary value
-%% @returns ok
+%% @returns ok, or {error, {write, Reason}} if the NVS write failed,
+%%          or {error, {flush, Reason}} if the commit failed. An error
+%%          does not imply that storage was left unchanged; a failed
+%%          commit does not confirm durability. Reason is an ESP error
+%%          atom or integer code.
 %% @doc     Set an binary value associated with a key.  If a value exists
 %%          for the specified key, it is over-written.
 %% @end
 %%-----------------------------------------------------------------------------
--spec nvs_put_binary(Namespace :: atom(), Key :: atom(), Value :: binary()) -> ok.
+-spec nvs_put_binary(Namespace :: atom(), Key :: atom(), Value :: binary()) ->
+    ok | {error, {write | flush, atom() | integer()}}.
 nvs_put_binary(Namespace, Key, Value) when
     is_atom(Namespace) andalso is_atom(Key) andalso is_binary(Value)
 ->
@@ -482,24 +493,30 @@ nvs_put_binary(Namespace, Key, Value) when
 
 %%-----------------------------------------------------------------------------
 %% @param   Key NVS key
-%% @returns ok
+%% @returns See nvs_erase_key/2.
 %% @doc Equivalent to nvs_erase_key(?ATOMVM_NVS_NS, Key).
 %% @deprecated Please do not use this function.
 %% @end
 %%-----------------------------------------------------------------------------
--spec nvs_erase_key(Key :: atom()) -> ok.
+-spec nvs_erase_key(Key :: atom()) ->
+    ok | {error, {write | flush, atom() | integer()}}.
 nvs_erase_key(Key) when is_atom(Key) ->
     esp:nvs_erase_key(?ATOMVM_NVS_NS, Key).
 
 %%-----------------------------------------------------------------------------
 %% @param   Namespace NVS namespace
 %% @param   Key NVS key
-%% @returns ok
+%% @returns ok, or {error, {write, Reason}} if the NVS erase failed,
+%%          or {error, {flush, Reason}} if the commit failed. An error
+%%          does not imply that storage was left unchanged; a failed
+%%          commit does not confirm durability. Reason is an ESP error
+%%          atom or integer code.
 %% @doc     Erase the value associated with a key.  If a value does not exist
 %%          for the specified key, no action is performed.
 %% @end
 %%-----------------------------------------------------------------------------
--spec nvs_erase_key(Namespace :: atom(), Key :: atom()) -> ok.
+-spec nvs_erase_key(Namespace :: atom(), Key :: atom()) ->
+    ok | {error, {write | flush, atom() | integer()}}.
 nvs_erase_key(Namespace, Key) when is_atom(Namespace) andalso is_atom(Key) ->
     erlang:nif_error(undefined).
 
@@ -508,17 +525,22 @@ nvs_erase_key(Namespace, Key) when is_atom(Namespace) andalso is_atom(Key) ->
 %% @deprecated Please do not use this function.
 %% @end
 %%-----------------------------------------------------------------------------
--spec nvs_erase_all() -> ok.
+-spec nvs_erase_all() -> ok | {error, {write | flush, atom() | integer()}}.
 nvs_erase_all() ->
     esp:nvs_erase_all(?ATOMVM_NVS_NS).
 
 %%-----------------------------------------------------------------------------
 %% @param   Namespace NVS namespace
-%% @returns ok
+%% @returns ok, or {error, {write, Reason}} if the NVS erase failed,
+%%          or {error, {flush, Reason}} if the commit failed. An error
+%%          does not imply that storage was left unchanged; a failed
+%%          commit does not confirm durability. Reason is an ESP error
+%%          atom or integer code.
 %% @doc     Erase all values in the specified namespace.
 %% @end
 %%-----------------------------------------------------------------------------
--spec nvs_erase_all(Namespace :: atom()) -> ok.
+-spec nvs_erase_all(Namespace :: atom()) ->
+    ok | {error, {write | flush, atom() | integer()}}.
 nvs_erase_all(Namespace) when is_atom(Namespace) ->
     erlang:nif_error(undefined).
 
