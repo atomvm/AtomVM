@@ -2525,6 +2525,14 @@ defmodule AtomVM.UnifiedDocs do
         text-decoration-style: solid;
       }
 
+      body.dark .content-inner img[src$="AtomVM-logo.png"] {
+        background-color: #a1e39a;
+        padding: 16px 24px;
+        border-radius: 10px;
+        box-sizing: border-box;
+        display: block;
+      }
+
       .autocomplete-results a.press-return {
         color: inherit;
         text-decoration: none;

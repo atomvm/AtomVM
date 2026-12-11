@@ -270,6 +270,12 @@ defmodule AtomVM.UnifiedDocsTest do
       refute css =~ "<style>"
       refute css =~ "<meta "
     end
+
+    test "gives AtomVM-logo.png a PCB green background in dark mode" do
+      css = UnifiedDocs.sidebar_css()
+      assert css =~ ~s(body.dark .content-inner img[src$="AtomVM-logo.png"])
+      assert css =~ "background-color: #a1e39a;"
+    end
   end
 
   describe "extract_section_keywords/2" do
