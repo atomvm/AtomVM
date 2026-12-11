@@ -368,7 +368,8 @@ defmodule AtomVM.UnifiedDocs do
       source_ref: source_ref,
       source_url_pattern: source_url_pattern_fn,
       homepage_url: "https://atomvm.org",
-      logo: Path.join(staged_static, "AVM-alt.png"),
+      logo: Path.join(staged_static, "logo-mark.svg"),
+      favicon: Path.join(staged_static, "logo-mark.svg"),
       assets: %{
         staged_static => "_static",
         Path.join(repo_dir, "doc/assets") => "doc/assets",
