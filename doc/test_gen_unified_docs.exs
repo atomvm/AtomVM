@@ -175,11 +175,37 @@ defmodule AtomVM.UnifiedDocsTest do
   end
 
   describe "strip_prefixes/2" do
-    test "strips Erlang prefixes and namespaces Elixir collision modules" do
-      prefixes = ["avm_eavmlib__", "avm_estdlib__", "AvmEx__"]
+    test "strips Erlang prefixes and namespaces Elixir and platform collision modules" do
+      prefixes = [
+        "avm_eavmlib__",
+        "avm_estdlib__",
+        "avm_esp32__",
+        "avm_rp2__",
+        "avm_stm32__",
+        "avm_unix__",
+        "AvmEx__"
+      ]
+
       assert UnifiedDocs.strip_prefixes("avm_eavmlib__gpio_hal.html", prefixes) == "gpio_hal.html"
       assert UnifiedDocs.strip_prefixes("AvmEx__IO.html", prefixes) == "elixir-IO.html"
       assert UnifiedDocs.strip_prefixes("AvmEx__GPIO.xhtml", prefixes) == "elixir-GPIO.xhtml"
+      assert UnifiedDocs.strip_prefixes("avm_esp32__gpio.html", prefixes) == "esp32-gpio.html"
+      assert UnifiedDocs.strip_prefixes("avm_rp2__i2c.html", prefixes) == "rp2-i2c.html"
+      assert UnifiedDocs.strip_prefixes("avm_stm32__spi.xhtml", prefixes) == "stm32-spi.xhtml"
+      assert UnifiedDocs.strip_prefixes("avm_unix__uart.md", prefixes) == "unix-uart.md"
+      assert UnifiedDocs.strip_prefixes("avm_rp2__pico.html", prefixes) == "pico.html"
+      assert UnifiedDocs.strip_prefixes("libs/avm_rp2/src/avm_rp2__gpio.erl", prefixes) == "libs/avm_rp2/src/gpio.erl"
+    end
+  end
+
+  describe "platform_module_id/2" do
+    test "assigns platform prefixes only to shared peripheral modules" do
+      assert UnifiedDocs.platform_module_id("avm_esp32", "gpio") == "esp32-gpio"
+      assert UnifiedDocs.platform_module_id("avm_rp2", "i2c") == "rp2-i2c"
+      assert UnifiedDocs.platform_module_id("avm_stm32", "spi") == "stm32-spi"
+      assert UnifiedDocs.platform_module_id("avm_unix", "uart") == "unix-uart"
+      assert UnifiedDocs.platform_module_id("avm_rp2", "pico") == nil
+      assert UnifiedDocs.platform_module_id("avm_esp32", "espnow") == nil
     end
   end
 
