@@ -345,6 +345,7 @@ defmodule AtomVM.UnifiedDocs do
 
     staged_static = prepare_static_assets(repo_dir, stage_dir, flags)
     source_url_pattern_fn = build_source_url_pattern(repo_dir, stage_dir, source_ref)
+    custom_assets = custom_html_assets()
 
     base_opts = [
       source_url: "https://github.com/atomvm/AtomVM",
@@ -362,8 +363,8 @@ defmodule AtomVM.UnifiedDocs do
       groups_for_modules: Enum.map(@group_order, &{&1, ~r/(?!)/}),
       apps: Enum.map(@erlang_libs, fn {lib, _, _} -> String.to_atom(lib) end) ++ [:exavmlib],
       api_reference: true,
-      before_closing_head_tag: %{html: sidebar_css()},
-      before_closing_body_tag: %{html: sidebar_js()},
+      before_closing_head_tag: %{html: custom_assets.head_html},
+      before_closing_body_tag: %{html: custom_assets.body_html},
       output: out_dir,
       formatters: ["html", "markdown", "epub"]
     ]
@@ -453,6 +454,11 @@ defmodule AtomVM.UnifiedDocs do
 
       IO.puts("Stripping temporary prefixes from #{out_dir}...")
       strip_prefixes_in_dir(out_dir, all_prefixes)
+
+      write_custom_html_assets(out_dir, custom_assets)
+
+      IO.puts("Enriching search index in #{out_dir}...")
+      enrich_search_assets(out_dir)
     end)
 
     IO.puts("Unified documentation generated in #{out_dir}")
@@ -2069,12 +2075,292 @@ defmodule AtomVM.UnifiedDocs do
     |> then(fn s -> Enum.reduce(prefixes, s, &String.replace(&2, &1, "")) end)
   end
 
+  ## Search enrichment (sidebar_items extra sections/keywords + search.html host)
+
+  @search_stopwords MapSet.new(~w(
+    all also and any are arg args atom back boolean but can com data default doc docs
+    each error example examples false file files for from function functions get http
+    https html into line list map mode module modules name nil not note notes ok one
+    option options org param params pid port ref result results return returns see set
+    state string term terms that the this true tuple two type types use used using
+    value values warning when where which while will with www
+  ))
+
+  @doc false
+  def enrich_search_assets(out_dir) do
+    sidebar_path =
+      case Path.wildcard(Path.join(out_dir, "dist/sidebar_items-*.js")) do
+        [path] -> path
+        other -> Mix.raise("Expected single dist/sidebar_items-*.js in #{out_dir}, found: #{inspect(other)}")
+      end
+
+    search_data_path =
+      case Path.wildcard(Path.join(out_dir, "dist/search_data-*.js")) do
+        [path] -> path
+        other -> Mix.raise("Expected single dist/search_data-*.js in #{out_dir}, found: #{inspect(other)}")
+      end
+
+    search_html_path = Path.join(out_dir, "search.html")
+
+    unless File.regular?(search_html_path) do
+      Mix.raise("Missing expected search page: #{search_html_path}")
+    end
+
+    sidebar_nodes =
+      sidebar_path
+      |> File.read!()
+      |> decode_js_assignment!("sidebarNodes=")
+
+    search_data =
+      search_data_path
+      |> File.read!()
+      |> decode_js_assignment!("searchData=")
+
+    enriched_sidebar = enrich_sidebar_nodes(sidebar_nodes, search_data)
+    File.write!(sidebar_path, "sidebarNodes=" <> IO.iodata_to_binary(:json.encode(enriched_sidebar)))
+
+    patched_search_html =
+      search_html_path
+      |> File.read!()
+      |> patch_search_html()
+
+    File.write!(search_html_path, patched_search_html)
+    :ok
+  end
+
+  defp decode_js_assignment!(content, prefix) do
+    unless String.starts_with?(content, prefix) do
+      Mix.raise("Expected JS assignment starting with #{inspect(prefix)}")
+    end
+
+    content
+    |> String.replace_prefix(prefix, "")
+    |> String.trim_trailing()
+    |> String.trim_trailing(";")
+    |> :json.decode()
+  end
+
+  @doc false
+  def enrich_sidebar_nodes(sidebar_nodes, search_data) when is_map(sidebar_nodes) and is_map(search_data) do
+    items_by_page =
+      search_data
+      |> Map.get("items", [])
+      |> Enum.filter(&(Map.get(&1, "type") == "extras"))
+      |> Enum.group_by(fn item ->
+        item
+        |> Map.get("ref", "")
+        |> String.split("#", parts: 2)
+        |> hd()
+      end)
+
+    extras = Map.get(sidebar_nodes, "extras", [])
+
+    enriched_extras =
+      Enum.map(extras, fn extra ->
+        id = Map.fetch!(extra, "id")
+        title = Map.get(extra, "title", id)
+        page = URI.encode(id) <> ".html"
+        page_items = Map.get(items_by_page, page, [])
+        suffix = " - " <> title
+
+        from_search =
+          Enum.map(page_items, fn item ->
+            ref = Map.get(item, "ref", "")
+
+            anchor =
+              case String.split(ref, "#", parts: 2) do
+                [_, frag] -> frag
+                _ -> ""
+              end
+
+            sec_title =
+              if anchor == "" do
+                ""
+              else
+                raw_title = Map.get(item, "title", "")
+
+                if String.ends_with?(raw_title, suffix) do
+                  String.replace_suffix(raw_title, suffix, "")
+                else
+                  raw_title
+                end
+              end
+
+            kw = extract_section_keywords(Map.get(item, "doc", ""), sec_title <> " " <> title)
+            %{"id" => sec_title, "anchor" => anchor, "kw" => kw}
+          end)
+
+        seen_anchors = MapSet.new(from_search, & &1["anchor"])
+
+        extra_headers =
+          extra
+          |> Map.get("headers", [])
+          |> Enum.reject(fn hdr -> MapSet.member?(seen_anchors, Map.get(hdr, "anchor", "")) end)
+          |> Enum.map(fn hdr ->
+            %{"id" => Map.get(hdr, "id", ""), "anchor" => Map.get(hdr, "anchor", ""), "kw" => ""}
+          end)
+
+        Map.put(extra, "avmSections", from_search ++ extra_headers)
+      end)
+
+    Map.put(sidebar_nodes, "extras", enriched_extras)
+  end
+
+  @doc false
+  def patch_search_html(html) when is_binary(html) do
+    pattern =
+      ~r/<div id="search">\s*<h1>\s*<span><\/span>\s*<\/h1>\s*<div class="loading">(?:<div><\/div>)*<\/div>\s*<\/div>\s*<script src="(dist\/search_data-[^"]+\.js)"><\/script>/s
+
+    unless Regex.match?(pattern, html) do
+      Mix.raise("Unexpected search.html markup: missing #search container or search_data script")
+    end
+
+    Regex.replace(pattern, html, fn _full, src ->
+      """
+      <div id="avm-search" class="avm-search" data-search-data-src="#{src}">
+        <h1><span></span></h1>
+        <div class="loading"><div></div><div></div><div></div><div></div></div>
+      </div>
+      <div id="search" hidden aria-hidden="true"></div>
+      <script src="#{src}"></script>
+      <script>if (window.searchData) { window.__avmSearchData = window.searchData; window.searchData = { items: [] }; }</script>\
+      """
+    end, global: false)
+  end
+
+  @doc false
+  def extract_section_keywords(doc, exclude_text \\ "") when is_binary(doc) do
+    without_fenced = Regex.replace(~r/```[\s\S]*?```|~~~[\s\S]*?~~~/, doc, " ")
+    without_links = Regex.replace(~r/\[([^\]]+)\]\([^)]*\)/, without_fenced, "\\1")
+
+    inline_codes =
+      ~r/`([^`\n]+)`/
+      |> Regex.scan(without_links, capture: :all_but_first)
+      |> List.flatten()
+
+    code_tokens =
+      Enum.flat_map(inline_codes, fn span ->
+        coarse = String.split(span, ~r/[\s()\[\]{},;"'<>|&+!=]+/, trim: true)
+
+        fine =
+          Enum.flat_map(coarse, fn tok ->
+            [tok | String.split(tok, ~r/[:.\/]/, trim: true)]
+          end)
+
+        Enum.map(fine, &Regex.replace(~r/\/\d+$/, &1, ""))
+      end)
+
+    prose = Regex.replace(~r/`[^`\n]+`/, without_links, " ")
+
+    hyphen_tokens =
+      ~r/\b[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+\b/
+      |> Regex.scan(prose)
+      |> List.flatten()
+
+    snake_tokens =
+      ~r/\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b/
+      |> Regex.scan(prose)
+      |> List.flatten()
+
+    tech_tokens =
+      ~r/\b(?:[A-Z0-9]{2,}|[A-Z]+[a-z]+[A-Z][A-Za-z0-9]*|[a-z]+\d+[A-Za-z0-9]*)\b/
+      |> Regex.scan(prose)
+      |> List.flatten()
+
+    excluded_compact = compact_keyword(exclude_text)
+
+    {_seen, selected_rev} =
+      (code_tokens ++ hyphen_tokens ++ snake_tokens ++ tech_tokens)
+      |> Enum.reduce({MapSet.new(), []}, fn raw_tok, {seen, acc} ->
+        tok =
+          raw_tok
+          |> String.trim()
+          |> String.replace(~r/^[^A-Za-z0-9_]+|[^A-Za-z0-9_]+$/, "")
+
+        compact = compact_keyword(tok)
+
+        cond do
+          byte_size(compact) < 2 ->
+            {seen, acc}
+
+          byte_size(tok) > 48 ->
+            {seen, acc}
+
+          Regex.match?(~r/^\d+$/, compact) ->
+            {seen, acc}
+
+          MapSet.member?(@search_stopwords, String.downcase(tok)) ->
+            {seen, acc}
+
+          MapSet.member?(@search_stopwords, compact) ->
+            {seen, acc}
+
+          excluded_compact != "" and String.contains?(excluded_compact, compact) ->
+            {seen, acc}
+
+          MapSet.member?(seen, compact) ->
+            {seen, acc}
+
+          length(acc) >= 28 ->
+            {seen, acc}
+
+          true ->
+            {MapSet.put(seen, compact), [tok | acc]}
+        end
+      end)
+
+    selected_rev
+    |> Enum.reverse()
+    |> Enum.join(" ")
+  end
+
+  defp compact_keyword(str) do
+    str
+    |> String.downcase()
+    |> String.replace(~r/[-_.\/:\s]+/, "")
+  end
+
   ## Custom HTML sidebar navigation (GUIDES | ERLANG | ELIXIR | C + foldable groups)
+
+  @doc false
+  def custom_html_assets do
+    css_content = sidebar_css()
+    js_content = sidebar_js() <> "\n" <> search_js()
+    css_hash = content_digest8(css_content)
+    js_hash = content_digest8(js_content)
+    css_rel = "dist/avm-docs-#{css_hash}.css"
+    js_rel = "dist/avm-docs-#{js_hash}.js"
+
+    %{
+      css_rel: css_rel,
+      js_rel: js_rel,
+      css_content: css_content,
+      js_content: js_content,
+      head_html:
+        ~s(<meta name="exdoc:autocomplete" content="off">\n) <>
+          ~s(<link rel="stylesheet" href="#{css_rel}" />\n),
+      body_html: ~s(<script src="#{js_rel}"></script>\n)
+    }
+  end
+
+  defp content_digest8(content) do
+    :crypto.hash(:sha256, content)
+    |> Base.encode16(case: :upper)
+    |> binary_part(0, 8)
+  end
+
+  defp write_custom_html_assets(out_dir, custom_assets) do
+    css_path = Path.join(out_dir, custom_assets.css_rel)
+    js_path = Path.join(out_dir, custom_assets.js_rel)
+    File.mkdir_p!(Path.dirname(css_path))
+    File.write!(css_path, custom_assets.css_content)
+    File.write!(js_path, custom_assets.js_content)
+    :ok
+  end
 
   @doc false
   def sidebar_css do
     ~S"""
-    <style>
       #sidebar .sidebar-list-nav button {
         padding: 4px 10px;
       }
@@ -2192,13 +2478,184 @@ defmodule AtomVM.UnifiedDocs do
       h1.signature code.makeup a.avm-type-link:hover {
         text-decoration-style: solid;
       }
-    </style>
+
+      .autocomplete-results a.press-return {
+        color: inherit;
+        text-decoration: none;
+        cursor: pointer;
+      }
+
+      .autocomplete-results a.press-return:hover {
+        text-decoration: underline;
+      }
+
+      .autocomplete-suggestion .label.avm-label-guide {
+        border: 1px solid var(--main);
+        opacity: 0.85;
+      }
+
+      .autocomplete-suggestion .label.avm-label-lang {
+        opacity: 0.75;
+      }
+
+      .autocomplete-suggestion .label.avm-label-internal {
+        opacity: 0.45;
+      }
+
+      .page-search #avm-search {
+        min-height: 200px;
+        position: relative;
+      }
+
+      .page-search #avm-search .loading {
+        height: 64px;
+        width: 64px;
+        position: absolute;
+        top: 50%;
+        left: calc(50% - 32px);
+      }
+
+      .page-search #avm-search .loading div {
+        box-sizing: border-box;
+        display: block;
+        position: absolute;
+        width: 51px;
+        height: 51px;
+        margin: 6px;
+        border: 6px solid var(--cold-gray);
+        border-radius: 50%;
+        animation: loading 1.2s cubic-bezier(0.5, 0, 0.5, 1) infinite;
+        border-color: var(--cold-gray) transparent transparent transparent;
+      }
+
+      .page-search #avm-search .loading div:nth-child(1) { animation-delay: -0.45s; }
+      .page-search #avm-search .loading div:nth-child(2) { animation-delay: -0.3s; }
+      .page-search #avm-search .loading div:nth-child(3) { animation-delay: -0.15s; }
+
+      .page-search #avm-search .avm-search-meta {
+        margin: 0.25em 0 1em;
+        opacity: 0.75;
+        font-size: 0.95em;
+      }
+
+      .page-search #avm-search .avm-search-filters {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 1em 0 1.5em;
+      }
+
+      .page-search #avm-search .avm-filter-pill {
+        appearance: none;
+        border: 1px solid var(--search-bar-border);
+        background: transparent;
+        color: var(--text-body);
+        border-radius: 999px;
+        padding: 4px 12px;
+        font-size: 0.85em;
+        cursor: pointer;
+        transition: var(--transition-colors);
+      }
+
+      .page-search #avm-search .avm-filter-pill:hover:not(:disabled) {
+        border-color: var(--main);
+        color: var(--main);
+      }
+
+      .page-search #avm-search .avm-filter-pill[aria-pressed="true"] {
+        background-color: var(--main);
+        border-color: var(--main);
+        color: #fff;
+      }
+
+      .page-search #avm-search .avm-filter-pill.avm-filter-empty {
+        opacity: 0.45;
+      }
+
+      .page-search #avm-search .result {
+        margin: 1.75em 0;
+      }
+
+      .page-search #avm-search .result p {
+        margin: 0.35em 0 0;
+      }
+
+      .page-search #avm-search .result-id {
+        font-size: 1.3em;
+        margin: 0;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 8px;
+      }
+
+      .page-search #avm-search .result-id a {
+        text-decoration: none;
+        color: var(--text-headers);
+        transition: var(--transition-colors);
+      }
+
+      .page-search #avm-search .result-id a:is(:visited, :active) {
+        color: var(--text-headers);
+      }
+
+      .page-search #avm-search .result-id a:is(:hover, :focus) {
+        color: var(--main);
+      }
+
+      .page-search #avm-search .result-id small {
+        font-weight: normal;
+        opacity: 0.75;
+      }
+
+      .page-search #avm-search .avm-result-badges {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        vertical-align: middle;
+      }
+
+      .page-search #avm-search .avm-result-badge {
+        background-color: var(--autocomplete-label-back);
+        color: var(--autocomplete-label-font);
+        padding: 2px 7px;
+        border-radius: 4px;
+        font-size: 0.65rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.02em;
+      }
+
+      .page-search #avm-search .avm-result-badge.avm-badge-guide {
+        border: 1px solid var(--main);
+      }
+
+      .page-search #avm-search :is(.result-id, .result-elem) em {
+        font-style: normal;
+        color: var(--main);
+        font-weight: 600;
+      }
+
+      .page-search #avm-search .avm-show-more {
+        margin-top: 1.5em;
+        padding: 8px 16px;
+        border: 1px solid var(--search-bar-border);
+        border-radius: var(--border-radius-base);
+        background: transparent;
+        color: var(--text-headers);
+        cursor: pointer;
+        font-size: 0.9em;
+      }
+
+      .page-search #avm-search .avm-show-more:hover {
+        border-color: var(--main);
+        color: var(--main);
+      }
     """
   end
 
   defp sidebar_js do
     ~S"""
-    <script>
       (() => {
         if (window.__avmSidebarInit) return;
         window.__avmSidebarInit = true;
@@ -2538,7 +2995,1304 @@ defmodule AtomVM.UnifiedDocs do
         }
         enhanceSidebar();
       })();
-    </script>
+    """
+  end
+
+  @doc false
+  def search_js do
+    ~S"""
+      (() => {
+        if (window.__avmSearchInit) return;
+        window.__avmSearchInit = true;
+
+        const DEFAULT_LIMIT = 14;
+        const PAGE_RESULT_LIMIT = 50;
+
+        function escapeHtml(str) {
+          return String(str == null ? "" : str).replace(/[&<>"']/g, (ch) => {
+            switch (ch) {
+              case "&": return "&amp;";
+              case "<": return "&lt;";
+              case ">": return "&gt;";
+              case '"': return "&quot;";
+              case "'": return "&#39;";
+              default: return ch;
+            }
+          });
+        }
+
+        function escapeRegex(str) {
+          return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        }
+
+        function normCompact(str) {
+          return String(str || "").toLowerCase().replace(/[-_./:\s]+/g, "");
+        }
+
+        function splitQueryTerms(q) {
+          return String(q || "").trim().split(/\s+/).filter(Boolean);
+        }
+
+        function buildFlexRegex(term) {
+          const compact = normCompact(term);
+          if (compact.length >= 2 && compact.length <= 32) {
+            const pattern = Array.from(compact).map(escapeRegex).join("[-_./:\\s]*");
+            return new RegExp(pattern, "gi");
+          }
+          const raw = String(term || "").trim();
+          if (!raw) return null;
+          return new RegExp(escapeRegex(raw), "gi");
+        }
+
+        function highlightText(text, terms) {
+          const str = String(text == null ? "" : text);
+          const cleanTerms = (terms || [])
+            .map((t) => String(t || "").trim())
+            .filter(Boolean)
+            .sort((a, b) => b.length - a.length);
+
+          if (cleanTerms.length === 0 || !str) return escapeHtml(str);
+
+          const ranges = [];
+          for (const term of cleanTerms) {
+            const rx = buildFlexRegex(term);
+            if (!rx) continue;
+            rx.lastIndex = 0;
+            let match;
+            while ((match = rx.exec(str)) !== null) {
+              if (match[0].length === 0) {
+                rx.lastIndex += 1;
+                continue;
+              }
+              ranges.push([match.index, match.index + match[0].length]);
+            }
+          }
+
+          if (ranges.length === 0) return escapeHtml(str);
+
+          ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+          const merged = [ranges[0]];
+          for (let i = 1; i < ranges.length; i++) {
+            const prev = merged[merged.length - 1];
+            const cur = ranges[i];
+            if (cur[0] <= prev[1]) {
+              if (cur[1] > prev[1]) prev[1] = cur[1];
+            } else {
+              merged.push(cur);
+            }
+          }
+
+          let out = "";
+          let pos = 0;
+          for (const [start, end] of merged) {
+            if (start > pos) out += escapeHtml(str.slice(pos, start));
+            out += "<em>" + escapeHtml(str.slice(start, end)) + "</em>";
+            pos = end;
+          }
+          if (pos < str.length) out += escapeHtml(str.slice(pos));
+          return out;
+        }
+
+        function classifyModuleGroup(group) {
+          const g = String(group || "");
+          if (g === "exavmlib (Elixir)" || g === "exavmlib Exceptions") {
+            return { tab: "elixir", langLabel: "Elixir", libLabel: "exavmlib" };
+          }
+          if (g === "libAtomVM (C)") {
+            return { tab: "c", langLabel: "C", libLabel: "libAtomVM" };
+          }
+          if (g.endsWith(" (Erlang)")) {
+            return {
+              tab: "erlang",
+              langLabel: "Erlang",
+              libLabel: g.slice(0, -" (Erlang)".length)
+            };
+          }
+          return { tab: "erlang", langLabel: "Erlang", libLabel: g };
+        }
+
+        function childKeyInfo(key) {
+          switch (key) {
+            case "functions": return { label: "function", isInternal: false };
+            case "types": return { label: "type", isInternal: false };
+            case "callbacks": return { label: "callback", isInternal: false };
+            case "macros": return { label: "macro", isInternal: false };
+            case "enums": return { label: "enum", isInternal: false };
+            case "internal-functions": return { label: "internal function", isInternal: true };
+            case "internal-macros": return { label: "internal macro", isInternal: true };
+            case "internal-enums": return { label: "internal enum", isInternal: true };
+            default: {
+              const k = String(key || "function");
+              const isInternal = k.startsWith("internal-");
+              return { label: k.replace(/s$/, "").replace(/-/g, " "), isInternal };
+            }
+          }
+        }
+
+        function isProjectMetaExtra(extra) {
+          const g = String((extra && extra.group) || "");
+          return extra.id === "api-reference" || g === "Project Information" || g === "Project";
+        }
+
+        function buildSidebarMeta(sidebarNodes) {
+          const pages = new Map();
+          const refs = new Map();
+          const nodes = sidebarNodes || {};
+
+          for (const extra of nodes.extras || []) {
+            const page = `${encodeURI(extra.id)}.html`;
+            const isProjectMeta = isProjectMetaExtra(extra);
+            const badge = extra.id === "changelog" ? "Changelog" : (isProjectMeta ? "Project" : "Guide");
+            pages.set(page, {
+              tab: "guides",
+              group: extra.group || "",
+              isProjectMeta,
+              isInternal: false,
+              badges: [badge]
+            });
+          }
+
+          for (const mod of nodes.modules || []) {
+            const page = `${encodeURI(mod.id)}.html`;
+            const info = classifyModuleGroup(mod.group);
+            const badges = info.libLabel && info.libLabel !== info.langLabel
+              ? [info.langLabel, info.libLabel]
+              : [info.langLabel];
+            pages.set(page, {
+              tab: info.tab,
+              group: mod.group || "",
+              langLabel: info.langLabel,
+              libLabel: info.libLabel,
+              isProjectMeta: false,
+              isInternal: false,
+              badges
+            });
+
+            for (const ng of mod.nodeGroups || []) {
+              const childInfo = childKeyInfo(ng.key);
+              for (const child of ng.nodes || []) {
+                const ref = `${page}#${encodeURI(child.anchor)}`;
+                refs.set(ref, {
+                  typeLabel: childInfo.label,
+                  isInternal: childInfo.isInternal,
+                  deprecated: Boolean(child.deprecated)
+                });
+              }
+            }
+          }
+
+          return { pages, refs };
+        }
+
+        function wordStarts(text) {
+          return String(text || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+        }
+
+        function makeKeywordData(kw) {
+          const rawTokens = String(kw || "").toLowerCase().split(/\s+/).filter(Boolean);
+          const compactTokens = rawTokens.map(normCompact).filter(Boolean);
+          return { rawTokens, compactTokens };
+        }
+
+        let cachedAutocompleteNodes = null;
+        let cachedAutocompleteIndex = null;
+
+        function buildAutocompleteIndex(sidebarNodes) {
+          const nodes = sidebarNodes || { modules: [], extras: [], tasks: [] };
+          const candidates = [];
+
+          for (const extra of nodes.extras || []) {
+            const isProjectMeta = isProjectMetaExtra(extra);
+            const guideLabel = extra.id === "changelog" ? "changelog" : (isProjectMeta ? "project" : "guide");
+            const sections = Array.isArray(extra.avmSections)
+              ? extra.avmSections
+              : (extra.headers || []).map((h) => ({ id: h.id, anchor: h.anchor, kw: "" }));
+
+            const introSec = sections.find((s) => !s.anchor);
+            const introKw = makeKeywordData(introSec ? introSec.kw : "");
+            const pageTitle = extra.title || extra.id;
+            const pageLink = `${extra.id}.html`;
+
+            candidates.push({
+              kind: "guide",
+              link: pageLink,
+              title: pageTitle,
+              titleLower: pageTitle.toLowerCase(),
+              titleCompact: normCompact(pageTitle),
+              titleBareCompact: normCompact(pageTitle),
+              titleWords: wordStarts(pageTitle),
+              description: null,
+              descLower: "",
+              descCompact: "",
+              kwRaw: introKw.rawTokens,
+              kwCompact: introKw.compactTokens,
+              labels: [{ text: guideLabel, cls: isProjectMeta ? "" : "avm-label-guide" }],
+              isGuide: !isProjectMeta,
+              isProjectMeta,
+              isInternal: false,
+              deprecated: false
+            });
+
+            for (const sec of sections) {
+              if (!sec.anchor || !sec.id) continue;
+              const secKw = makeKeywordData(sec.kw);
+              const descLower = pageTitle.toLowerCase();
+              candidates.push({
+                kind: "guide-section",
+                link: `${extra.id}.html#${sec.anchor}`,
+                title: sec.id,
+                titleLower: sec.id.toLowerCase(),
+                titleCompact: normCompact(sec.id),
+                titleBareCompact: normCompact(sec.id),
+                titleWords: wordStarts(sec.id),
+                description: pageTitle,
+                descLower,
+                descCompact: normCompact(pageTitle),
+                kwRaw: secKw.rawTokens,
+                kwCompact: secKw.compactTokens,
+                labels: [{ text: guideLabel, cls: isProjectMeta ? "" : "avm-label-guide" }],
+                isGuide: !isProjectMeta,
+                isProjectMeta,
+                isInternal: false,
+                deprecated: false
+              });
+            }
+          }
+
+          for (const mod of nodes.modules || []) {
+            const info = classifyModuleGroup(mod.group);
+            const displayTitle = mod.title || mod.id;
+            const nestedTitle = mod.nested_title || "";
+            const modLink = `${mod.id}.html`;
+            const modLabels = [{ text: info.langLabel, cls: "avm-label-lang" }];
+            if (info.libLabel && info.libLabel !== info.langLabel) {
+              modLabels.push({ text: info.libLabel, cls: "" });
+            } else {
+              modLabels.push({ text: "module", cls: "" });
+            }
+
+            candidates.push({
+              kind: "module",
+              link: modLink,
+              title: displayTitle,
+              titleLower: displayTitle.toLowerCase(),
+              titleCompact: normCompact(displayTitle),
+              titleBareCompact: nestedTitle ? normCompact(nestedTitle) : normCompact(displayTitle),
+              titleWords: wordStarts(displayTitle + " " + nestedTitle),
+              description: null,
+              descLower: "",
+              descCompact: "",
+              kwRaw: [],
+              kwCompact: [],
+              labels: modLabels,
+              isGuide: false,
+              isProjectMeta: false,
+              isInternal: false,
+              deprecated: Boolean(mod.deprecated)
+            });
+
+            for (const sec of mod.sections || []) {
+              if (!sec.id) continue;
+              candidates.push({
+                kind: "module-section",
+                link: `${modLink}#${sec.anchor}`,
+                title: sec.id,
+                titleLower: sec.id.toLowerCase(),
+                titleCompact: normCompact(sec.id),
+                titleBareCompact: normCompact(sec.id),
+                titleWords: wordStarts(sec.id),
+                description: displayTitle,
+                descLower: displayTitle.toLowerCase(),
+                descCompact: normCompact(displayTitle),
+                kwRaw: [],
+                kwCompact: [],
+                labels: [{ text: info.langLabel, cls: "avm-label-lang" }, { text: "section", cls: "" }],
+                isGuide: false,
+                isProjectMeta: false,
+                isInternal: false,
+                deprecated: false
+              });
+            }
+
+            for (const ng of mod.nodeGroups || []) {
+              const ci = childKeyInfo(ng.key);
+              const parentCompact = normCompact(mod.id) + " " + normCompact(displayTitle);
+              for (const child of ng.nodes || []) {
+                const cid = child.id || "";
+                const bare = cid.replace(/\/\d+$/, "");
+                candidates.push({
+                  kind: "child",
+                  link: `${modLink}#${child.anchor}`,
+                  title: cid,
+                  titleLower: cid.toLowerCase(),
+                  titleCompact: normCompact(cid),
+                  titleBareCompact: normCompact(bare),
+                  titleWords: wordStarts(bare),
+                  description: displayTitle,
+                  descLower: displayTitle.toLowerCase(),
+                  descCompact: parentCompact,
+                  parentCompactOnly: normCompact(displayTitle),
+                  parentIdCompact: normCompact(mod.id),
+                  kwRaw: [],
+                  kwCompact: [],
+                  labels: [
+                    { text: info.langLabel, cls: "avm-label-lang" },
+                    { text: ci.label, cls: ci.isInternal ? "avm-label-internal" : "" }
+                  ],
+                  isGuide: false,
+                  isProjectMeta: false,
+                  isInternal: ci.isInternal,
+                  deprecated: Boolean(child.deprecated)
+                });
+              }
+            }
+          }
+
+          return candidates;
+        }
+
+        function getAutocompleteIndex(sidebarNodes) {
+          if (cachedAutocompleteNodes === sidebarNodes && cachedAutocompleteIndex) {
+            return cachedAutocompleteIndex;
+          }
+          cachedAutocompleteNodes = sidebarNodes;
+          cachedAutocompleteIndex = buildAutocompleteIndex(sidebarNodes);
+          return cachedAutocompleteIndex;
+        }
+
+        function scoreTitleMatch(cand, termLower, termCompact) {
+          if (!termCompact) return 0;
+          if (cand.titleCompact === termCompact || cand.titleBareCompact === termCompact) {
+            return 140;
+          }
+          const ratio = Math.min(1, termCompact.length / Math.max(1, cand.titleCompact.length));
+          if (cand.titleLower.startsWith(termLower) || cand.titleCompact.startsWith(termCompact)) {
+            return 110 + 25 * ratio;
+          }
+          if (cand.titleWords.some((w) => w.startsWith(termLower) || w.startsWith(termCompact))) {
+            return 90 + 20 * ratio;
+          }
+          if (cand.titleLower.includes(termLower) || cand.titleCompact.includes(termCompact)) {
+            return 65 + 15 * ratio;
+          }
+          return 0;
+        }
+
+        function keywordMatchesTerm(cand, termLower, termCompact) {
+          if (!cand.kwCompact.length) return 0;
+          let exact = false;
+          let hits = 0;
+          for (let i = 0; i < cand.kwCompact.length; i++) {
+            const kc = cand.kwCompact[i];
+            const kr = cand.kwRaw[i];
+            if (kc === termCompact || kr === termLower) {
+              exact = true;
+              hits += 1;
+            } else if (kc.startsWith(termCompact) || kr.startsWith(termLower)) {
+              hits += 1;
+            }
+          }
+          if (hits === 0) return 0;
+          return 52 + (exact ? 12 : 0) + Math.min(4, hits - 1) * 4;
+        }
+
+        function categoryAdjustment(cand, viaTitle) {
+          let adj = 0;
+          if (cand.kind === "module") adj += 18;
+          else if ((cand.kind === "guide" || cand.kind === "guide-section") && !cand.isProjectMeta) {
+            adj += viaTitle ? 16 : 0;
+          } else if (cand.kind === "child" && !cand.isInternal) adj += 4;
+          else if (cand.kind === "module-section") adj += 4;
+
+          if (cand.isProjectMeta) adj -= 22;
+          if (cand.isInternal) adj -= 28;
+          if (cand.deprecated) adj -= 10;
+          return adj;
+        }
+
+        function getAutocompleteSuggestions(query, sidebarNodes, explicitLimit) {
+          const rawLimit = explicitLimit || window.autocompleteLimit || DEFAULT_LIMIT;
+          const limit = Math.max(14, rawLimit);
+          const trimmed = String(query || "").trim();
+          if (!trimmed) return [];
+
+          const index = getAutocompleteIndex(sidebarNodes || window.sidebarNodes);
+          const terms = splitQueryTerms(trimmed);
+          const termsLower = terms.map((t) => t.toLowerCase());
+          const termsCompact = terms.map(normCompact);
+          const qLower = trimmed.toLowerCase();
+          const qCompact = normCompact(trimmed);
+
+          const qualMatch = terms.length === 1 ? trimmed.match(/^([^\s:.]+)([:.])([^\s]*)$/) : null;
+          const qualModCompact = qualMatch ? normCompact(qualMatch[1]) : "";
+          const qualFunLower = qualMatch ? qualMatch[3].toLowerCase() : "";
+          const qualFunCompact = qualMatch ? normCompact(qualMatch[3]) : "";
+
+          const scored = [];
+
+          for (const cand of index) {
+            let best = -1;
+            let viaTitle = false;
+            let highlightTerms = terms;
+
+            if (qualMatch && cand.kind === "child") {
+              const parentHit =
+                cand.parentCompactOnly === qualModCompact ||
+                cand.parentIdCompact === qualModCompact ||
+                cand.parentCompactOnly.startsWith(qualModCompact) ||
+                cand.parentIdCompact.startsWith(qualModCompact) ||
+                cand.descCompact.includes(qualModCompact);
+
+              if (parentHit) {
+                const exactParentBonus =
+                  cand.parentCompactOnly === qualModCompact || cand.parentIdCompact === qualModCompact ? 15 : 0;
+                if (!qualFunCompact) {
+                  best = 88 + exactParentBonus + categoryAdjustment(cand, true);
+                  viaTitle = true;
+                  highlightTerms = [];
+                } else {
+                  const childScore = scoreTitleMatch(cand, qualFunLower, qualFunCompact);
+                  if (childScore > 0) {
+                    best = childScore + exactParentBonus + categoryAdjustment(cand, true);
+                    viaTitle = true;
+                    highlightTerms = [qualMatch[3]];
+                  }
+                }
+              }
+            }
+
+            if (best < 0) {
+              if (terms.length === 1) {
+                const ts = scoreTitleMatch(cand, termsLower[0], termsCompact[0]);
+                if (ts > 0) {
+                  best = ts + categoryAdjustment(cand, true);
+                  viaTitle = true;
+                } else if (cand.kind === "guide" || cand.kind === "guide-section") {
+                  const km = keywordMatchesTerm(cand, termsLower[0], termsCompact[0]);
+                  if (km > 0) {
+                    best = km + categoryAdjustment(cand, false);
+                  } else if (cand.descLower && (cand.descLower.includes(termsLower[0]) || cand.descCompact.includes(termsCompact[0]))) {
+                    best = 46 + categoryAdjustment(cand, false);
+                  }
+                }
+              } else {
+                const wholeTitleScore = scoreTitleMatch(cand, qLower, qCompact);
+                if (wholeTitleScore > 0) {
+                  best = wholeTitleScore + categoryAdjustment(cand, true);
+                  viaTitle = true;
+                } else if (cand.kind === "child") {
+                  let allMatch = true;
+                  let hasTitleTerm = false;
+                  let sum = 0;
+                  for (let i = 0; i < terms.length; i++) {
+                    const ts = scoreTitleMatch(cand, termsLower[i], termsCompact[i]);
+                    if (ts > 0) {
+                      hasTitleTerm = true;
+                      sum += ts;
+                    } else if (cand.descLower.includes(termsLower[i]) || cand.descCompact.includes(termsCompact[i])) {
+                      sum += 65;
+                    } else {
+                      allMatch = false;
+                      break;
+                    }
+                  }
+                  if (allMatch && hasTitleTerm) {
+                    best = (sum / terms.length) + 12 + categoryAdjustment(cand, true);
+                    viaTitle = true;
+                  }
+                } else {
+                  let allMatch = true;
+                  let titleHits = 0;
+                  let exactKwHits = 0;
+                  let sum = 0;
+                  for (let i = 0; i < terms.length; i++) {
+                    const ts = scoreTitleMatch(cand, termsLower[i], termsCompact[i]);
+                    if (ts > 0) {
+                      titleHits += 1;
+                      sum += ts;
+                    } else if (cand.descLower && (cand.descLower.includes(termsLower[i]) || cand.descCompact.includes(termsCompact[i]))) {
+                      sum += 55;
+                    } else {
+                      const km = keywordMatchesTerm(cand, termsLower[i], termsCompact[i]);
+                      if (km > 0) {
+                        if (km >= 64) exactKwHits += 1;
+                        sum += km;
+                      } else {
+                        allMatch = false;
+                        break;
+                      }
+                    }
+                  }
+                  if (allMatch) {
+                    best = (sum / terms.length) + (titleHits > 0 ? 10 : 0) + exactKwHits * 4 + categoryAdjustment(cand, titleHits > 0);
+                    viaTitle = titleHits > 0;
+                  }
+                }
+              }
+            }
+
+            if (best > 0) {
+              scored.push({ cand, score: best, highlightTerms });
+            }
+          }
+
+          scored.sort((a, b) => {
+            if (b.score !== a.score) return b.score - a.score;
+            if (a.cand.title.length !== b.cand.title.length) return a.cand.title.length - b.cand.title.length;
+            return a.cand.link.localeCompare(b.cand.link);
+          });
+
+          const deduped = [];
+          const seenLinks = new Set();
+          for (const entry of scored) {
+            if (seenLinks.has(entry.cand.link)) continue;
+            seenLinks.add(entry.cand.link);
+            deduped.push(entry);
+          }
+
+          const top = deduped.slice(0, limit);
+          const promotedGuides = deduped
+            .filter((e) => e.cand.isGuide && e.score >= 40)
+            .slice(0, 3);
+
+          if (promotedGuides.length > 0) {
+            const headLimit = Math.min(6, limit);
+            const headLinks = new Set(top.slice(0, headLimit).map((e) => e.cand.link));
+            const toInsert = promotedGuides.filter((e) => !headLinks.has(e.cand.link));
+
+            if (toInsert.length > 0) {
+              const moveLinks = new Set(toInsert.map((e) => e.cand.link));
+              const kept = top.filter((e) => !moveLinks.has(e.cand.link));
+              while (kept.length + toInsert.length > limit) {
+                let dropIdx = -1;
+                for (let i = kept.length - 1; i >= 0; i--) {
+                  if (!kept[i].cand.isGuide) {
+                    dropIdx = i;
+                    break;
+                  }
+                }
+                if (dropIdx >= 0) kept.splice(dropIdx, 1);
+                else kept.pop();
+              }
+              let anchorPos = 0;
+              while (anchorPos < kept.length && anchorPos < 4 && (kept[anchorPos].score >= 135 || kept[anchorPos].cand.isGuide)) {
+                anchorPos += 1;
+              }
+              kept.splice(anchorPos, 0, ...toInsert);
+              top.splice(0, top.length, ...kept);
+            }
+          }
+
+          return top.map(({ cand, score, highlightTerms }) => ({
+            link: cand.link,
+            rawTitle: cand.title,
+            titleHtml: highlightText(cand.title, highlightTerms),
+            descriptionHtml: cand.description ? highlightText(cand.description, highlightTerms) : null,
+            description: cand.description,
+            labels: cand.labels,
+            deprecated: cand.deprecated,
+            isGuide: cand.isGuide,
+            kind: cand.kind,
+            score
+          }));
+        }
+
+        function stripMarkdownForSearch(md) {
+          return String(md || "")
+            .replace(/<[^>]+>/g, " ")
+            .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+            .replace(/`+/g, "")
+            .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+            .replace(/^\s*>\s?/gm, "")
+            .replace(/[*_~]{1,3}/g, "")
+            .replace(/\s+/g, " ")
+            .trim();
+        }
+
+        let cachedSearchDataRef = null;
+        let cachedSearchSidebarRef = null;
+        let cachedPreparedItems = null;
+
+        function prepareSearchItems(searchItems, sidebarNodes) {
+          if (
+            cachedSearchDataRef === searchItems &&
+            cachedSearchSidebarRef === sidebarNodes &&
+            cachedPreparedItems
+          ) {
+            return cachedPreparedItems;
+          }
+
+          const meta = buildSidebarMeta(sidebarNodes);
+          const prepared = (searchItems || []).map((item) => {
+            const ref = String(item.ref || "");
+            const page = ref.split("#")[0];
+            const pageMeta = meta.pages.get(page);
+            const refMeta = meta.refs.get(ref);
+            const title = String(item.title || "");
+            const bareName = title.includes(".") && title.includes("/")
+              ? title.slice(title.indexOf(".") + 1).replace(/\/\d+$/, "")
+              : title;
+            const rawDoc = String(item.doc || "");
+            const docLower = rawDoc.toLowerCase();
+            const docCompact = docLower.replace(/[-_./:\s`]+/g, "");
+
+            let tab = pageMeta ? pageMeta.tab : "erlang";
+            if (!pageMeta && item.type === "extras") tab = "guides";
+
+            const isProjectMeta = pageMeta ? pageMeta.isProjectMeta : false;
+            const isInternal = refMeta ? refMeta.isInternal : false;
+            const typeLabel = refMeta ? refMeta.typeLabel : (item.type === "extras" ? "guide" : String(item.type || "item"));
+            const badges = pageMeta
+              ? pageMeta.badges
+              : [item.type === "extras" ? "Guide" : String(item.type || "Doc")];
+
+            return {
+              item,
+              ref,
+              title,
+              titleLower: title.toLowerCase(),
+              titleCompact: normCompact(title),
+              bareNameCompact: normCompact(bareName),
+              titleWords: wordStarts(title),
+              rawDoc,
+              docLower,
+              docCompact,
+              type: String(item.type || ""),
+              typeLabel,
+              tab,
+              isProjectMeta,
+              isInternal,
+              badges
+            };
+          });
+
+          cachedSearchDataRef = searchItems;
+          cachedSearchSidebarRef = sidebarNodes;
+          cachedPreparedItems = prepared;
+          return prepared;
+        }
+
+        function parseFullTextQuery(rawQuery) {
+          const clauses = [];
+          const regex = /"([^"]+)"|(\S+)/g;
+          let m;
+          while ((m = regex.exec(String(rawQuery || ""))) !== null) {
+            const isQuoted = typeof m[1] === "string";
+            let token = isQuoted ? m[1].trim() : m[2];
+            if (!token) continue;
+
+            let mode = "normal";
+            if (!isQuoted && token.startsWith("-")) {
+              mode = "exclude";
+              token = token.slice(1);
+            } else if (!isQuoted && token.startsWith("+")) {
+              mode = "require";
+              token = token.slice(1);
+            }
+            if (!token) continue;
+
+            let field = null;
+            if (!isQuoted) {
+              const fm = token.match(/^(title|doc|type|lang):(.+)$/i);
+              if (fm) {
+                field = fm[1].toLowerCase();
+                token = fm[2];
+              }
+            }
+
+            if (!isQuoted) {
+              token = token.replace(/^\*+|\*+$/g, "");
+            }
+            if (!token) continue;
+
+            clauses.push({
+              mode,
+              field,
+              isQuoted,
+              raw: token,
+              lower: token.toLowerCase(),
+              compact: normCompact(token)
+            });
+          }
+          return clauses;
+        }
+
+        function normalizeLangFilter(val) {
+          const v = String(val || "").toLowerCase();
+          if (v === "guide" || v === "guides" || v === "extra" || v === "extras") return "guides";
+          if (v === "erl" || v === "erlang") return "erlang";
+          if (v === "ex" || v === "elixir") return "elixir";
+          if (v === "c" || v === "libatomvm") return "c";
+          return v;
+        }
+
+        function countOccurrences(haystack, needle, cap) {
+          let count = 0;
+          let idx = 0;
+          while (count < cap) {
+            const found = haystack.indexOf(needle, idx);
+            if (found < 0) break;
+            count += 1;
+            idx = found + needle.length;
+          }
+          return count;
+        }
+
+        function scoreClauseOnEntry(entry, clause) {
+          if (clause.field === "lang") {
+            const want = normalizeLangFilter(clause.lower);
+            return entry.tab === want ? { matched: true, score: 15, titleHit: false } : { matched: false, score: 0, titleHit: false };
+          }
+          if (clause.field === "type") {
+            const matched =
+              entry.type.toLowerCase().includes(clause.lower) ||
+              entry.typeLabel.toLowerCase().includes(clause.lower);
+            return matched ? { matched: true, score: 15, titleHit: false } : { matched: false, score: 0, titleHit: false };
+          }
+
+          let titleScore = 0;
+          if (clause.field !== "doc") {
+            if (entry.titleCompact === clause.compact || entry.bareNameCompact === clause.compact) {
+              titleScore = 220;
+            } else if (entry.titleLower.startsWith(clause.lower) || (clause.compact && entry.titleCompact.startsWith(clause.compact))) {
+              titleScore = 140;
+            } else if (entry.titleWords.some((w) => w.startsWith(clause.lower) || (clause.compact && w.startsWith(clause.compact)))) {
+              titleScore = 110;
+            } else if (entry.titleLower.includes(clause.lower) || (clause.compact && entry.titleCompact.includes(clause.compact))) {
+              titleScore = 80;
+            }
+          }
+
+          let docScore = 0;
+          if (clause.field !== "title") {
+            const rawIdx = entry.docLower.indexOf(clause.lower);
+            if (rawIdx >= 0) {
+              const beforeChar = rawIdx === 0 ? " " : entry.docLower[rawIdx - 1];
+              const isWordStart = !/[a-z0-9]/.test(beforeChar);
+              const occ = countOccurrences(entry.docLower, clause.lower, 5);
+              docScore = (isWordStart ? 32 : 18) + Math.max(0, occ - 1) * 4;
+            } else if (clause.compact && clause.compact.length >= 2 && entry.docCompact.includes(clause.compact)) {
+              docScore = 22;
+            }
+          }
+
+          if (titleScore === 0 && docScore === 0) {
+            return { matched: false, score: 0, titleHit: false };
+          }
+
+          return { matched: true, score: titleScore + docScore, titleHit: titleScore > 0 };
+        }
+
+        function generateSnippet(docClean, positiveTerms) {
+          if (!docClean) return "";
+          const radius = 120;
+          let firstPos = -1;
+
+          for (const term of positiveTerms) {
+            const rx = buildFlexRegex(term);
+            if (!rx) continue;
+            rx.lastIndex = 0;
+            const m = rx.exec(docClean);
+            if (m && (firstPos < 0 || m.index < firstPos)) {
+              firstPos = m.index;
+            }
+          }
+
+          let start = firstPos > radius ? firstPos - radius : 0;
+          if (start > 0) {
+            const space = docClean.indexOf(" ", start);
+            if (space >= 0 && space < start + 25) start = space + 1;
+          }
+          let end = Math.min(docClean.length, start + 280);
+          if (end < docClean.length) {
+            const space = docClean.lastIndexOf(" ", end);
+            if (space > start + 140) end = space;
+          }
+
+          let slice = docClean.slice(start, end);
+          let html = highlightText(slice, positiveTerms);
+          if (start > 0) html = "&hellip; " + html;
+          if (end < docClean.length) html = html + " &hellip;";
+          return html;
+        }
+
+        function runFullTextSearch(query, searchItems, sidebarNodes) {
+          const clauses = parseFullTextQuery(query);
+          if (clauses.length === 0) {
+            return { results: [], counts: { all: 0, guides: 0, erlang: 0, elixir: 0, c: 0 }, usedOrFallback: false };
+          }
+
+          const prepared = prepareSearchItems(searchItems, sidebarNodes);
+          const excludes = clauses.filter((c) => c.mode === "exclude");
+          const requires = clauses.filter((c) => c.mode === "require");
+          const normals = clauses.filter((c) => c.mode === "normal");
+          const highlightTerms = clauses
+            .filter((c) => c.mode !== "exclude" && c.field !== "lang" && c.field !== "type")
+            .map((c) => c.raw);
+
+          function evaluate(requireAllNormals) {
+            const matches = [];
+            for (const entry of prepared) {
+              let excluded = false;
+              for (const ex of excludes) {
+                if (scoreClauseOnEntry(entry, ex).matched) {
+                  excluded = true;
+                  break;
+                }
+              }
+              if (excluded) continue;
+
+              let totalScore = 0;
+              let anyTitleHit = false;
+              let failedRequired = false;
+
+              for (const req of requires) {
+                const res = scoreClauseOnEntry(entry, req);
+                if (!res.matched) {
+                  failedRequired = true;
+                  break;
+                }
+                totalScore += res.score;
+                if (res.titleHit) anyTitleHit = true;
+              }
+              if (failedRequired) continue;
+
+              let normalMatchedCount = 0;
+              for (const norm of normals) {
+                const res = scoreClauseOnEntry(entry, norm);
+                if (res.matched) {
+                  normalMatchedCount += 1;
+                  totalScore += res.score;
+                  if (res.titleHit) anyTitleHit = true;
+                } else if (requireAllNormals) {
+                  normalMatchedCount = -1;
+                  break;
+                }
+              }
+
+              if (normals.length > 0) {
+                if (requireAllNormals && normalMatchedCount !== normals.length) continue;
+                if (!requireAllNormals && normalMatchedCount === 0) continue;
+                if (!requireAllNormals && normals.length > 1) {
+                  totalScore += normalMatchedCount * 15;
+                }
+              }
+
+              if (totalScore <= 0 && requires.length === 0) continue;
+
+              const isTopLevelGuide = entry.tab === "guides" && !entry.isProjectMeta;
+              const isTopLevelMod = ["module", "behaviour", "protocol", "exception"].includes(entry.type);
+
+              if (isTopLevelGuide || isTopLevelMod) {
+                totalScore += anyTitleHit ? 65 : 28;
+              } else if (!entry.isInternal && !entry.isProjectMeta) {
+                totalScore += 5;
+              }
+
+              if (entry.isProjectMeta) totalScore -= 25;
+              if (entry.isInternal) totalScore -= 32;
+
+              matches.push({ entry, score: totalScore });
+            }
+            return matches;
+          }
+
+          let usedOrFallback = false;
+          let matched = evaluate(true);
+          if (matched.length === 0 && normals.length > 1) {
+            matched = evaluate(false);
+            usedOrFallback = true;
+          }
+
+          matched.sort((a, b) => {
+            if (b.score !== a.score) return b.score - a.score;
+            return a.entry.title.length - b.entry.title.length;
+          });
+
+          const counts = { all: matched.length, guides: 0, erlang: 0, elixir: 0, c: 0 };
+          const results = matched.map(({ entry, score }) => {
+            if (counts[entry.tab] !== undefined) counts[entry.tab] += 1;
+            return {
+              ref: entry.ref,
+              title: entry.title,
+              titleHtml: highlightText(entry.title, highlightTerms),
+              type: entry.typeLabel,
+              tab: entry.tab,
+              badges: entry.badges,
+              excerptHtml: generateSnippet(stripMarkdownForSearch(entry.rawDoc), highlightTerms),
+              score
+            };
+          });
+
+          return { results, counts, usedOrFallback };
+        }
+
+        // === Sidebar autocomplete UI ===
+
+        const acState = {
+          suggestions: [],
+          selectedIdx: -1
+        };
+
+        function getSearchEls() {
+          return {
+            input: document.querySelector("form.search-bar input"),
+            container: document.querySelector(".autocomplete"),
+            closeBtn: document.querySelector("form.search-bar .search-close-button")
+          };
+        }
+
+        function showAutocomplete() {
+          const { container } = getSearchEls();
+          if (container) container.classList.add("shown");
+        }
+
+        function hideAutocomplete() {
+          document.body.classList.remove("search-focused");
+          const { container } = getSearchEls();
+          if (container) container.classList.remove("shown");
+        }
+
+        function clearSearchInput() {
+          const { input } = getSearchEls();
+          if (input) input.value = "";
+        }
+
+        function setSelection(idx) {
+          acState.selectedIdx = idx;
+          const prev = document.querySelector(".autocomplete-suggestion.selected");
+          if (prev) prev.classList.remove("selected");
+          const next = document.querySelector(`.autocomplete-suggestion[data-index="${idx}"]`);
+          if (next) {
+            next.classList.add("selected");
+            next.scrollIntoView({ block: "nearest" });
+          } else {
+            const list = document.querySelector(".autocomplete-suggestions");
+            if (list) list.scrollTop = 0;
+          }
+        }
+
+        function moveSelection(offset) {
+          const len = acState.suggestions.length + 1;
+          const next = ((acState.selectedIdx + offset + 1 + len) % len) - 1;
+          setSelection(next);
+        }
+
+        function renderAutocomplete(term, suggestions) {
+          const { container } = getSearchEls();
+          if (!container) return;
+
+          const countText = suggestions.length > 0
+            ? "Autocompletion results within this project"
+            : "No autocompletion results within this project";
+          const searchHref = `search.html?q=${encodeURIComponent(term)}`;
+
+          const itemsHtml = suggestions.map((s, idx) => {
+            const descHtml = s.descriptionHtml
+              ? `<span class="separator" aria-hidden="true"> · </span><span class="description">${s.descriptionHtml}</span>`
+              : "";
+            const depHtml = s.deprecated ? `<span class="label deprecated">deprecated</span>` : "";
+            const labelsHtml = s.labels
+              .map((l) => `<span class="label ${escapeHtml(l.cls || "")}">${escapeHtml(l.text)}</span>`)
+              .join("");
+            const headerAttr = s.isGuide ? "" : ' translate="no"';
+            return `<a href="${escapeHtml(s.link)}" class="autocomplete-suggestion" data-index="${idx}" tabindex="-1"><span class="header"${headerAttr}>${s.titleHtml}</span>${descHtml}${depHtml}${labelsHtml}</a>`;
+          }).join("");
+
+          container.innerHTML =
+            `<div class="triangle"></div>` +
+            `<div class="autocomplete-container">` +
+            `<div class="autocomplete-suggestions">` +
+            `<div class="autocomplete-results">` +
+            `<span class="query">${countText}</span>` +
+            `<a href="${escapeHtml(searchHref)}" class="press-return">Press <span class="bold">RETURN</span> for full-text search</a>` +
+            `</div>` +
+            `<div>${itemsHtml}</div>` +
+            `</div></div>`;
+        }
+
+        function updateAutocomplete(term) {
+          const val = String(term || "");
+          if (!val.trim()) {
+            acState.suggestions = [];
+            acState.selectedIdx = -1;
+            const { container } = getSearchEls();
+            if (container) container.classList.remove("shown");
+            return;
+          }
+
+          acState.suggestions = getAutocompleteSuggestions(val, window.sidebarNodes);
+          acState.selectedIdx = -1;
+          renderAutocomplete(val, acState.suggestions);
+          setSelection(0);
+          showAutocomplete();
+        }
+
+        function navigateTo(url, newTab) {
+          const anchor = document.createElement("a");
+          anchor.setAttribute("href", url);
+          anchor.setAttribute("target", newTab ? "_blank" : "_self");
+          document.body.appendChild(anchor);
+          anchor.click();
+          anchor.remove();
+        }
+
+        function handleSubmit(event, input) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          const newTab = Boolean(event.shiftKey || event.ctrlKey || event.metaKey);
+          const selected = acState.selectedIdx >= 0 ? acState.suggestions[acState.selectedIdx] : null;
+          const targetUrl = selected
+            ? selected.link
+            : `search.html?q=${encodeURIComponent(input.value)}`;
+
+          navigateTo(targetUrl, newTab);
+          if (!newTab) {
+            clearSearchInput();
+            hideAutocomplete();
+          }
+        }
+
+        function bindAutocomplete() {
+          const { input, container, closeBtn } = getSearchEls();
+          if (!input || input.dataset.avmSearchBound === "1") return;
+          input.dataset.avmSearchBound = "1";
+
+          const appleOS = /(Macintosh|iPhone|iPad|iPod)/.test(window.navigator.userAgent);
+
+          input.addEventListener("keydown", (event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              clearSearchInput();
+              hideAutocomplete();
+              input.blur();
+            } else if (event.key === "Enter") {
+              handleSubmit(event, input);
+            } else if (event.key === "ArrowUp" || (appleOS && event.ctrlKey && event.key === "p")) {
+              event.preventDefault();
+              moveSelection(-1);
+            } else if (event.key === "ArrowDown" || (appleOS && event.ctrlKey && event.key === "n")) {
+              event.preventDefault();
+              moveSelection(1);
+            }
+          });
+
+          input.addEventListener("input", (event) => {
+            updateAutocomplete(event.target.value);
+          });
+
+          input.addEventListener("focus", (event) => {
+            if (!document.body.classList.contains("search-focused")) {
+              document.body.classList.add("search-focused");
+            }
+            if (event.target.value && event.target.value.trim()) {
+              updateAutocomplete(event.target.value);
+            }
+          });
+
+          input.addEventListener("blur", (event) => {
+            const list = document.querySelector(".autocomplete-suggestions");
+            if (event.relatedTarget && list && list.contains(event.relatedTarget)) {
+              setTimeout(() => {
+                if (container && container.classList.contains("shown")) {
+                  input.focus();
+                }
+              }, 300);
+              return;
+            }
+            hideAutocomplete();
+          });
+
+          if (container) {
+            container.addEventListener("click", (event) => {
+              const newTab = Boolean(event.shiftKey || event.ctrlKey || event.metaKey);
+              if (newTab) {
+                input.focus();
+              } else {
+                clearSearchInput();
+                hideAutocomplete();
+              }
+            });
+          }
+
+          if (closeBtn) {
+            closeBtn.addEventListener("click", () => {
+              clearSearchInput();
+              hideAutocomplete();
+              input.blur();
+            });
+          }
+        }
+
+        // === Full-text search page UI (#avm-search) ===
+
+        let loadingSearchDataPromise = null;
+
+        function ensureSearchData(src) {
+          if (window.__avmSearchData && Array.isArray(window.__avmSearchData.items)) {
+            return Promise.resolve(window.__avmSearchData);
+          }
+          if (window.searchData && Array.isArray(window.searchData.items) && window.searchData.items.length > 0) {
+            window.__avmSearchData = window.searchData;
+            window.searchData = { items: [] };
+            return Promise.resolve(window.__avmSearchData);
+          }
+          if (!src) return Promise.resolve({ items: [] });
+          if (loadingSearchDataPromise) return loadingSearchDataPromise;
+
+          loadingSearchDataPromise = new Promise((resolve, reject) => {
+            const script = document.createElement("script");
+            script.src = src;
+            script.onload = () => {
+              if (window.searchData && Array.isArray(window.searchData.items)) {
+                window.__avmSearchData = window.searchData;
+                window.searchData = { items: [] };
+              }
+              resolve(window.__avmSearchData || { items: [] });
+            };
+            script.onerror = (err) => reject(err);
+            document.head.appendChild(script);
+          });
+
+          return loadingSearchDataPromise;
+        }
+
+        function renderSearchPage(hostEl, query, outcome, activeFilter, shownLimit) {
+          const filter = activeFilter || "all";
+          const limit = shownLimit || PAGE_RESULT_LIMIT;
+
+          if (!String(query || "").trim()) {
+            hostEl.innerHTML =
+              `<h1>Search documentation</h1>` +
+              `<p>Type a keyword into the search bar to search across Guides, Erlang, Elixir, and libAtomVM C docs.</p>` +
+              `<p>Search tips:</p>` +
+              `<ul>` +
+              `<li>Separators like <code>-</code>, <code>_</code>, and <code>:</code> are handled automatically (e.g. <code>espnow</code> finds both <code>espnow</code> and <code>ESP-NOW</code>)</li>` +
+              `<li>Use <code>"..."</code> for exact phrases, <code>-word</code> to exclude, <code>+word</code> to require</li>` +
+              `<li>Filter by field with <code>title:word</code>, <code>doc:word</code>, or <code>lang:guides|erlang|elixir|c</code></li>` +
+              `</ul>`;
+            return;
+          }
+
+          const { results, counts, usedOrFallback } = outcome;
+          const filtered = filter === "all" ? results : results.filter((r) => r.tab === filter);
+          const visible = filtered.slice(0, limit);
+
+          const tabs = [
+            { key: "all", label: "All", count: counts.all },
+            { key: "guides", label: "Guides", count: counts.guides },
+            { key: "erlang", label: "Erlang", count: counts.erlang },
+            { key: "elixir", label: "Elixir", count: counts.elixir },
+            { key: "c", label: "C", count: counts.c }
+          ];
+
+          const pillsHtml = tabs.map((t) => {
+            const pressed = t.key === filter ? "true" : "false";
+            const emptyCls = t.count === 0 ? " avm-filter-empty" : "";
+            return `<button type="button" class="avm-filter-pill${emptyCls}" data-avm-filter="${t.key}" aria-pressed="${pressed}">${escapeHtml(t.label)} (${t.count})</button>`;
+          }).join("");
+
+          const metaText = usedOrFallback
+            ? `No pages matched all words; showing ${filtered.length} result${filtered.length === 1 ? "" : "s"} matching any word.`
+            : `${filtered.length} result${filtered.length === 1 ? "" : "s"}`;
+
+          const listHtml = visible.length > 0
+            ? visible.map((r) => {
+                const badgesHtml = r.badges.map((b, idx) => {
+                  const cls = r.tab === "guides" && idx === 0 && b === "Guide" ? " avm-badge-guide" : "";
+                  return `<span class="avm-result-badge${cls}">${escapeHtml(b)}</span>`;
+                }).join("");
+                const excerpt = r.excerptHtml ? `<p class="result-elem">${r.excerptHtml}</p>` : "";
+                return (
+                  `<div class="result">` +
+                  `<h2 class="result-id">` +
+                  `<a href="${escapeHtml(r.ref)}"><span>${r.titleHtml}</span> <small>(${escapeHtml(r.type)})</small></a>` +
+                  `<span class="avm-result-badges">${badgesHtml}</span>` +
+                  `</h2>` +
+                  `${excerpt}` +
+                  `</div>`
+                );
+              }).join("")
+            : `<p>No results in this category for <em>${escapeHtml(query)}</em>.</p>`;
+
+          const moreBtn = filtered.length > limit
+            ? `<button type="button" class="avm-show-more">Show all ${filtered.length} results</button>`
+            : "";
+
+          hostEl.innerHTML =
+            `<h1>Search results for <em>${escapeHtml(query)}</em></h1>` +
+            `<p class="avm-search-meta">${metaText}</p>` +
+            `<div class="avm-search-filters">${pillsHtml}</div>` +
+            `${listHtml}` +
+            `${moreBtn}`;
+
+          hostEl.querySelectorAll(".avm-filter-pill").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const nextFilter = btn.dataset.avmFilter;
+              try {
+                const url = new URL(window.location.href);
+                if (nextFilter === "all") url.searchParams.delete("filter");
+                else url.searchParams.set("filter", nextFilter);
+                window.history.replaceState({}, "", url.toString());
+              } catch (_err) {
+                // ignore history errors on restricted origins
+              }
+              renderSearchPage(hostEl, query, outcome, nextFilter, PAGE_RESULT_LIMIT);
+            });
+          });
+
+          const showMoreEl = hostEl.querySelector(".avm-show-more");
+          if (showMoreEl) {
+            showMoreEl.addEventListener("click", () => {
+              renderSearchPage(hostEl, query, outcome, filter, filtered.length);
+            });
+          }
+        }
+
+        function initSearchPage() {
+          const hostEl = document.getElementById("avm-search");
+          if (!hostEl) return;
+
+          const params = new URLSearchParams(window.location.search);
+          const query = params.get("q") || "";
+          const activeFilter = params.get("filter") || "all";
+          const { input } = getSearchEls();
+          if (input && query) input.value = query;
+
+          if (!query.trim()) {
+            renderSearchPage(hostEl, "", { results: [], counts: { all: 0, guides: 0, erlang: 0, elixir: 0, c: 0 }, usedOrFallback: false }, activeFilter);
+            return;
+          }
+
+          ensureSearchData(hostEl.dataset.searchDataSrc)
+            .then((data) => {
+              const outcome = runFullTextSearch(query, data.items || [], window.sidebarNodes);
+              renderSearchPage(hostEl, query, outcome, activeFilter, PAGE_RESULT_LIMIT);
+            })
+            .catch((err) => {
+              hostEl.innerHTML = `<h1>Search error</h1><p>${escapeHtml(err && err.message ? err.message : String(err))}</p>`;
+            });
+        }
+
+        function onLoaded() {
+          bindAutocomplete();
+          initSearchPage();
+        }
+
+        window.__avmSearchEngine = {
+          normCompact,
+          buildFlexRegex,
+          highlightText,
+          getAutocompleteSuggestions,
+          runFullTextSearch
+        };
+
+        window.addEventListener("exdoc:loaded", onLoaded);
+        if (document.readyState !== "loading") {
+          onLoaded();
+        }
+      })();
     """
   end
 end

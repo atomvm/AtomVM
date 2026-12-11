@@ -240,6 +240,161 @@ defmodule AtomVM.UnifiedDocsTest do
       assert css =~ "white-space: normal;"
       assert css =~ "overflow-wrap: anywhere;"
       assert css =~ "height: auto;"
+      assert css =~ ".avm-search-filters"
+      refute css =~ "<style>"
+      refute css =~ "<meta "
+    end
+  end
+
+  describe "extract_section_keywords/2" do
+    test "extracts inline code identifiers and technical terms while excluding title words and stopwords" do
+      doc = """
+      The `espnow` module sends ESP-NOW frames on Wi-Fi with `CONFIG_AVM_ENABLE_ESPNOW=y`.
+      Call `espnow:open/1` or `esp:nvs_get_binary/2` to use NVS on ESP32 and STM32.
+      See the example options and returns true or false.
+      """
+
+      kw = UnifiedDocs.extract_section_keywords(doc, "ESP-NOW (ESP32) Network Programming Guide")
+      tokens = String.split(kw, " ")
+
+      assert "CONFIG_AVM_ENABLE_ESPNOW" in tokens
+      assert "open" in tokens
+      assert "nvs_get_binary" in tokens
+      assert "Wi-Fi" in tokens
+      assert "NVS" in tokens
+      assert "STM32" in tokens
+
+      # Already present in exclude_text (or compact form) or stopwords
+      refute "espnow" in tokens
+      refute "ESP-NOW" in tokens
+      refute "ESP32" in tokens
+      refute "example" in tokens
+      refute "returns" in tokens
+    end
+  end
+
+  describe "enrich_sidebar_nodes/2" do
+    test "adds avmSections with h2, h3, intro, and headers fallback without altering headers" do
+      headers = [%{"id" => "ESP-NOW (ESP32)", "anchor" => "esp-now-esp32"}]
+
+      sidebar_nodes = %{
+        "modules" => [],
+        "tasks" => [],
+        "extras" => [
+          %{
+            "id" => "network-programming-guide",
+            "title" => "Network Programming Guide",
+            "group" => "Guides",
+            "headers" => headers
+          },
+          %{
+            "id" => "readme",
+            "title" => "README",
+            "group" => "Guides",
+            "headers" => [%{"id" => "Supported Platforms", "anchor" => "supported-platforms"}]
+          }
+        ]
+      }
+
+      search_data = %{
+        "items" => [
+          %{
+            "type" => "extras",
+            "title" => "Network Programming Guide",
+            "ref" => "network-programming-guide.html",
+            "doc" => "Overview mentioning `network` and `espnow`."
+          },
+          %{
+            "type" => "extras",
+            "title" => "ESP-NOW (ESP32) - Network Programming Guide",
+            "ref" => "network-programming-guide.html#esp-now-esp32",
+            "doc" => "Use `espnow:open/1` on Wi-Fi with `CONFIG_AVM_ENABLE_ESPNOW=y`."
+          },
+          %{
+            "type" => "extras",
+            "title" => "Peer Encryption - Network Programming Guide",
+            "ref" => "network-programming-guide.html#peer-encryption",
+            "doc" => "Configure `pmk` and `lmk` keys for peers."
+          },
+          %{
+            "type" => "extras",
+            "title" => "README",
+            "ref" => "readme.html",
+            "doc" => "AtomVM on `ESP32`, `STM32`, and `RP2`."
+          }
+        ]
+      }
+
+      enriched = UnifiedDocs.enrich_sidebar_nodes(sidebar_nodes, search_data)
+      [net, readme] = enriched["extras"]
+
+      assert net["headers"] == headers
+      assert [intro, h2, h3] = net["avmSections"]
+      assert intro["anchor"] == ""
+      assert intro["id"] == ""
+      assert intro["kw"] =~ "espnow"
+
+      assert h2["id"] == "ESP-NOW (ESP32)"
+      assert h2["anchor"] == "esp-now-esp32"
+      assert h2["kw"] =~ "CONFIG_AVM_ENABLE_ESPNOW"
+
+      assert h3["id"] == "Peer Encryption"
+      assert h3["anchor"] == "peer-encryption"
+      assert h3["kw"] =~ "pmk"
+
+      assert [readme_intro, readme_h2] = readme["avmSections"]
+      assert readme_intro["anchor"] == ""
+      assert readme_intro["kw"] =~ "ESP32"
+      assert readme_h2 == %{"id" => "Supported Platforms", "anchor" => "supported-platforms", "kw" => ""}
+    end
+  end
+
+  describe "patch_search_html/1" do
+    test "replaces #search host with #avm-search and captures window.__avmSearchData" do
+      html = """
+      <main>
+      <div id="search">
+        <h1>
+          <span></span>
+        </h1>
+
+        <div class="loading"><div></div><div></div><div></div><div></div></div>
+      </div>
+      <script src="dist/search_data-ABC123.js"></script>
+      </main>
+      """
+
+      patched = UnifiedDocs.patch_search_html(html)
+      assert patched =~ ~s(<div id="avm-search" class="avm-search" data-search-data-src="dist/search_data-ABC123.js">)
+      assert patched =~ ~s(<div id="search" hidden aria-hidden="true"></div>)
+      assert patched =~ ~s(<script src="dist/search_data-ABC123.js"></script>)
+      assert patched =~ "window.__avmSearchData = window.searchData; window.searchData = { items: [] };"
+    end
+
+    test "raises when search container is missing" do
+      assert_raise Mix.Error, ~r/Unexpected search\.html markup/, fn ->
+        UnifiedDocs.patch_search_html("<html><body>no search</body></html>")
+      end
+    end
+  end
+
+  describe "search_js/0" do
+    test "exposes __avmSearchEngine and contains no script tags" do
+      js = UnifiedDocs.search_js()
+      assert js =~ "window.__avmSearchEngine"
+      refute js =~ "<script"
+      refute js =~ "</script>"
+    end
+  end
+
+  describe "custom_html_assets/0" do
+    test "builds hashed dist CSS and JS tags with autocomplete meta" do
+      assets = UnifiedDocs.custom_html_assets()
+      assert assets.css_rel =~ ~r/^dist\/avm-docs-[0-9A-F]{8}\.css$/
+      assert assets.js_rel =~ ~r/^dist\/avm-docs-[0-9A-F]{8}\.js$/
+      assert assets.head_html =~ ~s(<meta name="exdoc:autocomplete" content="off">)
+      assert assets.head_html =~ ~s(<link rel="stylesheet" href="#{assets.css_rel}" />)
+      assert assets.body_html == ~s(<script src="#{assets.js_rel}"></script>\n)
     end
   end
 
