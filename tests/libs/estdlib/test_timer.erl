@@ -32,6 +32,12 @@ test() ->
     ok = test_send_after_2(),
     ok = test_send_after_3(),
     ok = test_apply_after(),
+    ok = test_send_interval_2(),
+    ok = test_send_interval_3(),
+    ok = test_apply_interval(),
+    ok = test_interval_owner_exit(),
+    ok = test_interval_badarg(),
+    ok = test_cancel_send_after(),
     ok.
 
 test_timer() ->
@@ -130,3 +136,79 @@ test_apply_after() ->
         after 10000 ->
             {error, timeout}
         end.
+
+test_send_interval_2() ->
+    {ok, TRef} = timer:send_interval(100, tick2),
+    ok = expect_ticks(tick2, 3),
+    {ok, cancel} = timer:cancel(TRef),
+    ok = flush(tick2),
+    ok = expect_no_tick(tick2, 300).
+
+test_send_interval_3() ->
+    {ok, TRef} = timer:send_interval(100, self(), tick3),
+    ok = expect_ticks(tick3, 3),
+    {ok, cancel} = timer:cancel(TRef),
+    ok = flush(tick3),
+    ok = expect_no_tick(tick3, 300).
+
+test_apply_interval() ->
+    Self = self(),
+    {ok, TRef} = timer:apply_interval(100, erlang, send, [Self, apply_tick]),
+    ok = expect_ticks(apply_tick, 3),
+    {ok, cancel} = timer:cancel(TRef),
+    % The last spawned process may still be about to send
+    timer:sleep(50),
+    ok = flush(apply_tick),
+    ok = expect_no_tick(apply_tick, 300).
+
+test_interval_owner_exit() ->
+    Self = self(),
+    {Pid, MRef} = spawn_opt(
+        fun() ->
+            {ok, _TRef} = timer:apply_interval(50, erlang, send, [Self, owner_tick])
+        end,
+        [monitor]
+    ),
+    ok =
+        receive
+            {'DOWN', MRef, process, Pid, normal} -> ok
+        after 5000 -> {error, timeout}
+        end,
+    timer:sleep(100),
+    ok = flush(owner_tick),
+    ok = expect_no_tick(owner_tick, 300).
+
+test_interval_badarg() ->
+    {error, badarg} = timer:send_interval(-1, badarg_tick),
+    {error, badarg} = timer:send_interval(not_a_time, self(), badarg_tick),
+    {error, badarg} = timer:apply_interval(-1, erlang, send, [self(), badarg_tick]),
+    {error, badarg} = timer:cancel(not_a_tref),
+    ok.
+
+test_cancel_send_after() ->
+    {ok, TRef} = timer:send_after(200, canceled_msg),
+    {ok, cancel} = timer:cancel(TRef),
+    ok = expect_no_tick(canceled_msg, 400).
+
+expect_ticks(_Tick, 0) ->
+    ok;
+expect_ticks(Tick, N) ->
+    receive
+        Tick -> expect_ticks(Tick, N - 1)
+    after 5000 ->
+        {error, {timeout, Tick, N}}
+    end.
+
+expect_no_tick(Tick, Timeout) ->
+    receive
+        Tick -> {error, {unexpected, Tick}}
+    after Timeout ->
+        ok
+    end.
+
+flush(Tick) ->
+    receive
+        Tick -> flush(Tick)
+    after 0 ->
+        ok
+    end.
