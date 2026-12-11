@@ -28,6 +28,10 @@ on:
       - 'CONTRIBUTING.md'
       - 'CHANGELOG.md'
       - 'CODE_OF_CONDUCT.md'
+      - 'C_CODING_STYLE.md'
+      - 'README.Md'
+      - 'SECURITY.md'
+      - 'version.cmake'
   push:
     repositories:
       - '!atomvm/AtomVM'
@@ -42,6 +46,10 @@ on:
       - 'CONTRIBUTING.md'
       - 'CHANGELOG.md'
       - 'CODE_OF_CONDUCT.md'
+      - 'C_CODING_STYLE.md'
+      - 'README.Md'
+      - 'SECURITY.md'
+      - 'version.cmake'
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
@@ -72,7 +80,7 @@ jobs:
           apt update -y
           DEBIAN_FRONTEND=noninteractive apt install -y git cmake doxygen graphviz python3-pip python3-virtualenv python3-setuptools python3-stemmer wget
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         id: sphinx-cache
         with:
           path: /home/runner/python-env/sphinx
@@ -101,7 +109,7 @@ jobs:
               echo "AVM_DOCS_NAME=${{ github.ref_name }}" | tr '/' '-' >> "$GITHUB_ENV";
             fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           repository: ${{ vars.GITHUB_REPOSITORY }}
           fetch-depth: 0
@@ -125,3 +133,101 @@ jobs:
           cmake ..
           cd doc
           make GitHub_CI_Publish_Docs
+
+  build-exdoc:
+    name: Build ExDoc
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Doxygen and Graphviz
+        run: |
+          sudo apt-get update -y
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y doxygen graphviz
+
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          elixir-version: "1.19"
+          hexpm-mirrors: |
+            https://builds.hex.pm
+            https://repo.hex.pm
+            https://cdn.jsdelivr.net/hex
+
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/mix
+            ~/.hex
+          key: ${{ runner.os }}-exdoc-otp28-ex1.19-${{ hashFiles('doc/gen_unified_docs.exs') }}
+          restore-keys: |
+            ${{ runner.os }}-exdoc-otp28-ex1.19-
+
+      - name: Test ExDoc generator
+        run: elixir doc/test_gen_unified_docs.exs
+
+      - name: Build unified ExDoc documentation
+        env:
+          SOURCE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: elixir doc/gen_unified_docs.exs --strict
+
+      - name: Verify ExDoc and EPUB outputs
+        run: |
+          set -eu
+          for f in doc/unified/index.html \
+                   doc/unified/welcome-to-atomvm.html \
+                   doc/unified/llms.txt \
+                   doc/unified/AtomVM.epub \
+                   doc/unified/_static/AtomVM-logo.png \
+                   doc/unified/_static/globalcontext-processes.svg; do
+            test -s "$f"
+          done
+          python3 - <<'PY'
+          import os, re, zipfile, xml.etree.ElementTree as ET
+
+          epub_path = "doc/unified/AtomVM.epub"
+          with zipfile.ZipFile(epub_path) as zf:
+              infos = zf.infolist()
+              assert infos[0].filename == "mimetype" and infos[0].compress_type == 0
+              assert zf.read("mimetype") == b"application/epub+zip"
+              root = ET.fromstring(zf.read("OEBPS/content.opf"))
+              ns = {"opf": "http://www.idpf.org/2007/opf"}
+              hrefs = {item.attrib["href"] for item in root.findall(".//opf:manifest/opf:item", ns)}
+              oebps = {i.filename[len("OEBPS/"):] for i in infos if i.filename.startswith("OEBPS/") and i.filename != "OEBPS/content.opf"}
+              missing = sorted(oebps - hrefs)
+              assert not missing, f"Missing from EPUB manifest: {missing}"
+              assert "_static/AtomVM-logo.png" in hrefs
+              xhtmls = {f for f in oebps if f.endswith(".xhtml")}
+              broken_html = []
+              for f in xhtmls:
+                  txt = zf.read("OEBPS/" + f).decode("utf-8")
+                  for val in re.findall(r'href="([^"]+)"', txt):
+                      target = val.split("#", 1)[0]
+                      if not val.startswith(("http://", "https://", "mailto:", "#")) and target.endswith(".html"):
+                          broken_html.append((f, val))
+              assert not broken_html, f"Broken .html links in EPUB: {broken_html[:5]}"
+
+          html_count = len([f for f in os.listdir("doc/unified") if f.endswith(".html")])
+          md_count = len([f for f in os.listdir("doc/unified") if f.endswith(".md")])
+          epub_mb = os.path.getsize(epub_path) / (1024 * 1024)
+          print(f"Verified ExDoc outputs: {html_count} HTML, {md_count} MD, {epub_mb:.2f} MiB EPUB")
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write("| Artifact | Value |\n| --- | --- |\n")
+                  fh.write(f"| HTML pages | {html_count} |\n")
+                  fh.write(f"| Markdown files | {md_count} |\n")
+                  fh.write(f"| EPUB size | {epub_mb:.2f} MiB |\n")
+          PY
+
+      - name: Upload unified ExDoc site artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: atomvm-exdoc
+          path: doc/unified/
+
+      - name: Upload unified EPUB artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: atomvm-epub
+          path: doc/unified/AtomVM.epub
