@@ -118,6 +118,13 @@ jobs:
           make GitHub_CI_Publish_Docs
           rm -frv "/__w/AtomVM/AtomVM/www/${{ github.ref_name }}"
           cp -av html "/__w/AtomVM/AtomVM/www/${{ github.ref_name }}"
+          # Future ExDoc publish flow (replaces Sphinx build above once ready;
+          # requires OTP >= 28 and Elixir >= 1.19 as in build-docs.yaml's build-exdoc job):
+          # SOURCE_REF="${{ github.ref_name }}" elixir doc/gen_unified_docs.exs --strict
+          # rm -frv "/__w/AtomVM/AtomVM/www/${{ github.ref_name }}"
+          # cp -av doc/unified "/__w/AtomVM/AtomVM/www/${{ github.ref_name }}"
+          # ln -s ../docs_config.js "/__w/AtomVM/AtomVM/www/${{ github.ref_name }}/docs_config.js"
+          # # When publishing a new tag/branch, also add it to /docs_config.js and /versions.json
       - name: Commit files
         id: commit_files
         if: github.repository == 'atomvm/AtomVM'
