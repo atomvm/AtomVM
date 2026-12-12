@@ -873,23 +873,18 @@ and return `{error, enotsup}` for the global hold calls.
 
 **Validation:** `rtems_peripheral_test` builds `test_peripherals.beam` for ADC/PWM,
 RTC storage, light sleep, expired timers and scheduler resumption. Emulator
-coverage varies by chip. With esp-emulator 0.51.0, C6's RTC advances and timer
-wake is reported, but the hardware backend stalls at the post-wake eFuse-IDLE
-barrier: the emulated controller reports state 0 instead of IDLE (1).
-A timer-only application built against the unmodified reference ESP-IDF revision
-also stalls in its `pmu_sleep_finish()` at the same register and IDLE check;
-this failure is not specific to RTEMS bring-up. C3 stalls earlier, waiting for
-RTC sleep wake/reject flags that remain zero; the reference IDF timer-only app
-reproduces this too. Both C3 firmware stacks pass timer sleep on Wokwi, and
-RTEMS C3 also passes peripheral/scheduler resumption with the real sleep backend.
+coverage varies by chip. C3 and C6 pass timer light sleep on esp-emulator
+1.5.0 and Wokwi. RTEMS C3 also passes peripheral/scheduler resumption with
+the real sleep backend on Wokwi.
 Physical C3 revision v0.4 passes boot and peripheral tests, including repeated
 light sleep, timer wake, pending Erlang timers and worker resumption.
 P4 revisions 1.0 and 3.1 pass Wokwi boot and peripheral tests with the real sleep
 backend, including repeated timer sleep, RTC retention and worker resumption.
-C5/H2/S31 RTC counters still read zero in esp-emulator boot testing. CI tests
-scheduler/clock integration separately with `-DRTEMS_SLEEP_TEST_FIXTURE=ON`,
-which replaces only the RTC counter and PMU entry point; the normal boot test retains the hardware
-backend and exposes the C3/C6 failures. Never use the fixture in firmware for a
+On S31, esp-emulator 1.5.0 advances the RTC but never signals PMU wake or
+rejection. CI checks the S31 boot markers on Wokwi when a token is available.
+Wokwi reports an unavailable RTC, so this checks boot, not timer wakeup.
+CI tests scheduler/clock integration separately with `-DRTEMS_SLEEP_TEST_FIXTURE=ON`,
+which replaces only the RTC counter and PMU entry point. Never use the fixture in firmware for a
 board. Physical C3 also passes deep-sleep timer wake, RTC counter continuity
 and retained binary storage across reset. Its wake-cause read uses the RTC wake
 status register directly, matching ESP-IDF. Power consumption, analog accuracy

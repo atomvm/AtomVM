@@ -1205,11 +1205,10 @@ jobs:
         sh "$RUNNER_TEMP/esp-emu-install.sh" --version "${RTEMS_ESP_EMU_VERSION}"
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-    # C3/C6 timer light sleep hangs in the pinned emulator, including with
-    # pure ESP-IDF firmware. Keep full boot coverage on Wokwi below.
-    # See src/platforms/rtems/EMULATOR_ISSUE.md.
+    # On S31, esp-emulator 1.5.0 advances the RTC but never signals PMU
+    # wake or rejection. Check the same boot image and markers on Wokwi.
     - name: Run boot test on esp-emulator
-      if: matrix.chip != 'esp32c3' && matrix.chip != 'esp32c6'
+      if: matrix.chip != 'esp32s31'
       env:
         BOOT_MARKERS: ${{ matrix.boot_markers }}
       run: |
@@ -1218,7 +1217,7 @@ jobs:
         test -f "$BIN"
         export PATH="$HOME/.local/bin:$PATH"
         emu_opts=(--timeout 30s)
-        if [ "${{ matrix.chip }}" = "esp32s31" ] || [ "${{ matrix.chip }}" = "esp32p4" ]; then
+        if [ "${{ matrix.chip }}" = "esp32p4" ]; then
           emu_opts=(--batch-size 50000 --timeout 90s)
         fi
         output=$(esp-emu --chip ${{ matrix.chip }} "${emu_opts[@]}" --firmware "$BIN" --exit-on "Return value: ok" 2>&1)
@@ -1259,7 +1258,7 @@ jobs:
         "$GITHUB_WORKSPACE/src/platforms/rtems/tools/run-wokwi.sh" \
           "${{ matrix.chip }}" "$GITHUB_WORKSPACE/src/platforms/rtems/build"
         # Preserve the emulator boot-marker checks on its replacement path.
-        if [ "${{ matrix.chip }}" = esp32c3 ] || [ "${{ matrix.chip }}" = esp32c6 ]; then
+        if [ "${{ matrix.chip }}" = esp32s31 ]; then
           log=src/platforms/rtems/build/wokwi/serial.log
           grep -Fq '{atomvm_rtems_boot,rtems}' "$log"
           read -r -a boot_markers <<< "$BOOT_MARKERS"
@@ -1292,7 +1291,7 @@ jobs:
           build-host/libs/atomvmlib-rtems.avm
         # RTC/power coverage varies by chip. Isolate scheduler integration
         # with the fixture; the boot tests above retain the hardware backend
-        # (Wokwi only for C3/C6; see EMULATOR_ISSUE.md).
+        # (Wokwi only for S31).
         cmake -S src/platforms/rtems -B src/platforms/rtems/build-peripherals -G Ninja \
           -DCMAKE_TOOLCHAIN_FILE=cmake/rtems-toolchain.cmake \
           -DRTEMS_PREFIX="${{ matrix.prefix }}" \

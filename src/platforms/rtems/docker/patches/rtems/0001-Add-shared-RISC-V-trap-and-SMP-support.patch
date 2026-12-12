@@ -16,7 +16,7 @@ Signed-off-by: Peter Madsen-Mygdal <petermm@gmail.com>
  4 files changed, 78 insertions(+), 5 deletions(-)
 
 diff --git a/bsps/riscv/shared/start/start.S b/bsps/riscv/shared/start/start.S
-index a98968c490cd93844d80ffaf14379b0a4c20bf06..06ac11401b7f48e3453c468d2f8121feee3ab957 100644
+index a98968c490cd93844d80ffaf14379b0a4c20bf06..7681f8bb10468a41e11108e8e95f7926126cab68 100644
 --- a/bsps/riscv/shared/start/start.S
 +++ b/bsps/riscv/shared/start/start.S
 @@ -51,6 +51,10 @@
@@ -96,15 +96,15 @@ index a98968c490cd93844d80ffaf14379b0a4c20bf06..06ac11401b7f48e3453c468d2f8121fe
  	li	a0, 0
  	tail	boot_card
  
-@@ -230,6 +271,8 @@ RISCV_Start_on_processor:
- 	csrw	mtvec, t0
- #endif
+@@ -237,6 +278,8 @@ RISCV_Start_on_processor:
+ #ifdef RTEMS_SMP
+ 	LADDR	sp, _ISR_Stack_area_begin
  
 +	beqz	a0, .Lboot_processor
 +
  	/*
- 	 * Load stack pointer, setup per-cpu storage, and branch to secondary
- 	 * processor start if necessary.
+ 	 * Check that this is a configured processor.  If not, then there is
+ 	 * not much that can be done since we do not have a stack available for
 @@ -245,6 +288,8 @@ RISCV_Start_on_processor:
  	lw	t3, _SMP_Processor_configured_maximum
  	bgeu	a0, t3, .Lwfi
@@ -207,4 +207,3 @@ index cee451b2c40bc9c92426c2d832a4b718acf7307c..25829e32871f8313bb1e5941f84b3265
  - riscv/noelgp32
 -- 
 2.54.0 (Apple Git-157)
-

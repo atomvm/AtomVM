@@ -37,10 +37,12 @@ start() ->
             ok = expect_socket_unsupported(),
             ok;
         ok ->
-            ok = dhcp_ok(),
+            Addr = dhcp_address(),
             ok = echo_server(),
             ok = tcp_outbound_ok(),
             ok = atomvm_rtems:wait_resolver(?RESOLVER_TIMEOUT_MS),
+            % Route diagnostics can interleave with the DHCP marker during setup.
+            erlang:display({dhcp, ok, Addr}),
             erlang:display({resolver, ok}),
             ok = dns_ok(),
             ok;
@@ -66,13 +68,12 @@ expect_socket_unsupported() ->
             ok
     end.
 
-dhcp_ok() ->
+dhcp_address() ->
     case atomvm_rtems:ifaddrs() of
         {ok, Addrs} ->
             case find_if(Addrs, "ffec0") of
                 {ok, Addr} ->
-                    erlang:display({dhcp, ok, Addr}),
-                    ok;
+                    Addr;
                 not_found ->
                     erlang:error({dhcp_no_ffec0, Addrs})
             end;
