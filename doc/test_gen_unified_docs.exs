@@ -259,6 +259,52 @@ defmodule AtomVM.UnifiedDocsTest do
     end
   end
 
+  describe "convert_html_tables/1" do
+    test "converts edoc's leftover <table> text into a GFM pipe table" do
+      md =
+        "Ranges are shown below: <table><tr><th> Attenuation </th><th> Min </th></tr>" <>
+          "<tr><td>`db_0`</td><td>0-100</td></tr>" <>
+          "<tr><td>`bd_11` | `db_12`</td><td>0-150</td></tr></table> Consult the datasheet."
+
+      assert UnifiedDocs.convert_html_tables(md) ==
+               """
+               Ranges are shown below:
+
+               | Attenuation | Min |
+               | --- | --- |
+               | `db_0` | 0-100 |
+               | `bd_11` \\| `db_12` | 0-150 |
+
+               Consult the datasheet.\
+               """
+    end
+
+    test "collapses whitespace in cells and pads short rows" do
+      md = "<table><tr><th>A</th><th>B</th></tr><tr><td>multi\n   line</td></tr></table>"
+
+      assert UnifiedDocs.convert_html_tables(md) =~ "| A | B |\n| --- | --- |\n| multi line |  |"
+    end
+
+    test "converts every table in the text" do
+      md = "<table><tr><th>A</th></tr></table> and <table><tr><th>B</th></tr></table>"
+      result = UnifiedDocs.convert_html_tables(md)
+      assert result =~ "| A |"
+      assert result =~ "| B |"
+      refute result =~ "<table>"
+    end
+
+    test "leaves fenced code blocks and text without tables untouched" do
+      md = "Plain text.\n\n```erlang\nX = \"<table><tr><td>1</td></tr></table>\".\n```\n"
+      assert UnifiedDocs.convert_html_tables(md) == md
+      assert UnifiedDocs.convert_html_tables("No tables here.") == "No tables here."
+    end
+
+    test "keeps a table without rows as-is instead of dropping content" do
+      md = "<table>just text</table>"
+      assert UnifiedDocs.convert_html_tables(md) == md
+    end
+  end
+
   describe "sidebar_css/0" do
     test "wraps long sidebar items instead of truncating with ellipsis" do
       css = UnifiedDocs.sidebar_css()

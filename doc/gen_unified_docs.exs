@@ -964,9 +964,13 @@ defmodule AtomVM.UnifiedDocs do
 
   defp postprocess_erlang_markdown(md, callback_only) do
     with_erlang_blocks =
-      Regex.replace(~r/^```text\r?\n(.*?)^```/ms, md, fn _full, body ->
-        "```erlang\n#{dedent_code_block(body)}\n```"
-      end)
+      md
+      |> convert_html_tables()
+      |> then(
+        &Regex.replace(~r/^```text\r?\n(.*?)^```/ms, &1, fn _full, body ->
+          "```erlang\n#{dedent_code_block(body)}\n```"
+        end)
+      )
 
     if MapSet.size(callback_only) == 0 do
       with_erlang_blocks
@@ -985,6 +989,62 @@ defmodule AtomVM.UnifiedDocs do
       end)
       |> Enum.join("```")
     end
+  end
+
+  @doc false
+  # edoc's chunk layout (`edoc_layout_chunks`) only keeps the tags supported by
+  # `shell_docs`, which does not include `<table>`.  Such tables end up as literal
+  # `<table><tr><th>...` text in the generated Markdown, so turn them into GFM
+  # pipe tables.  Fenced code blocks are left untouched.
+  def convert_html_tables(md) do
+    md
+    |> String.split("```")
+    |> Enum.with_index()
+    |> Enum.map(fn
+      {segment, idx} when rem(idx, 2) == 0 ->
+        Regex.replace(~r/[ \t]*<table>(.*?)<\/table>[ \t]*/s, segment, fn _full, body ->
+          case html_table_to_gfm(body) do
+            nil -> "<table>#{body}</table>"
+            table -> "\n\n#{table}\n\n"
+          end
+        end)
+
+      {code_segment, _idx} ->
+        code_segment
+    end)
+    |> Enum.join("```")
+  end
+
+  defp html_table_to_gfm(body) do
+    rows =
+      ~r/<tr>(.*?)<\/tr>/s
+      |> Regex.scan(body, capture: :all_but_first)
+      |> Enum.map(fn [row] ->
+        ~r/<(th|td)>(.*?)<\/\1>/s
+        |> Regex.scan(row, capture: :all_but_first)
+        |> Enum.map(fn [_tag, cell] -> clean_table_cell(cell) end)
+      end)
+      |> Enum.reject(&(&1 == []))
+
+    case rows do
+      [] ->
+        nil
+
+      [header | body_rows] ->
+        width = rows |> Enum.map(&length/1) |> Enum.max()
+        pad = fn row -> row ++ List.duplicate("", width - length(row)) end
+        render = fn row -> "| " <> Enum.join(pad.(row), " | ") <> " |" end
+        separator = "|" <> String.duplicate(" --- |", width)
+
+        Enum.join([render.(header), separator | Enum.map(body_rows, render)], "\n")
+    end
+  end
+
+  defp clean_table_cell(cell) do
+    cell
+    |> String.replace(~r/\s+/, " ")
+    |> String.trim()
+    |> String.replace("|", "\\|")
   end
 
   defp dedent_code_block(body) do
