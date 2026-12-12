@@ -1,11 +1,11 @@
-From 954545b3a152132c917b6859864742957e06e5da Mon Sep 17 00:00:00 2001
+From a8a3787c8762a0b61d5b0a7938ec72b7c970fddc Mon Sep 17 00:00:00 2001
 From: Peter Madsen-Mygdal <petermm@gmail.com>
 Date: Wed, 28 Oct 2026 17:54:13 +0100
 Subject: [PATCH 8/9] Fix ESP32 interrupt routing and clock ticks
 
 Install chip-specific interrupt matrices, CLIC/PLIC state and CPU gates.
 Keep Wi-Fi/Bluetooth routes, dedicated SMP IPIs and the emulator fallback
-together with the corrected systimer frequency and boot-CPU tick policy.
+together with the boot-CPU tick policy.
 
 Consolidates legacy kernel patches: 0002, 0009, 0012, 0013, 0014, 0015,
 0016, 0017, 0019, 0021, 0032, 0034, 0035, 0036, 0037, 0038, 0039.
@@ -14,24 +14,15 @@ Co-authored-by: Samuel Price <thesamprice@gmail.com>
 Assisted-by: Claude Opus 5 (1M context) <noreply@anthropic.com>
 Signed-off-by: Peter Madsen-Mygdal <petermm@gmail.com>
 ---
- bsps/riscv/esp32/clock/clockdrv_systimer.c |   6 +-
+ bsps/riscv/esp32/clock/clockdrv_systimer.c |   4 +
  bsps/riscv/esp32/include/bsp/irq.h         |   6 +
  bsps/riscv/esp32/irq/irq_c3.c              | 709 +++++++++++++++++++--
- 3 files changed, 677 insertions(+), 44 deletions(-)
+ 3 files changed, 676 insertions(+), 43 deletions(-)
 
 diff --git a/bsps/riscv/esp32/clock/clockdrv_systimer.c b/bsps/riscv/esp32/clock/clockdrv_systimer.c
-index 6a54bbb4c87bb71b9d942e7322d50335be0fcfa1..9456ed3a03d8b2d89f0ab85607dd9f4c98543cfd 100644
+index 6cfcf8fba2ef4b23fb3b87adddd1fa0f3093e978..9456ed3a03d8b2d89f0ab85607dd9f4c98543cfd 100644
 --- a/bsps/riscv/esp32/clock/clockdrv_systimer.c
 +++ b/bsps/riscv/esp32/clock/clockdrv_systimer.c
-@@ -115,7 +115,7 @@ static void systimer_clock_handler_install( rtems_interrupt_handler handler )
- #define SYSTIMER_REG( reg ) *( (volatile uint32_t *) ( SYSTIMER_BASE + reg ) )
- 
- /* The SYSTIMER always operates at 16MHz */
--#define SYSTIMER_FREQUENCY ( 16ULL * 1024 * 1024 )
-+#define SYSTIMER_FREQUENCY ( 16000000ULL )
- 
- static uint32_t systimer_get_timecount( struct timecounter *arg )
- {
 @@ -208,4 +208,8 @@ static void systimer_clock_at_tick( void )
  
  #define Clock_driver_support_at_tick( arg ) systimer_clock_at_tick()
@@ -958,3 +949,6 @@ index 8cf25ff92a262d23773c406bef59431b667aad45..376d80fef264a11222067bfb44f5da87
  
    /* adjust priority to the range RTEMS uses */
    *priority -= 1;
+-- 
+2.54.0 (Apple Git-157)
+

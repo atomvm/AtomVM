@@ -1,4 +1,4 @@
-From 9f872a79ed905e2a3da43e19fb0649d4d0017a80 Mon Sep 17 00:00:00 2001
+From 04ae3176249a33fe1c275673c6022ef5e2586af8 Mon Sep 17 00:00:00 2001
 From: Peter Madsen-Mygdal <petermm@gmail.com>
 Date: Wed, 28 Oct 2026 17:54:09 +0100
 Subject: [PATCH 2/9] Add ESP32 board definitions and memory maps
@@ -28,9 +28,9 @@ Signed-off-by: Peter Madsen-Mygdal <petermm@gmail.com>
  spec/build/bsps/riscv/esp32/bspesp32p4db.yml  |  22 +++
  .../build/bsps/riscv/esp32/bspesp32p4v1db.yml |  25 +++
  spec/build/bsps/riscv/esp32/bspesp32s31db.yml |  22 +++
- spec/build/bsps/riscv/esp32/grp.yml           |  18 ++
+ spec/build/bsps/riscv/esp32/grp.yml           |  16 ++
  spec/build/bsps/riscv/esp32/linkcmds.yml      |  46 ++++-
- .../build/bsps/riscv/esp32/optchipvariant.yml |  33 ++++
+ .../build/bsps/riscv/esp32/optchipvariant.yml |  12 ++
  .../riscv/esp32/optcodeflashmappedbase.yml    |  29 +++
  .../riscv/esp32/optdataflashmappedbase.yml    |  32 +++
  .../bsps/riscv/esp32/optdramromreserve.yml    |  51 +++++
@@ -42,7 +42,7 @@ Signed-off-by: Peter Madsen-Mygdal <petermm@gmail.com>
  spec/build/bsps/riscv/esp32/optvariant.yml    |  13 ++
  .../bsps/riscv/optbspstartcopysections.yml    |   9 +-
  .../bsps/riscv/optespressifdirectboot.yml     |   9 +-
- 29 files changed, 1536 insertions(+), 7 deletions(-)
+ 29 files changed, 1513 insertions(+), 7 deletions(-)
  create mode 100644 bsps/riscv/esp32/include/c5/chip_definitions.h
  create mode 100644 bsps/riscv/esp32/include/c6/chip_definitions.h
  create mode 100644 bsps/riscv/esp32/include/h2/chip_definitions.h
@@ -55,7 +55,6 @@ Signed-off-by: Peter Madsen-Mygdal <petermm@gmail.com>
  create mode 100644 spec/build/bsps/riscv/esp32/bspesp32p4db.yml
  create mode 100644 spec/build/bsps/riscv/esp32/bspesp32p4v1db.yml
  create mode 100644 spec/build/bsps/riscv/esp32/bspesp32s31db.yml
- create mode 100644 spec/build/bsps/riscv/esp32/optchipvariant.yml
  create mode 100644 spec/build/bsps/riscv/esp32/optcodeflashmappedbase.yml
  create mode 100644 spec/build/bsps/riscv/esp32/optdataflashmappedbase.yml
  create mode 100644 spec/build/bsps/riscv/esp32/optdramromreserve.yml
@@ -1331,19 +1330,10 @@ index 0000000000000000000000000000000000000000..0c5ccb8da6273db858700601a9b5a4c5
 +source: []
 +type: build
 diff --git a/spec/build/bsps/riscv/esp32/grp.yml b/spec/build/bsps/riscv/esp32/grp.yml
-index c4d0f704de82b4ddbb74d392ad584d3311bca0bf..e69da98a124731beb4aa27aabdf67caae4789391 100644
+index 23b09c6959fce86982c2e6689bbdfba86548ee76..e69da98a124731beb4aa27aabdf67caae4789391 100644
 --- a/spec/build/bsps/riscv/esp32/grp.yml
 +++ b/spec/build/bsps/riscv/esp32/grp.yml
-@@ -18,6 +18,8 @@ links:
-   uid: ../../optconsolebaud
- - role: build-dependency
-   uid: ../../optgcc
-+- role: build-dependency
-+  uid: optchipvariant
- - role: build-dependency
-   uid: optvariant
- - role: build-dependency
-@@ -34,6 +36,22 @@ links:
+@@ -36,6 +36,22 @@ links:
    uid: optcodesize
  - role: build-dependency
    uid: ../optespressifdirectboot
@@ -1434,22 +1424,13 @@ index ff4ec804e50f747cd0e9bb485d6dd3811b78aaf0..9c48c172fdf5308c2f361f5a13ea19a4
    REGION_ALIAS ("REGION_RODATA", DATA_FLASH_MAPPED);
    REGION_ALIAS ("REGION_RODATA_LOAD", DATA_FLASH_RAW);
 diff --git a/spec/build/bsps/riscv/esp32/optchipvariant.yml b/spec/build/bsps/riscv/esp32/optchipvariant.yml
-new file mode 100644
-index 0000000000000000000000000000000000000000..c4a0023e1dd8cddd11fca2badd07c37781b954d8
---- /dev/null
+index c7398669d67cadedc056a2ef891d580dd2987436..383662303a3cf37f609687c04a940ccbf8c9c966 100644
+--- a/spec/build/bsps/riscv/esp32/optchipvariant.yml
 +++ b/spec/build/bsps/riscv/esp32/optchipvariant.yml
-@@ -0,0 +1,33 @@
-+SPDX-License-Identifier: CC-BY-SA-4.0 OR BSD-2-Clause
-+actions:
-+- get-string: null
-+- env-assign: null
-+build-type: option
-+copyrights:
-+- Copyright (C) 2026 Kinsey Moore <wkmoore@gmail.com>
-+- Copyright (C) 2026 Peter M. <petermm@gmail.com>
-+default:
-+- enabled-by: riscv/esp32c3db
-+  value: 'c3'
+@@ -8,6 +8,18 @@ copyrights:
+ default:
+ - enabled-by: riscv/esp32c3db
+   value: 'c3'
 +- enabled-by: riscv/esp32c5db
 +  value: 'c5'
 +- enabled-by: riscv/esp32c6db
@@ -1462,16 +1443,9 @@ index 0000000000000000000000000000000000000000..c4a0023e1dd8cddd11fca2badd07c377
 +  value: 'p4v1'
 +- enabled-by: riscv/esp32s31db
 +  value: 's31'
-+- enabled-by: true
-+  value: 'invalid'
-+description: |
-+  Chip variant directory, used to install the chip definitions header where
-+  ESPRESSIF_CHIP_HEADER says it will be
-+enabled-by: true
-+format: '{}'
-+links: []
-+name: ESPRESSIF_CHIP_VARIANT
-+type: build
+ - enabled-by: true
+   value: 'invalid'
+ description: |
 diff --git a/spec/build/bsps/riscv/esp32/optcodeflashmappedbase.yml b/spec/build/bsps/riscv/esp32/optcodeflashmappedbase.yml
 new file mode 100644
 index 0000000000000000000000000000000000000000..7e0ba4e83d15ff41b6639d606168bd29e1200321
@@ -1865,3 +1839,6 @@ index 7d62a80c3f62e4000703276e5bfaf8a70eec2c86..2e084e635ef10ae12e5174a899c824d3
    value: true
  - enabled-by: true
    value: false
+-- 
+2.54.0 (Apple Git-157)
+

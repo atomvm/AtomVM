@@ -1,4 +1,4 @@
-From 01916c65a8753d8146504d2922e3959290a7533d Mon Sep 17 00:00:00 2001
+From 012453f7894413512974aebde1dff3156efc5660 Mon Sep 17 00:00:00 2001
 From: Peter Madsen-Mygdal <petermm@gmail.com>
 Date: Wed, 28 Oct 2026 17:54:09 +0100
 Subject: [PATCH 1/9] Add shared RISC-V trap and SMP support
@@ -16,12 +16,12 @@ Signed-off-by: Peter Madsen-Mygdal <petermm@gmail.com>
  4 files changed, 78 insertions(+), 5 deletions(-)
 
 diff --git a/bsps/riscv/shared/start/start.S b/bsps/riscv/shared/start/start.S
-index 368f7e2ab2f8e259eb96a6fc7d4014748c0c1207..ad1b1e6c68eeadf85a580d95349edd74a9c6c125 100644
+index a98968c490cd93844d80ffaf14379b0a4c20bf06..06ac11401b7f48e3453c468d2f8121feee3ab957 100644
 --- a/bsps/riscv/shared/start/start.S
 +++ b/bsps/riscv/shared/start/start.S
-@@ -35,6 +35,10 @@
- #include <bsp/linker-symbols.h>
- #include <bspopts.h>
+@@ -51,6 +51,10 @@
+ 	.endm
+ #endif
  
 +#ifdef ESPRESSIF_CHIP_HEADER
 +#include RTEMS_XSTRING( ESPRESSIF_CHIP_HEADER )
@@ -30,7 +30,7 @@ index 368f7e2ab2f8e259eb96a6fc7d4014748c0c1207..ad1b1e6c68eeadf85a580d95349edd74
  PUBLIC(_start)
  
  	.section	.bsp_start_text, "wax", @progbits
-@@ -55,6 +59,43 @@ PUBLIC(_start)
+@@ -71,6 +75,43 @@ PUBLIC(_start)
  TYPE_FUNC(_start)
  SYM(_start):
  
@@ -74,7 +74,7 @@ index 368f7e2ab2f8e259eb96a6fc7d4014748c0c1207..ad1b1e6c68eeadf85a580d95349edd74
  #ifndef RISCV_USE_S_MODE
  	csrr	a0, mhartid
  #endif
-@@ -118,6 +159,10 @@ SYM(_start):
+@@ -147,6 +188,10 @@ SYM(_start):
  	call riscv_mmu_setup
  #endif
  
@@ -85,7 +85,7 @@ index 368f7e2ab2f8e259eb96a6fc7d4014748c0c1207..ad1b1e6c68eeadf85a580d95349edd74
  #if defined(RTEMS_SMP)
  	/* Give go to secondary processors */
  	LADDR	t0, .Lsecondary_processor_go
-@@ -125,10 +170,6 @@ SYM(_start):
+@@ -154,10 +199,6 @@ SYM(_start):
  	amoswap.w	zero, zero, 0(t0)
  #endif
  
@@ -96,25 +96,25 @@ index 368f7e2ab2f8e259eb96a6fc7d4014748c0c1207..ad1b1e6c68eeadf85a580d95349edd74
  	li	a0, 0
  	tail	boot_card
  
-@@ -182,6 +223,8 @@ RISCV_Start_on_processor:
- 	li	t3, RISCV_BOOT_HARTID
- 	sub	a0, a0, t3
+@@ -230,6 +271,8 @@ RISCV_Start_on_processor:
+ 	csrw	mtvec, t0
+ #endif
  
 +	beqz	a0, .Lboot_processor
 +
  	/*
- 	 * Check that this is a configured processor.  If not, then there is
- 	 * not much that can be done since we do not have a stack available for
-@@ -190,6 +233,8 @@ RISCV_Start_on_processor:
+ 	 * Load stack pointer, setup per-cpu storage, and branch to secondary
+ 	 * processor start if necessary.
+@@ -245,6 +288,8 @@ RISCV_Start_on_processor:
  	lw	t3, _SMP_Processor_configured_maximum
  	bgeu	a0, t3, .Lwfi
  
 +.Lboot_processor:
 +
  	/* Adjust stack pointer */
- #ifdef __riscv_mul
- 	addi	t0, a0, 1
-@@ -240,7 +285,11 @@ RISCV_Start_on_processor:
+ 	LADDR	t2, _ISR_Stack_size
+ 	mv	t0, a0
+@@ -284,7 +329,11 @@ RISCV_Start_on_processor:
  	mv	a0, t3
  	call	bsp_start_on_secondary_processor
  
@@ -144,10 +144,10 @@ index 6117b4fdd2bfe8a93178429ce6b27ab01bb7f778..a55f8bde9a64a6e92c11ee1fe2e942f9
  }
 +#endif
 diff --git a/cpukit/score/cpu/riscv/riscv-exception-handler.S b/cpukit/score/cpu/riscv/riscv-exception-handler.S
-index a1fb760291543b1a187a4dd7c471efd0c40ad473..f5a253cf146dee152c2605fae0d53b239fdb7f38 100644
+index 9ac18098dd52e88840f142efc9b8b78dd294b44f..017ab983f4a47b3a052858736ec91464792bc76a 100644
 --- a/cpukit/score/cpu/riscv/riscv-exception-handler.S
 +++ b/cpukit/score/cpu/riscv/riscv-exception-handler.S
-@@ -60,9 +60,15 @@ PUBLIC(_RISCV_Vector_table)
+@@ -62,9 +62,15 @@ PUBLIC(_RISCV_Vector_table)
   */
  TYPE_FUNC(_RISCV_Vector_table)
  SYM(_RISCV_Vector_table):
@@ -164,7 +164,7 @@ index a1fb760291543b1a187a4dd7c471efd0c40ad473..f5a253cf146dee152c2605fae0d53b23
  
  .LRISCV_Exception_handler:
  	addi	sp, sp, -CPU_INTERRUPT_FRAME_SIZE
-@@ -133,6 +139,11 @@ SYM(_RISCV_Vector_table):
+@@ -104,6 +110,11 @@ SYM(_RISCV_Vector_table):
  	 */
  	bgez	a0, .Lsynchronous_exception
  
@@ -176,7 +176,7 @@ index a1fb760291543b1a187a4dd7c471efd0c40ad473..f5a253cf146dee152c2605fae0d53b23
  	/*
  	 * Interrupt exception, clear MDT bit.
  	 * This is only necessary if the Smdbltrp extension is implemented.
-@@ -239,6 +250,14 @@ SYM(_RISCV_Vector_table):
+@@ -210,6 +221,14 @@ SYM(_RISCV_Vector_table):
  
  .Lthread_dispatch_done:
  
@@ -192,7 +192,7 @@ index a1fb760291543b1a187a4dd7c471efd0c40ad473..f5a253cf146dee152c2605fae0d53b23
  	LREG	a0, RISCV_INTERRUPT_FRAME_STATUS(sp)
  	LREG	a1, RISCV_INTERRUPT_FRAME_EPC(sp)
 diff --git a/spec/build/cpukit/optsmp.yml b/spec/build/cpukit/optsmp.yml
-index 06714cbab86c16f9cd00eb3a8766cc90851df0aa..8505a869fa5d0eee6c2b60da9bbb2e2f3c7e3cde 100644
+index cee451b2c40bc9c92426c2d832a4b718acf7307c..25829e32871f8313bb1e5941f84b32651449aa78 100644
 --- a/spec/build/cpukit/optsmp.yml
 +++ b/spec/build/cpukit/optsmp.yml
 @@ -30,6 +30,9 @@ enabled-by:
@@ -204,4 +204,7 @@ index 06714cbab86c16f9cd00eb3a8766cc90851df0aa..8505a869fa5d0eee6c2b60da9bbb2e2f
 +- riscv/esp32p4v1db
  - riscv/grv32imafdc
  - riscv/mpfs64imafdc
- - riscv/noel32imafd
+ - riscv/noelgp32
+-- 
+2.54.0 (Apple Git-157)
+
