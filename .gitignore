@@ -11,6 +11,11 @@ build/**
 xcode/**
 examples/**/build
 libs/**/build
+libs/estdlib/_build
+libs/estdlib/doc
+libs/eavmlib/_build
+libs/eavmlib/doc
+doc/unified
 src/platforms/esp32/dependencies.lock
 src/platforms/esp32/managed_components/**
 src/platforms/esp32/build/**
