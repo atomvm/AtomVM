@@ -144,6 +144,17 @@ generate_defaultatoms(libAtomVM "${CMAKE_CURRENT_SOURCE_DIR}/defaultatoms.def"
 option(AVM_DEFAULT_ATOMS_IN_RAM "Index default atoms in RAM instead of using the flash registry" ON)
 target_compile_definitions(libAtomVM PUBLIC AVM_DEFAULT_ATOMS_IN_RAM=$<BOOL:${AVM_DEFAULT_ATOMS_IN_RAM}>)
 
+# Keep platform defaults out of the cache so menuconfig changes take effect.
+if(NOT DEFINED AVM_ATOM_TABLE_INITIAL_ENTRIES OR DEFINED CACHE{AVM_ATOM_TABLE_INITIAL_ENTRIES})
+    set(AVM_ATOM_TABLE_INITIAL_ENTRIES "0" CACHE STRING "Startup atom table entries (0: default growth)")
+endif()
+if(NOT AVM_ATOM_TABLE_INITIAL_ENTRIES MATCHES "^(0|[1-9][0-9]*)$")
+    message(FATAL_ERROR "AVM_ATOM_TABLE_INITIAL_ENTRIES must be a non-negative decimal integer")
+endif()
+if(NOT AVM_ATOM_TABLE_INITIAL_ENTRIES STREQUAL "0")
+    target_compile_definitions(libAtomVM PRIVATE AVM_ATOM_TABLE_INITIAL_ENTRIES=${AVM_ATOM_TABLE_INITIAL_ENTRIES})
+endif()
+
 option(AVM_COMPACT_ATOM_INDICES "Use 16-bit atom indices (at most 65535 atoms)" OFF)
 option(AVM_COMPACT_LABELS "Use 16-bit code offsets when the module fits" ON)
 option(AVM_USE_LABEL_TABLES "Use validated avmL chunks instead of scanning bytecode" ON)

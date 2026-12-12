@@ -38,6 +38,24 @@ menu "AtomVM configuration"
             including default atoms. Leave disabled for 4-byte indices, subject
             to available RAM and atom-term encoding limits.
 
+    config AVM_ATOM_TABLE_INITIAL_ENTRIES
+        int "Minimum atom table entries allocated at startup (0: default)"
+        range 0 65535
+        default 0
+        help
+            Reserve space for atom entries and matching hash buckets at VM
+            startup. This can reduce heap fragmentation during module loading,
+            especially on devices without PSRAM. If the entries array grows
+            later, it may land in the middle of a large free region and split
+            it for the lifetime of the VM.
+
+            On ESP32, each entry uses 8 bytes with compact atom indices or
+            12 bytes otherwise, plus the hash buckets. Size the reservation
+            for the entries used by a typical full startup, with a little
+            headroom for modules loaded later. Zero keeps the default startup
+            size. The table can still grow if needed. If the reservation does
+            not fit in RAM, the VM cannot start.
+
     config AVM_COMPACT_LABELS
         bool "Use compact bytecode label offsets"
         default y

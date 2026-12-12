@@ -46,6 +46,9 @@
 #ifndef DEFAULT_SIZE
 #define DEFAULT_SIZE 32
 #endif
+#ifndef AVM_ATOM_TABLE_INITIAL_ENTRIES
+#define AVM_ATOM_TABLE_INITIAL_ENTRIES 0
+#endif
 #define MAX_ATOM_LEN ((1 << 12) - 1)
 #define ATOM_TABLE_NOT_FOUND_MARKER ((atom_index_t) -1)
 // Reserve the sentinel and never allocate an ID that cannot fit in an atom term.
@@ -69,6 +72,10 @@ struct AtomEntry
     atom_index_t next;
 };
 
+_Static_assert((uintmax_t) AVM_ATOM_TABLE_INITIAL_ENTRIES <= ATOM_TABLE_MAX_ATOMS
+        && (uintmax_t) AVM_ATOM_TABLE_INITIAL_ENTRIES <= SIZE_MAX / sizeof(struct AtomEntry),
+    "AVM_ATOM_TABLE_INITIAL_ENTRIES exceeds the supported atom table capacity");
+
 struct AtomTable
 {
     size_t capacity;
@@ -85,18 +92,26 @@ struct AtomTable
 
 struct AtomTable *atom_table_new(void)
 {
+    // Reserve storage before loading modules so growth does not leave a
+    // long-lived entries block in the middle of the heap.
+    size_t entries_capacity = AVM_ATOM_TABLE_INITIAL_ENTRIES > DEFAULT_SIZE ? AVM_ATOM_TABLE_INITIAL_ENTRIES : DEFAULT_SIZE;
+    size_t capacity = DEFAULT_SIZE;
+    while (ATOM_TABLE_THRESHOLD(capacity) < entries_capacity) {
+        capacity *= 2;
+    }
+
     struct AtomTable *htable = malloc(sizeof(struct AtomTable));
     if (IS_NULL_PTR(htable)) {
         return NULL;
     }
-    htable->buckets = malloc(DEFAULT_SIZE * sizeof(atom_index_t));
+    htable->buckets = malloc(capacity * sizeof(atom_index_t));
     if (IS_NULL_PTR(htable->buckets)) {
         free(htable);
         return NULL;
     }
-    memset(htable->buckets, 0xFF, DEFAULT_SIZE * sizeof(atom_index_t));
+    memset(htable->buckets, 0xFF, capacity * sizeof(atom_index_t));
 
-    htable->entries = malloc(DEFAULT_SIZE * sizeof(struct AtomEntry));
+    htable->entries = malloc(entries_capacity * sizeof(struct AtomEntry));
     if (IS_NULL_PTR(htable->entries)) {
         free(htable->buckets);
         free(htable);
@@ -105,8 +120,8 @@ struct AtomTable *atom_table_new(void)
 
     htable->count = 0;
     htable->base_index = 0;
-    htable->capacity = DEFAULT_SIZE;
-    htable->entries_capacity = DEFAULT_SIZE;
+    htable->capacity = capacity;
+    htable->entries_capacity = entries_capacity;
     htable->string_chunks = NULL;
 
 #ifndef AVM_NO_SMP

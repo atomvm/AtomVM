@@ -69,6 +69,11 @@ if(NOT DEFINED AVM_DEFAULT_ATOMS_IN_RAM AND "CONFIG_AVM_DEFAULT_ATOMS_IN_RAM" IN
     endif()
 endif()
 
+if(NOT DEFINED AVM_ATOM_TABLE_INITIAL_ENTRIES AND DEFINED CONFIG_AVM_ATOM_TABLE_INITIAL_ENTRIES)
+    # Kconfig preserves decimal spellings like 041, which C treats as octal.
+    string(REGEX REPLACE "^[+]?0*([0-9]+)$" "\\1" AVM_ATOM_TABLE_INITIAL_ENTRIES "${CONFIG_AVM_ATOM_TABLE_INITIAL_ENTRIES}")
+endif()
+
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../../../libAtomVM" "libAtomVM")
 
 # Add directory with platform_atomic.h if we mean to use it

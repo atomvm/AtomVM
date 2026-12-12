@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Added optional compact atom indices and flash-backed default-atom lookup, while
   retaining wide atom indices and RAM default-atom indexing by default
+- Added `AVM_ATOM_TABLE_INITIAL_ENTRIES` to reserve atom table storage at startup
+  and reduce heap fragmentation during module loading
 - Added optional `avmL` precomputed bytecode label tables, with validated runtime
   use and scan fallback; archive generation is opt-in and requires a supporting
   PackBEAM checkout

@@ -174,6 +174,9 @@ atoms. The following CMake options can be selected independently:
 * `AVM_DEFAULT_ATOMS_IN_RAM=OFF` uses an immutable, generated default-atom registry
   instead of adding these entries to the dynamic table. The default is `ON`.
   Neither mode copies the immutable default-atom strings into RAM.
+* `AVM_ATOM_TABLE_INITIAL_ENTRIES` [reserves atom table storage at startup](#atom-table-preallocation).
+  For example, pass `-DAVM_ATOM_TABLE_INITIAL_ENTRIES=256` to CMake. The default
+  `0` keeps the normal startup size and growth behavior.
 * `AVM_COMPACT_LABELS=ON` uses 16-bit label offsets when scanning small Code
   chunks and 32-bit offsets for larger chunks. This is the default. Set it to
   `OFF` to use only 32-bit offsets in the interpreter, including for `avmL` tables.
@@ -561,6 +564,29 @@ You may have to increase "Flash SPI speed" (see above) before you can increase P
 ```
 
 The higher the speed, the faster the PSRAM will be, at the cost of higher power usage, but not all PSRAM chips support higher speeds.
+
+#### Atom table preallocation
+
+Set `AVM_ATOM_TABLE_INITIAL_ENTRIES` in CMake to reserve atom entries and matching
+hash buckets at VM startup. On ESP32, you can also set it under **AtomVM
+configuration** in `idf.py menuconfig`; an explicit CMake value, including `0`,
+takes precedence. Preallocation can reduce heap fragmentation during module
+loading, especially on boards without PSRAM. The default `0` keeps the normal
+startup size and growth behavior. The table can still grow past the reservation,
+but the VM cannot start if the initial allocation does not fit in RAM.
+
+To size the reservation, sample `erlang:system_info(atom_count)` after startup
+and after exercising features that load modules or create atoms later. Use the
+highest count you observe and allow some headroom. If
+`AVM_DEFAULT_ATOMS_IN_RAM` is disabled, subtract the number of flash-backed
+default atoms: the count includes them, but they do not use RAM entries.
+
+For scale, the bare Erlang Hello World example is estimated to use 218 entries
+on ESP32 with RAM-backed default atoms, including 213 built-ins. That excludes
+the normal ESP32 boot modules. Reserving 256 entries would allocate 2.5 KiB for
+entries and buckets with compact atom indices, or 4 KiB with wide indices.
+Use your firmware's measured count rather than the example to size production
+builds.
 
 #### Other Build settings
 
