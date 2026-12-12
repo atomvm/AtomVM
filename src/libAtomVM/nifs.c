@@ -47,6 +47,7 @@
 #include "external_term.h"
 #include "float_utils.h"
 #include "globalcontext.h"
+#include "iff.h"
 #include "interop.h"
 #include "intn.h"
 #include "jit.h"
@@ -6662,8 +6663,15 @@ static term nif_code_load_binary(Context *ctx, int argc, term argv[])
         RAISE_ERROR(BADARG_ATOM);
     }
 
-    const uint8_t *data;
     size_t bin_size = term_binary_size(binary);
+    // A BEAM file starts with a 12-byte IFF header: "FOR1", size, "BEAM".
+    // Reject anything else (such as the gzip-compressed output of
+    // beam_lib:strip/1) before it is parsed as IFF.
+    if (UNLIKELY(bin_size < 12 || !iff_is_valid_beam(term_binary_data(binary)))) {
+        return ERROR_ATOM;
+    }
+
+    const uint8_t *data;
     if (term_is_refc_binary(binary)) {
         if (!term_refc_binary_is_const(binary)) {
             // TODO: track this and decrement when we free the Module
