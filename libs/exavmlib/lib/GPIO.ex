@@ -200,9 +200,8 @@ defmodule GPIO do
       - :low      0 volts on pin
       - :high     high level (3.3V on ESP32)
 
-  When the interrupt is triggered it will send a tuple:
-    {:gpio_interrupt, pin}
-  to the process that set the interrupt. 'pin' will be the pin
+  When the interrupt is triggered it will send the tuple `{:gpio_interrupt, pin}`
+  to the process that set the interrupt. `pin` will be the pin
   number that was triggered, so multiple interrupts can be
   differentiated.
   """

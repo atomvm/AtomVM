@@ -208,7 +208,7 @@ sleep_enable_ext0_wakeup(_Pin, _Level) ->
 %%-----------------------------------------------------------------------------
 %% @doc Configure multiple gpio pins for wakeup from deep sleep.
 %% Implemented for SOCs that support it (ESP32, ESP32S2, ESP32S3, ESP32C6, ESP32H2).
-%% @deprecated This function will be removed in ESP-IDF 6.0. Use {@link sleep_enable_ext1_wakeup_io} instead.
+%% @deprecated This function will be removed in ESP-IDF 6.0. Use {@link sleep_enable_ext1_wakeup_io/2} instead.
 %% @param   Mask bit mask of GPIO numbers which will cause wakeup
 %% @param   Mode used to determine wakeup events
 %%
@@ -252,7 +252,7 @@ sleep_enable_ext1_wakeup_io(_Mask, _Mode) ->
 %%-----------------------------------------------------------------------------
 %% @doc Unconfigure one or more gpio pins for wakeup from deep sleep.
 %% Implemented for SOCs that support it (ESP32, ESP32S2, ESP32S3, ESP32C6, ESP32H2).
-%% This function resets pins previously configured with {@link sleep_enable_ext1_wakeup_io}.
+%% This function resets pins previously configured with {@link sleep_enable_ext1_wakeup_io/2}.
 %% @since ESP-IDF 5.3 and maybe 5.2.2
 %% @param   Mask bit mask of GPIO numbers to reset.
 %% @returns `ok | error'

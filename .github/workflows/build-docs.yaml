@@ -28,6 +28,10 @@ on:
       - 'CONTRIBUTING.md'
       - 'CHANGELOG.md'
       - 'CODE_OF_CONDUCT.md'
+      - 'C_CODING_STYLE.md'
+      - 'README.Md'
+      - 'SECURITY.md'
+      - 'version.cmake'
   push:
     repositories:
       - '!atomvm/AtomVM'
@@ -42,6 +46,10 @@ on:
       - 'CONTRIBUTING.md'
       - 'CHANGELOG.md'
       - 'CODE_OF_CONDUCT.md'
+      - 'C_CODING_STYLE.md'
+      - 'README.Md'
+      - 'SECURITY.md'
+      - 'version.cmake'
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
@@ -72,7 +80,7 @@ jobs:
           apt update -y
           DEBIAN_FRONTEND=noninteractive apt install -y git cmake doxygen graphviz python3-pip python3-virtualenv python3-setuptools python3-stemmer wget
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         id: sphinx-cache
         with:
           path: /home/runner/python-env/sphinx
@@ -101,7 +109,7 @@ jobs:
               echo "AVM_DOCS_NAME=${{ github.ref_name }}" | tr '/' '-' >> "$GITHUB_ENV";
             fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           repository: ${{ vars.GITHUB_REPOSITORY }}
           fetch-depth: 0
@@ -125,3 +133,144 @@ jobs:
           cmake ..
           cd doc
           make GitHub_CI_Publish_Docs
+
+  build-exdoc:
+    name: Build ExDoc
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          elixir-version: "1.19"
+          hexpm-mirrors: |
+            https://builds.hex.pm
+            https://repo.hex.pm
+            https://cdn.jsdelivr.net/hex
+
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/mix
+            ~/.hex
+          key: ${{ runner.os }}-exdoc-otp28-ex1.19-${{ hashFiles('doc/gen_unified_docs.exs') }}
+          restore-keys: |
+            ${{ runner.os }}-exdoc-otp28-ex1.19-
+
+      - name: Verify the default application-only build
+        env:
+          SOURCE_REF: ${{ github.sha }}
+          DOXYGEN_EX_PATH: /missing
+          DOXYGEN_XML_DIR: /missing
+        run: |
+          elixir doc/gen_unified_docs.exs --strict
+          test -s doc/unified/AtomVM.epub
+          test -s doc/unified/erlang.html
+          grep -Fq "/blob/$SOURCE_REF/doc/src/memory-management.md#heap-growth-strategies" doc/unified/programmers-guide.html
+          if grep -Fq 'data-runtime-' doc/unified/search.html; then exit 1; fi
+          shopt -s nullglob
+          runtime_files=(doc/unified/{libatomvm-*,c-runtime*,c-api-reference.*,AtomVM-C-*,dist/c-*,dist/mermaid*})
+          test ${#runtime_files[@]} -eq 0
+
+      - name: Install Doxygen and Graphviz
+        run: |
+          sudo apt-get update -y
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y doxygen graphviz
+
+      - name: Test ExDoc generator
+        run: elixir doc/test_gen_unified_docs.exs
+
+      - name: Build unified ExDoc documentation
+        env:
+          SOURCE_REF: ${{ github.sha }}
+        run: elixir doc/gen_unified_docs.exs --strict --with-c
+
+      - name: Verify ExDoc and EPUB outputs
+        run: |
+          set -eu
+          grep -Fq "/blob/$(git rev-parse HEAD)/libs/avm_rp2/src/gpio.erl#L" doc/unified/rp2-gpio.html
+          grep -Fq 'href="rp2-gpio.html#init/1"' doc/unified/programmers-guide.html
+          grep -Fq 'id="init/1"' doc/unified/rp2-gpio.html
+          grep -Fq '<code class="mermaid">flowchart LR' doc/unified/atomvm-internals.html
+          grep -Fq '<summary>context.h includes</summary>' doc/unified/libatomvm-context.html
+          grep -Fq '<summary>Files including context.h</summary>' doc/unified/libatomvm-context.html
+          grep -Fq '**context.c includes**' doc/unified/libatomvm-context.md
+          grep -Fq '```mermaid' doc/unified/libatomvm-context.md
+          grep -Fq 'libatomvm-context.html' doc/unified/c-api-reference.html
+          grep -Fq 'libatomvm-context.md' doc/unified/c-runtime-llms.txt
+          if grep -Fq 'libatomvm-context' doc/unified/llms.txt doc/unified/api-reference.html; then exit 1; fi
+          grep -Fq 'AtomVM-C-Runtime.epub' doc/unified/c-runtime.html
+          cmp doc/vendor/mermaid-*.tiny.js doc/unified/dist/mermaid-*.tiny.js
+          node doc/test_exdoc_search.cjs doc/unified/dist/sidebar_items-*.js doc/unified/dist/avm-docs-*.js \
+            doc/unified/dist/search_data-*.js doc/unified/dist/c-sidebar-*.js doc/unified/dist/c-search-*.js
+          for f in doc/unified/index.html \
+                   doc/unified/welcome-to-atomvm.html \
+                   doc/unified/llms.txt \
+                   doc/unified/AtomVM.epub \
+                   doc/unified/_static/AtomVM-logo.png \
+                   doc/unified/_static/globalcontext-processes.svg; do
+            test -s "$f"
+          done
+          python3 - <<'PY'
+          import os, re, zipfile, xml.etree.ElementTree as ET
+
+          epub_path = "doc/unified/AtomVM.epub"
+          runtime_path = "doc/unified/AtomVM-C-Runtime.epub"
+          def verify_book(zf, runtime):
+              infos = zf.infolist()
+              assert infos[0].filename == "mimetype" and infos[0].compress_type == 0
+              assert zf.read("mimetype") == b"application/epub+zip"
+              root = ET.fromstring(zf.read("OEBPS/content.opf"))
+              ns = {"opf": "http://www.idpf.org/2007/opf"}
+              hrefs = {item.attrib["href"] for item in root.findall(".//opf:manifest/opf:item", ns)}
+              oebps = {i.filename[len("OEBPS/"):] for i in infos if i.filename.startswith("OEBPS/") and i.filename != "OEBPS/content.opf"}
+              missing = sorted(oebps - hrefs)
+              assert not missing, f"Missing from EPUB manifest: {missing}"
+              assert "_static/AtomVM-logo.png" in hrefs
+              assert any(path.endswith(".Context.svg") for path in hrefs) == runtime
+              assert ("c-runtime.xhtml" in hrefs) == runtime
+              assert ("erlang.xhtml" in hrefs) != runtime
+              assert ("libatomvm-context.xhtml" in hrefs) == runtime
+              assert not any(path.endswith(".tiny.js") for path in hrefs)
+              if runtime:
+                  assert b"Files including context.h" not in zf.read("OEBPS/libatomvm-context.xhtml")
+              xhtmls = {f for f in oebps if f.endswith(".xhtml")}
+              broken_html = []
+              for f in xhtmls:
+                  txt = zf.read("OEBPS/" + f).decode("utf-8")
+                  for val in re.findall(r'href="([^"]+)"', txt):
+                      target = val.split("#", 1)[0]
+                      if not val.startswith(("http://", "https://", "mailto:", "#")) and target.endswith((".html", ".xhtml")) and target not in xhtmls:
+                          broken_html.append((f, val))
+              assert not broken_html, f"Broken links in EPUB: {broken_html[:5]}"
+
+          for book in (epub_path, runtime_path):
+              with zipfile.ZipFile(book) as zf:
+                  verify_book(zf, book == runtime_path)
+
+          html_count = len([f for f in os.listdir("doc/unified") if f.endswith(".html")])
+          md_count = len([f for f in os.listdir("doc/unified") if f.endswith(".md")])
+          epub_mb = os.path.getsize(epub_path) / (1024 * 1024)
+          print(f"Verified ExDoc outputs: {html_count} HTML, {md_count} MD, {epub_mb:.2f} MiB EPUB")
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write("| Artifact | Value |\n| --- | --- |\n")
+                  fh.write(f"| HTML pages | {html_count} |\n")
+                  fh.write(f"| Markdown files | {md_count} |\n")
+                  fh.write(f"| Application EPUB | {epub_mb:.2f} MiB |\n")
+                  fh.write(f"| C Runtime EPUB | {os.path.getsize(runtime_path) / 1024**2:.2f} MiB |\n")
+          PY
+
+      - name: Upload unified ExDoc site artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: atomvm-exdoc
+          path: doc/unified/
+
+      - name: Upload application and C Runtime books
+        uses: actions/upload-artifact@v6
+        with:
+          name: atomvm-epub
+          path: doc/unified/AtomVM*.epub

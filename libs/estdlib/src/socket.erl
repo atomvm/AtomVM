@@ -707,6 +707,7 @@ sendto(Socket, Data, Dest, Timeout) ->
 %%
 %%          Currently, the following options are supported:
 %%          <table>
+%%              <tr><th>Option</th><th>Value type</th></tr>
 %%              <tr><td>`{socket, type}'</td><td>`type()'</td></tr>
 %%          </table>
 %%
@@ -731,6 +732,7 @@ getopt(_Socket, _SocketOption) ->
 %%
 %%          Currently, the following options are supported:
 %%          <table>
+%%              <tr><th>Option</th><th>Value type</th></tr>
 %%              <tr><td>`{socket, reuseaddr}'</td><td>`boolean()'</td></tr>
 %%              <tr><td>`{socket, linger}'</td><td>`#{onoff => boolean(), linger => non_neg_integer()}'</td></tr>
 %%              <tr><td>`{otp, recvbuf}'</td><td>`non_neg_integer()'</td></tr>

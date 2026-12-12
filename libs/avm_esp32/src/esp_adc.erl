@@ -76,7 +76,7 @@
 %%   <tr> <td>`db_0'</td> <td>0-100</td> <td>750-950</td></tr>
 %%   <tr> <td>`db_2_5'</td> <td>0-100</td> <td>1050-1250</td></tr>
 %%   <tr> <td>`db_6'</td> <td>0-150</td> <td>1300-1750</td></tr>
-%%   <tr> <td>`bd_11' | `db_12' </td> <td>0-150</td> <td>2450-2500</td></tr>
+%%   <tr> <td>`db_11' | `db_12' </td> <td>0-150</td> <td>2450-2500</td></tr>
 %% </table>
 %% Consult the datasheet for your device to determine the exact voltage ranges supported by each gain setting.
 %% The option `db_11' has been superseded by `db_12'. The option`db_11' and will be deprecated in a future release,

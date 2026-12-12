@@ -546,9 +546,9 @@ char_class(H) when H < 256 -> latin1_printable;
 char_class(_H) -> unicode.
 
 %%-----------------------------------------------------------------------------
-%% @equiv write_string(String, $")
 %% @param String string to print
 %% @doc Returns the list of characters needed to print String as a string.
+%% The string is enclosed in double quotes.
 %% @end
 %%-----------------------------------------------------------------------------
 -spec write_string(string()) -> chars().
