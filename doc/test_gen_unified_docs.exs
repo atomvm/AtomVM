@@ -259,6 +259,62 @@ defmodule AtomVM.UnifiedDocsTest do
     end
   end
 
+  test "EDoc tags become function sections without losing parameter tables", %{tmp: tmp} do
+    source = Path.join(tmp, "tagged.erl")
+
+    File.write!(source, """
+    -module(tagged).
+    -export([configure/2, default/0, untagged/0]).
+
+    %% @doc Configure a pin.
+    %% @param Pin which pin to configure
+    %% @param Mode selects the trigger.
+    %%
+    %% Available modes:
+    %% <table><tr><th>Mode</th><th>Trigger</th></tr><tr><td>`1'</td><td>high</td></tr></table>
+    %% @returns `ok' or `error'
+    %% @throws {badarg, integer()}
+    -spec configure(Pin :: integer(), Mode :: integer()) -> ok;
+                   (Pin :: atom(), Mode :: integer()) -> error.
+    configure(Pin, _Mode) when is_integer(Pin) -> ok;
+    configure(_Pin, _Mode) -> error.
+
+    %% @returns the default mode
+    -spec default() -> integer().
+    default() -> 1.
+
+    %% @doc Untagged description.
+    untagged() -> ok.
+    """)
+
+    file = String.to_charlist(source)
+    {:tagged, xml, entries} = :edoc.get_doc(file, [:return_entries])
+
+    {:docs_v1, _, _, _, _, _, docs} =
+      xml
+      |> AtomVM.UnifiedDocs.EdocLayout.module(source: file, entries: entries)
+      |> :erlang.binary_to_term()
+
+    rendered =
+      Map.new(docs, fn {{:function, name, _}, _, _, %{"en" => html}, _} ->
+        md =
+          :edoc_html_to_markdown.convert_html(:atomvm, :tagged, :shell_docs.normalize(html))
+          |> :unicode.characters_to_binary()
+          |> UnifiedDocs.convert_html_tables()
+          |> String.trim()
+
+        {name, md}
+      end)
+
+    assert rendered.configure =~ "Configure a pin.\n\n#### Parameters\n\n"
+    assert length(Regex.scan(~r/`Pin`/, rendered.configure)) == 1
+    assert rendered.configure =~ "`Mode` \\- selects the trigger."
+    assert rendered.configure =~ "  Available modes:\n\n  | Mode | Trigger |\n  | --- | --- |\n  | `1` | high |"
+    assert rendered.configure =~ "#### Returns\n\n`ok` or `error`\n\n#### Throws\n\n`{badarg, integer()}`"
+    assert rendered.default == "#### Returns\n\nthe default mode"
+    assert rendered.untagged == "Untagged description."
+  end
+
   describe "convert_html_tables/1" do
     test "converts edoc's leftover <table> text into a GFM pipe table" do
       md =

@@ -100,6 +100,86 @@ defmodule AtomVM.UnifiedDocs.LanguageC do
   def format_spec(spec), do: to_string(spec)
 end
 
+defmodule AtomVM.UnifiedDocs.EdocLayout do
+  @moduledoc false
+  require Record
+
+  Record.defrecordp(:xml_element, :xmlElement, Record.extract(:xmlElement, from_lib: "xmerl/include/xmerl.hrl"))
+
+  # EDoc parses these tags, but its EEP-48 layout only emits the function description.
+  def module(doc, opts), do: :edoc_layout_chunks.module(add_sections(doc), opts)
+  def overview(doc, opts), do: :edoc_layout_chunks.overview(doc, opts)
+
+  defp add_sections(xml_element(name: :function, content: content) = fun) do
+    params =
+      for arg <- :xmerl_xpath.string(~c"./args/arg", fun),
+          xml_element(content: name) <- :xmerl_xpath.string(~c"./argName", arg),
+          desc = description(arg),
+          desc != [] do
+        prefix = [{:code, name}, ~c" - "]
+
+        case desc do
+          [xml_element(name: :p, content: first) | rest] -> {:li, [{:p, prefix ++ first} | rest]}
+          _ -> {:li, prefix ++ desc}
+        end
+      end
+
+    returns =
+      for ret <- :xmerl_xpath.string(~c"./returns", fun), desc = description(ret), desc != [], do: desc
+
+    throws =
+      for type <- :xmerl_xpath.string(~c"./throws/type", fun) do
+        # EDoc's type formatter returns HTML (including any type links).
+        {code, []} =
+          :xmerl_scan.string(~c"<code>" ++ List.flatten(:edoc_layout.type(type)) ++ ~c"</code>", quiet: true)
+
+        {:p, [code]}
+      end
+
+    # Overloaded specs may repeat descriptions at different XML positions.
+    param_list = if params == [], do: [], else: [{:ul, Enum.uniq_by(params, &:xmerl_lib.simplify_element/1)}]
+
+    sections =
+      section(~c"Parameters", param_list) ++
+        section(~c"Returns", returns |> Enum.uniq_by(&simplify_xml/1) |> Enum.concat()) ++
+        section(~c"Throws", throws)
+
+    if sections == [] do
+      fun
+    else
+      full = :xmerl_lib.normalize_element({:fullDescription, description(fun) ++ sections})
+
+      desc =
+        case List.keyfind(content, :description, 1) do
+          nil ->
+            :xmerl_lib.normalize_element({:description, [full]})
+
+          xml_element(content: body) = desc ->
+            xml_element(desc, content: List.keystore(body, :fullDescription, 1, full))
+        end
+
+      xml_element(fun, content: List.keystore(content, :description, 1, desc))
+    end
+  end
+
+  defp add_sections(xml_element(content: content) = el) do
+    xml_element(el, content: Enum.map(content, &add_sections/1))
+  end
+
+  defp add_sections(other), do: other
+
+  defp description(el) do
+    for xml_element(content: body) <- :xmerl_xpath.string(~c"./description/fullDescription", el),
+        node <- body,
+        do: node
+  end
+
+  defp simplify_xml(nodes), do: Enum.map(nodes, &:xmerl_lib.simplify_element/1)
+
+  defp section(_title, []), do: []
+  defp section(title, body), do: [{:h4, [title]} | body]
+end
+
 defmodule AtomVM.UnifiedDocs do
   @moduledoc false
 
@@ -648,7 +728,7 @@ defmodule AtomVM.UnifiedDocs do
         {:source_path, [~c"src"]},
         {:preprocess, true},
         {:doclet, :edoc_doclet_chunks},
-        {:layout, :edoc_layout_chunks},
+        {:layout, AtomVM.UnifiedDocs.EdocLayout},
         {:dir, String.to_charlist(stage_doc)},
         {:includes, Enum.map(include_dirs, &String.to_charlist/1)}
       ]
@@ -757,7 +837,7 @@ defmodule AtomVM.UnifiedDocs do
           {:source_path, [~c"lib"]},
           {:preprocess, true},
           {:doclet, :edoc_doclet_chunks},
-          {:layout, :edoc_layout_chunks},
+          {:layout, AtomVM.UnifiedDocs.EdocLayout},
           {:dir, String.to_charlist(stage_doc)},
           {:includes, Enum.map(include_dirs, &String.to_charlist/1)}
         ]
@@ -1002,10 +1082,13 @@ defmodule AtomVM.UnifiedDocs do
     |> Enum.with_index()
     |> Enum.map(fn
       {segment, idx} when rem(idx, 2) == 0 ->
-        Regex.replace(~r/[ \t]*<table>(.*?)<\/table>[ \t]*/s, segment, fn _full, body ->
+        # Keep a table in the list item when EDoc emits it on an indented line of prose.
+        Regex.replace(~r/(^([ \t]+)[^\r\n]*?)?[ \t]*<table>(.*?)<\/table>[ \t]*/ms, segment, fn full, prefix, indent, body ->
           case html_table_to_gfm(body) do
-            nil -> "<table>#{body}</table>"
-            table -> "\n\n#{table}\n\n"
+            nil -> full
+            table ->
+              indented_table = indent <> String.replace(table, "\n", "\n" <> indent)
+              "#{String.trim_trailing(prefix)}\n\n#{indented_table}\n\n"
           end
         end)
 
