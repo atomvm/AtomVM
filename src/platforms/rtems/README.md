@@ -929,7 +929,12 @@ Ubuntu packages continue to come from the configured distribution repositories.
 
 #### Prebuilt Toolchain Images
 
-The `RTEMS Toolchain Images` workflow publishes both Docker images to the GitHub container registry once a week, and whenever the pins change:
+On pushes to `rtems`, `RTEMS Build` checks for both images under a `tested-<hash>` tag
+derived from the Docker build context and the image workflow. If either is missing,
+it calls `RTEMS Toolchain Images` and waits for both compiler smoke tests before
+using the images. Source-only changes reuse the tested images. Pull requests and
+other branches still use the configured repository images or build from source.
+Weekly and manual image builds also publish to GitHub Container Registry:
 
 ```sh
 docker pull ghcr.io/petermm/rtems7-esp32:latest

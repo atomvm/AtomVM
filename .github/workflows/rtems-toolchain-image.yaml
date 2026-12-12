@@ -20,16 +20,14 @@ on:
   schedule:
     - cron: "23 4 * * 1"
   workflow_dispatch:
-  push:
-    branches:
-      - rtems
-    paths:
-      - '.github/workflows/rtems-toolchain-image.yaml'
-      - 'src/platforms/rtems/docker/**'
-      - 'src/platforms/rtems/tools/**'
+  workflow_call:
+    inputs:
+      tested_tag:
+        type: string
+        required: true
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  group: rtems-toolchain-images-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -95,8 +93,15 @@ jobs:
           cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.image }}:buildcache,mode=max
 
       - name: Smoke test the published image
+        env:
+          TESTED_TAG: ${{ inputs.tested_tag }}
         run: |
           set -euo pipefail
-          image="${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.image }}:${{ steps.meta.outputs.version }}"
+          repo="${REGISTRY}/${IMAGE_NAMESPACE,,}/${{ matrix.image }}"
+          image="$repo:sha-$GITHUB_SHA"
           docker pull "$image"
           docker run --rm "$image" ${{ matrix.toolchain }} --version
+          # Only successful smoke tests may populate the push build's fast path.
+          if [[ -n "$TESTED_TAG" ]]; then
+            docker buildx imagetools create --tag "$repo:$TESTED_TAG" "$image"
+          fi

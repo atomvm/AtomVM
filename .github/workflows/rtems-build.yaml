@@ -10,6 +10,7 @@ on:
   push:
     paths:
       - '.github/workflows/rtems-build.yaml'
+      - '.github/workflows/rtems-toolchain-image.yaml'
       - 'CMakeLists.txt'
       - 'CMakeModules/**'
       - 'src/platforms/rtems/**'
@@ -42,19 +43,50 @@ env:
   RTEMS_VERSION: "6"
   RTEMS_RELEASE: "6"
   RTEMS_PREFIX: /home/runner/rtems/6
-  # The toolchain images published by the RTEMS Toolchain Images workflow can
-  # be used instead of building the toolchains here, which keeps the CI off
-  # the RTEMS servers. Set the repository variables, or the inputs above for
-  # a single run, to an image reference to use it; leave them empty to build
-  # the toolchain from the pinned sources.
-  RTEMS_RISCV_TOOLCHAIN_IMAGE: ${{ inputs.riscv_toolchain_image || vars.RTEMS_RISCV_TOOLCHAIN_IMAGE || '' }}
-  RTEMS_ARM_TOOLCHAIN_IMAGE: ${{ inputs.arm_toolchain_image || vars.RTEMS_ARM_TOOLCHAIN_IMAGE || '' }}
 
 # The Erlang/OTP and rebar3 versions used by the setup-beam steps below must
 # match OTP_VERSION and REBAR3_VERSION in src/platforms/rtems/docker/dependencies.sh,
 # so the local Docker toolchain builds the same BEAM files as CI.
 
 jobs:
+  images:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/rtems'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      arm: ${{ steps.check.outputs.arm }}
+      riscv: ${{ steps.check.outputs.riscv }}
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for smoke-tested images matching this Docker context
+        id: check
+        env:
+          TAG: tested-${{ hashFiles('src/platforms/rtems/docker/**', '.github/workflows/rtems-toolchain-image.yaml') }}
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          arm="$repo/rtems6-grisp2:$TAG"
+          riscv="$repo/rtems7-esp32:$TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "arm=$arm" >> "$GITHUB_OUTPUT"
+          echo "riscv=$riscv" >> "$GITHUB_OUTPUT"
+          if ! docker manifest inspect "$arm" >/dev/null || ! docker manifest inspect "$riscv" >/dev/null; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    needs: images
+    if: needs.images.outputs.publish == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/rtems-toolchain-image.yaml
+    with:
+      tested_tag: ${{ needs.images.outputs.tag }}
+
   rtems-sparc:
     name: rtems (erc32)
     runs-on: ubuntu-24.04
@@ -232,6 +264,10 @@ jobs:
 
   rtems-arm-toolchain:
     name: rtems-arm (toolchain)
+    needs: [images, publish]
+    if: ${{ !cancelled() && !failure() }}
+    env:
+      RTEMS_ARM_TOOLCHAIN_IMAGE: ${{ needs.images.outputs.arm || inputs.arm_toolchain_image || vars.RTEMS_ARM_TOOLCHAIN_IMAGE || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
@@ -327,6 +363,7 @@ jobs:
   rtems-arm:
     name: rtems (${{ matrix.bsp_name }})
     needs: [rtems-arm-toolchain]
+    if: ${{ !cancelled() && needs.rtems-arm-toolchain.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     permissions:
@@ -835,6 +872,10 @@ jobs:
 
   rtems-riscv-toolchain:
     name: rtems-riscv (toolchain)
+    needs: [images, publish]
+    if: ${{ !cancelled() && !failure() }}
+    env:
+      RTEMS_RISCV_TOOLCHAIN_IMAGE: ${{ needs.images.outputs.riscv || inputs.riscv_toolchain_image || vars.RTEMS_RISCV_TOOLCHAIN_IMAGE || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
@@ -954,6 +995,7 @@ jobs:
   rtems-riscv:
     name: rtems (${{ matrix.bsp_name }})
     needs: [rtems-riscv-toolchain, cli_token]
+    if: ${{ !cancelled() && needs.rtems-riscv-toolchain.result == 'success' && needs.cli_token.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
