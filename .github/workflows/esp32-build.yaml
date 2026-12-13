@@ -115,7 +115,7 @@ jobs:
           jit: true
 
     env:
-      ATOM_CMAKE_OPTS: ${{ matrix.compact-atoms && format('-DAVM_COMPACT_ATOM_INDICES=ON -DAVM_DEFAULT_ATOMS_IN_RAM=OFF -DAVM_USE_LABEL_TABLES=ON -DAVM_GENERATE_LABEL_TABLES=ON -DPACKBEAM_PATH={0}/packbeam', github.workspace) || '' }}
+      ATOM_CMAKE_OPTS: ${{ matrix.compact-atoms && '-DAVM_COMPACT_ATOM_INDICES=ON -DAVM_DEFAULT_ATOMS_IN_RAM=OFF -DAVM_USE_LABEL_TABLES=ON -DAVM_GENERATE_LABEL_TABLES=ON' || '' }}
 
     steps:
     - name: Checkout repo
@@ -133,6 +133,16 @@ jobs:
         ref: avml
         path: packbeam
         persist-credentials: false
+
+    - name: Set PackBEAM path inside the build container
+      if: matrix.compact-atoms
+      run: |
+        packbeam_path="${GITHUB_WORKSPACE}/packbeam"
+        if [ ! -f "$packbeam_path/rebar.config" ]; then
+          printf 'PackBEAM checkout not found at %s\n' "$packbeam_path" >&2
+          exit 1
+        fi
+        printf 'ATOM_CMAKE_OPTS=%s -DPACKBEAM_PATH=%s\n' "$ATOM_CMAKE_OPTS" "$packbeam_path" >> "$GITHUB_ENV"
 
     - name: Configure compact atoms and flash-backed defaults
       if: matrix.compact-atoms
