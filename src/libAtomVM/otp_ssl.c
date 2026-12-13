@@ -30,6 +30,7 @@
 #include <otp_ssl.h>
 #include <port.h>
 #include <refc_binary.h>
+#include <smp.h>
 #include <term.h>
 #include <term_typedef.h>
 
@@ -81,6 +82,9 @@ struct EntropyContextResource
 struct CtrDrbgResource
 {
     mbedtls_ctr_drbg_context context;
+#ifndef AVM_NO_SMP
+    Mutex *mutex;
+#endif
 };
 
 struct SSLContextResource
@@ -110,6 +114,11 @@ static void ctrdrbg_dtor(ErlNifEnv *caller_env, void *obj)
     mbedtls_entropy_context *entropy_context = rsrc_obj->context.MBEDTLS_PRIVATE(p_entropy);
     // Release the drbg first
     mbedtls_ctr_drbg_free(&rsrc_obj->context);
+#ifndef AVM_NO_SMP
+    if (rsrc_obj->mutex) {
+        smp_mutex_destroy(rsrc_obj->mutex);
+    }
+#endif
     // Eventually release the entropy
     if (entropy_context) {
         struct EntropyContextResource *entropy_obj = CONTAINER_OF(entropy_context, struct EntropyContextResource, context);
@@ -254,14 +263,20 @@ static term nif_ssl_ctr_drbg_init(Context *ctx, int argc, term argv[])
         AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.\n", __FILE__, __LINE__);
         RAISE_ERROR(OUT_OF_MEMORY_ATOM);
     }
+    mbedtls_ctr_drbg_init(&rsrc_obj->context);
+#ifndef AVM_NO_SMP
+    rsrc_obj->mutex = smp_mutex_create();
+    if (IS_NULL_PTR(rsrc_obj->mutex)) {
+        enif_release_resource(rsrc_obj);
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+    }
+#endif
     if (UNLIKELY(memory_ensure_free(ctx, TERM_BOXED_REFERENCE_RESOURCE_SIZE) != MEMORY_GC_OK)) {
         enif_release_resource(rsrc_obj);
         RAISE_ERROR(OUT_OF_MEMORY_ATOM);
     }
     term obj = term_from_resource(rsrc_obj, &ctx->heap);
     enif_release_resource(rsrc_obj); // decrement refcount after enif_alloc_resource
-
-    mbedtls_ctr_drbg_init(&rsrc_obj->context);
 
     return obj;
 }
@@ -470,6 +485,19 @@ static term nif_ssl_conf_authmode(Context *ctx, int argc, term argv[])
     return OK_ATOM;
 }
 
+static int ssl_ctr_drbg_random(void *p_rng, unsigned char *output, size_t output_len)
+{
+#ifndef AVM_NO_SMP
+    struct CtrDrbgResource *rsrc_obj = CONTAINER_OF(p_rng, struct CtrDrbgResource, context);
+    smp_mutex_lock(rsrc_obj->mutex);
+    int res = mbedtls_ctr_drbg_random(p_rng, output, output_len);
+    smp_mutex_unlock(rsrc_obj->mutex);
+    return res;
+#else
+    return mbedtls_ctr_drbg_random(p_rng, output, output_len);
+#endif
+}
+
 static term nif_ssl_conf_rng(Context *ctx, int argc, term argv[])
 {
     TRACE("%s\n", __func__);
@@ -489,7 +517,7 @@ static term nif_ssl_conf_rng(Context *ctx, int argc, term argv[])
     struct RefcBinary *ctr_drbg_refc = refc_binary_from_data(ctr_drbg_obj);
     refc_binary_increment_refcount(ctr_drbg_refc);
 
-    mbedtls_ssl_conf_rng(&conf_obj->config, mbedtls_ctr_drbg_random, &ctr_drbg_obj->context);
+    mbedtls_ssl_conf_rng(&conf_obj->config, ssl_ctr_drbg_random, &ctr_drbg_obj->context);
 
     return OK_ATOM;
 }
