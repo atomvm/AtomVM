@@ -49,6 +49,31 @@ option(AVM_PEDANTIC_WARNINGS "Pedantic compiler warnings" OFF)
 include(SystemArchitecture)
 avm_get_system_architecture_string(AVM_SYSTEM_ARCHITECTURE_STRING PLATFORM_OS esp_idf)
 
+foreach(_option AVM_COMPACT_ATOM_INDICES AVM_COMPACT_LABELS AVM_USE_LABEL_TABLES)
+    if(NOT DEFINED ${_option} AND "CONFIG_${_option}" IN_LIST CONFIGS_LIST)
+        if(CONFIG_${_option})
+            set(${_option} ON)
+        else()
+            set(${_option} OFF)
+        endif()
+    endif()
+endforeach()
+
+# An explicit CMake option overrides menuconfig. Projects without this Kconfig
+# symbol (such as the test firmware) retain the core's RAM default.
+if(NOT DEFINED AVM_DEFAULT_ATOMS_IN_RAM AND "CONFIG_AVM_DEFAULT_ATOMS_IN_RAM" IN_LIST CONFIGS_LIST)
+    if(CONFIG_AVM_DEFAULT_ATOMS_IN_RAM)
+        set(AVM_DEFAULT_ATOMS_IN_RAM ON)
+    else()
+        set(AVM_DEFAULT_ATOMS_IN_RAM OFF)
+    endif()
+endif()
+
+if(NOT DEFINED AVM_ATOM_TABLE_INITIAL_ENTRIES AND DEFINED CONFIG_AVM_ATOM_TABLE_INITIAL_ENTRIES)
+    # Kconfig preserves decimal spellings like 041, which C treats as octal.
+    string(REGEX REPLACE "^[+]?0*([0-9]+)$" "\\1" AVM_ATOM_TABLE_INITIAL_ENTRIES "${CONFIG_AVM_ATOM_TABLE_INITIAL_ENTRIES}")
+endif()
+
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../../../libAtomVM" "libAtomVM")
 
 # Add directory with platform_atomic.h if we mean to use it

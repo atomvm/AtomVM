@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.7.0-beta.1] - Unreleased
 
 ### Added
+- Added optional compact atom indices and flash-backed default-atom lookup, while
+  retaining wide atom indices and RAM default-atom indexing by default
+- Added `AVM_ATOM_TABLE_INITIAL_ENTRIES` to reserve atom table storage at startup
+  and reduce heap fragmentation during module loading
+- Added optional `avmL` precomputed bytecode label tables, with validated runtime
+  use and scan fallback; archive generation is opt-in and requires a supporting
+  PackBEAM checkout
 - Added `gen:start/5,6`, used by Elixir's `GenServer`
 - Added ML-KEM-768 (FIPS 203) key encapsulation to `crypto`, requiring libsodium >= 1.0.22
 - Added `AVM_STATIC_LIBSODIUM` CMake option to statically link libsodium
@@ -43,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   across `network:start/1` and `network:stop/0`
 
 ### Changed
+- Reduced module metadata allocations, stored literal and bytecode label offsets
+  compactly with 32-bit fallback, and resolved source locations on demand
+- Stored dynamic atoms in flat indexed entries with stepped growth and pooled
+  storage for copied atom strings
 - With BSD sockets (generic_unix, ESP32), `socket:connect/2` returns the reason a connect failed,
   as OTP does (`{error, econnrefused}`, `{error, etimedout}`, `{error, ehostunreach}`...), instead
   of `{error, closed}`. On ESP32, Wi-Fi down gives `{error, ehostunreach}`, and a refused port gives
@@ -76,6 +87,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `r22` or `r23` compiler options
 
 ### Fixed
+- Fixed ESP32 CMake options taking effect only after a second configure
 - Fixed `socket:connect/2` (and so `ssl:connect` and `gen_tcp:connect` with
   `{inet_backend, socket}`) blocking the scheduler
   with BSD sockets (ESP32, generic_unix) while the peer did not answer: the connect is now

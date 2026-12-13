@@ -93,18 +93,6 @@ typedef struct
 
 struct ExportedFunction;
 
-struct LiteralEntry
-{
-    uint32_t size;
-    void const *data;
-};
-
-struct ModuleFilename
-{
-    uint8_t *data;
-    size_t len;
-};
-
 struct Module
 {
     int module_index;
@@ -127,16 +115,17 @@ struct Module
     ModuleNativeEntryPoint native_code;
 #endif
 
-    unsigned int *line_refs_offsets;
-    size_t line_refs_offsets_count;
-
+#if defined(AVM_NO_JIT) && !defined(AVM_NO_SMP) && defined(HAVE_ATOMIC)
+    const struct ExportedFunction * ATOMIC * imported_funcs;
+#else
     const struct ExportedFunction **imported_funcs;
+#endif
 
-    const uint8_t **labels;
+    void *labels;
 
     void *literals_data;
 
-    struct LiteralEntry *literals_table;
+    void *literals_table;
 
     void *types_data;
 
@@ -147,6 +136,9 @@ struct Module
     unsigned int end_instruction_ii;
 
     unsigned int free_literals_data : 1;
+    unsigned int literals_is_u16 : 1;
+    unsigned int labels_is_u16 : 1;
+    unsigned int labels_in_binary : 1;
 
 #ifndef AVM_NO_SMP
     Mutex *mutex;
@@ -157,6 +149,9 @@ struct Module
 #define TYPEDEF_MODULE
 typedef struct Module Module;
 #endif
+
+/** Return the interpreter instruction address for a module-local label. */
+const uint8_t *module_get_label_address(const Module *mod, int label);
 
 enum ModuleLoadResult
 {
@@ -288,7 +283,7 @@ static inline term module_get_atom_term_by_id(const Module *mod, int local_atom_
     return term_from_atom_index(global_id);
 }
 
-const struct ExportedFunction *module_resolve_function0(Module *mod, int import_table_index, struct UnresolvedFunctionCall *unresolved, GlobalContext *glb);
+const struct ExportedFunction *module_resolve_function0(Module *mod, int import_table_index, GlobalContext *glb);
 
 /**
  * @brief Get the module name, as an atom term.
@@ -306,27 +301,37 @@ static inline term module_get_name(const Module *mod)
 /**
  * @brief Resolves an unresolved function reference
  *
- * @details Resolves an unresolved function reference and it replaces the unresolved reference with a ModuleFunction struct,
- * also it loads the referenced module if it hasn't been loaded yet.
+ * @details Resolves an unresolved function reference and replaces it with a
+ * ModuleFunction struct, also loading the referenced module if it hasn't been
+ * loaded yet. A NULL imported_funcs slot means unresolved; it is retried on
+ * the next call, so modules loaded later (for example with code:load_binary/3)
+ * can still be resolved.
  * @param mod the module containing the function to resolve.
  * @param import_table_index the unresolved function index.
  * @param glb the global context
  */
 static inline const struct ExportedFunction *module_resolve_function(Module *mod, int import_table_index, GlobalContext *glb)
 {
-    SMP_MODULE_LOCK(mod);
-    // We cannot optimistically read the unresolved function call.
-    // While reads of imported_funcs can happen outside the lock, read of the func
-    // pointer itself cannot, as UnresolvedFunctionCall pointers are freed.
-    const struct ExportedFunction *func = mod->imported_funcs[import_table_index];
-    if (func->type != UnresolvedFunctionCall) {
-        SMP_MODULE_UNLOCK(mod);
-        return func;
+#if defined(AVM_NO_JIT) && (defined(AVM_NO_SMP) || (defined(HAVE_ATOMIC) && !defined(__cplusplus)))
+    // Interpreted code never mutates a resolved entry after publishing it, so
+    // the common path can read it without taking the module lock.
+#ifdef AVM_NO_SMP
+    const struct ExportedFunction *resolved = mod->imported_funcs[import_table_index];
+#else
+    const struct ExportedFunction *resolved
+        = atomic_load_explicit(&mod->imported_funcs[import_table_index], memory_order_acquire);
+#endif
+    if (LIKELY(resolved != NULL)) {
+        return resolved;
     }
-    struct UnresolvedFunctionCall *unresolved = EXPORTED_FUNCTION_TO_UNRESOLVED_FUNCTION_CALL(func);
-    const struct ExportedFunction *result = module_resolve_function0(mod, import_table_index, unresolved, glb);
+#endif
+    SMP_MODULE_LOCK(mod);
+    const struct ExportedFunction *func = mod->imported_funcs[import_table_index];
+    if (func == NULL) {
+        func = module_resolve_function0(mod, import_table_index, glb);
+    }
     SMP_MODULE_UNLOCK(mod);
-    return result;
+    return func;
 }
 
 /*
@@ -427,28 +432,11 @@ bool module_get_function_from_label(Module *this_module, int label, atom_index_t
 ModuleNativeEntryPoint module_get_native_entry_point(Module *module, int exported_label);
 
 /*
- * @brief Insert the instruction offset for a given module at a line reference instruction.
- *
- * @details This function is used when loading a module.  When a line instruction is
- * scanned, this function is used to record the instruction offset at which the line
- * instruction occurred.
- *
- * Note that if the module (BEAM file) does not contain a Line chunk, then this function
- * is a no-op.
- *
- * @param mod the module
- * @param line_refs the list of line references to append to
- * @param line_ref the line reference (index)
- * @param offset the instruction offset at which the line instruction occurred.
- */
-void module_insert_line_ref_offset(Module *mod, struct ListHead *line_refs, uint32_t line_ref, int offset);
-
-/*
  * @brief Find the latest line reference (index) before or at which the instruction offset
  * occurs.
  *
- * @details This function searches for the most recent line instruction scanned during
- * code loading at or before the specified instruction offset.  This function is used to
+ * @details This function scans bytecode on demand for the most recent line instruction
+ * at or before the specified instruction offset. This function is used to
  * locate the line number from a continuation pointer in a stack trace.
  *
  * @param mod the module

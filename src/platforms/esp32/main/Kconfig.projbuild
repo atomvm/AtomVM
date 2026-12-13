@@ -20,6 +20,57 @@
 #
 menu "AtomVM configuration"
 
+    config AVM_DEFAULT_ATOMS_IN_RAM
+        bool "Index default atoms in RAM"
+        default y
+        help
+            Keep default atom indices in the dynamic RAM table, referencing the
+            immutable strings in flash. Disable to use a sorted flash registry
+            instead, saving RAM at the cost of flash reads during lookup.
+            An explicit AVM_DEFAULT_ATOMS_IN_RAM CMake option takes precedence.
+
+    config AVM_COMPACT_ATOM_INDICES
+        bool "Use 16-bit atom indices to reduce RAM usage"
+        default n
+        help
+            Use 2-byte global atom IDs, hash bucket and collision indices, and
+            module atom translation slots. Limits the VM to 65535 atoms in total,
+            including default atoms. Leave disabled for 4-byte indices, subject
+            to available RAM and atom-term encoding limits.
+
+    config AVM_ATOM_TABLE_INITIAL_ENTRIES
+        int "Minimum atom table entries allocated at startup (0: default)"
+        range 0 65535
+        default 0
+        help
+            Reserve space for atom entries and matching hash buckets at VM
+            startup. This can reduce heap fragmentation during module loading,
+            especially on devices without PSRAM. If the entries array grows
+            later, it may land in the middle of a large free region and split
+            it for the lifetime of the VM.
+
+            On ESP32, each entry uses 8 bytes with compact atom indices or
+            12 bytes otherwise, plus the hash buckets. Size the reservation
+            for the entries used by a typical full startup, with a little
+            headroom for modules loaded later. Zero keeps the default startup
+            size. The table can still grow if needed. If the reservation does
+            not fit in RAM, the VM cannot start.
+
+    config AVM_COMPACT_LABELS
+        bool "Use compact bytecode label offsets"
+        default y
+        help
+            Store 16-bit offsets for small modules, with 32-bit fallback for
+            larger Code chunks. Does not change native-code label storage.
+
+    config AVM_USE_LABEL_TABLES
+        bool "Use precomputed avmL label tables"
+        default y
+        help
+            Use compatible avmL chunks directly from the module image. Missing
+            or incompatible tables fall back to scanning bytecode. Generate
+            tables separately with PackBEAM --avm-labels; generation is opt-in.
+
     config REBOOT_ON_NOT_OK
         bool  "Reboot on not ok return value from start/0"
         default n

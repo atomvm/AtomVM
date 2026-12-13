@@ -135,6 +135,36 @@ endif()
 add_library(libAtomVM ${SOURCE_FILES} ${HEADER_FILES})
 target_include_directories(libAtomVM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(libAtomVM PUBLIC c_std_11)
+
+include(GenDefaultAtoms)
+generate_defaultatoms(libAtomVM "${CMAKE_CURRENT_SOURCE_DIR}/defaultatoms.def"
+    "${CMAKE_CURRENT_BINARY_DIR}/defaultatoms_tables.h" generic)
+
+# Also provide the compatibility default to platforms with their own top-level CMake.
+option(AVM_DEFAULT_ATOMS_IN_RAM "Index default atoms in RAM instead of using the flash registry" ON)
+target_compile_definitions(libAtomVM PUBLIC AVM_DEFAULT_ATOMS_IN_RAM=$<BOOL:${AVM_DEFAULT_ATOMS_IN_RAM}>)
+
+# Keep platform defaults out of the cache so menuconfig changes take effect.
+if(NOT DEFINED AVM_ATOM_TABLE_INITIAL_ENTRIES OR DEFINED CACHE{AVM_ATOM_TABLE_INITIAL_ENTRIES})
+    set(AVM_ATOM_TABLE_INITIAL_ENTRIES "0" CACHE STRING "Startup atom table entries (0: default growth)")
+endif()
+if(NOT AVM_ATOM_TABLE_INITIAL_ENTRIES MATCHES "^(0|[1-9][0-9]*)$")
+    message(FATAL_ERROR "AVM_ATOM_TABLE_INITIAL_ENTRIES must be a non-negative decimal integer")
+endif()
+if(NOT AVM_ATOM_TABLE_INITIAL_ENTRIES STREQUAL "0")
+    target_compile_definitions(libAtomVM PRIVATE AVM_ATOM_TABLE_INITIAL_ENTRIES=${AVM_ATOM_TABLE_INITIAL_ENTRIES})
+endif()
+
+option(AVM_COMPACT_ATOM_INDICES "Use 16-bit atom indices (at most 65535 atoms)" OFF)
+option(AVM_COMPACT_LABELS "Use 16-bit code offsets when the module fits" ON)
+option(AVM_USE_LABEL_TABLES "Use validated avmL chunks instead of scanning bytecode" ON)
+if(NOT AVM_COMPACT_LABELS)
+    target_compile_definitions(libAtomVM PUBLIC AVM_NO_COMPACT_LABELS)
+endif()
+if(NOT AVM_USE_LABEL_TABLES)
+    target_compile_definitions(libAtomVM PUBLIC AVM_NO_LABEL_TABLES)
+endif()
+
 if (CMAKE_C_COMPILER_ID STREQUAL "GNU")
     target_compile_options(libAtomVM PUBLIC -Wall ${MAYBE_PEDANTIC_FLAG} ${MAYBE_WERROR_FLAG} -Wextra -ggdb -Werror=incompatible-pointer-types)
 elseif (CMAKE_C_COMPILER_ID MATCHES "Clang")
@@ -288,6 +318,10 @@ endif()
 
 if(AVM_CREATE_STACKTRACES)
     target_compile_definitions(libAtomVM PUBLIC AVM_CREATE_STACKTRACES)
+endif()
+
+if(AVM_COMPACT_ATOM_INDICES)
+    target_compile_definitions(libAtomVM PUBLIC AVM_COMPACT_ATOM_INDICES)
 endif()
 
 # Automatically use zlib if present to load .beam files
