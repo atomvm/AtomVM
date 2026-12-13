@@ -23,7 +23,9 @@
 %%-----------------------------------------------------------------------------
 -module(timer_manager).
 
--export([start/0, start_timer/3, cancel_timer/1, get_timer_refs/0, send_after/3]).
+-export([
+    start/0, start_timer/3, cancel_timer/1, get_timer_refs/0, send_after/3, apply_after/2
+]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 -export([run_timer/6]).
 
@@ -60,8 +62,8 @@ start_timer(Time, Dest, Msg) ->
     gen_server:call(?SERVER_NAME, {start_timer, Time, Dest, Msg}).
 
 %%-----------------------------------------------------------------------------
-%% @param   TimerRef a timer reference returned from {@link start_timer/3} or
-%%          {@link send_after/3}.
+%% @param   TimerRef a timer reference returned from {@link start_timer/3},
+%%          {@link send_after/3} or {@link apply_after/2}.
 %% @returns the time in milliseconds left until the timer would have expired,
 %%          or `false' if the timer was not found.
 %% @doc     Cancel a timer.
@@ -93,6 +95,19 @@ send_after(Time, Dest, Msg) ->
     maybe_start(),
     gen_server:call(?SERVER_NAME, {send_after, Time, Dest, Msg}).
 
+%%-----------------------------------------------------------------------------
+%% @param   Time time in milliseconds after which to call the function.
+%% @param   Fun function to call after Time ms.
+%% @returns a reference that can be used to cancel the timer, if desired.
+%% @doc     Call Fun in a new process after Time ms.  The returned reference
+%%          can be cancelled with {@link cancel_timer/1}.
+%% @end
+%%-----------------------------------------------------------------------------
+-spec apply_after(non_neg_integer(), fun(() -> term())) -> reference().
+apply_after(Time, Fun) ->
+    maybe_start(),
+    gen_server:call(?SERVER_NAME, {apply_after, Time, Fun}).
+
 %%
 %% ?GEN_SERVER callbacks
 %%
@@ -119,6 +134,9 @@ handle_call({start_timer, Time, Dest, Msg}, _From, #state{timers = Timers} = Sta
     {reply, TimerRef, State#state{timers = [{TimerRef, Pid} | Timers]}};
 handle_call({send_after, Time, Dest, Msg}, _From, #state{timers = Timers} = State) ->
     {TimerRef, Pid} = do_start_timer(Time, Dest, Msg, bare),
+    {reply, TimerRef, State#state{timers = [{TimerRef, Pid} | Timers]}};
+handle_call({apply_after, Time, Fun}, _From, #state{timers = Timers} = State) ->
+    {TimerRef, Pid} = do_start_timer(Time, undefined, Fun, callback),
     {reply, TimerRef, State#state{timers = [{TimerRef, Pid} | Timers]}}.
 
 %% @hidden
@@ -175,6 +193,8 @@ run_timer(MgrPid, Time, TimerRef, Dest, Msg, Mode) ->
         MgrPid ! {fired, self()},
         case Mode of
             wrapped -> Dest ! {timeout, TimerRef, Msg};
-            bare -> Dest ! Msg
+            bare -> Dest ! Msg;
+            % Not run here, where a late cancel message could reach it
+            callback -> spawn(Msg)
         end
     end.
