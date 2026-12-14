@@ -55,6 +55,8 @@ test_ssl() ->
     ok = test_connect_error(),
     ok = test_send_recv(),
     ok = test_send_recv_zero(),
+    ok = test_recv_buffered(),
+    ok = test_recv_large(),
     ok = ssl:stop(),
     ok.
 
@@ -168,3 +170,39 @@ test_send_recv_zero() ->
     {ok, <<"HTTP/1.1 200 OK", _/binary>>} = ssl:recv(SSLSocket, 0),
     ok = ssl:close(SSLSocket),
     ok.
+
+test_recv_buffered() ->
+    {ok, SSLSocket} = ssl:connect("test.atomvm.org", 443, [
+        {verify, verify_none}, {active, false}, {binary, true}
+    ]),
+    try
+        UserAgent = erlang:system_info(machine),
+        ok = ssl:send(SSLSocket, [
+            <<"GET / HTTP/1.1\r\nHost: test.atomvm.org\r\nUser-Agent: ">>, UserAgent, <<"\r\n\r\n">>
+        ]),
+        {ok, <<"HTTP/1.1 200 OK">>} = ssl:recv(SSLSocket, 15),
+        {ok, <<"\r\n">>} = ssl:recv(SSLSocket, 2),
+        {ok, Rest} = ssl:recv(SSLSocket, 0),
+        true = byte_size(Rest) > 0,
+        true = nomatch =/= binary:match(Rest, <<"\r\n">>),
+        ok
+    after
+        ok = ssl:close(SSLSocket)
+    end.
+
+test_recv_large() ->
+    {ok, SSLSocket} = ssl:connect("test.atomvm.org", 443, [
+        {verify, verify_none}, {active, false}, {binary, true}
+    ]),
+    try
+        UserAgent = erlang:system_info(machine),
+        ok = ssl:send(SSLSocket, [
+            <<"GET / HTTP/1.1\r\nHost: test.atomvm.org\r\nUser-Agent: ">>, UserAgent, <<"\r\n\r\n">>
+        ]),
+        {ok, Data} = ssl:recv(SSLSocket, 100),
+        100 = byte_size(Data),
+        <<"HTTP/1.1 200 OK\r\n", _/binary>> = Data,
+        ok
+    after
+        ok = ssl:close(SSLSocket)
+    end.
