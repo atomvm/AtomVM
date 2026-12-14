@@ -49,6 +49,7 @@
 #include <esp_vfs_fat.h>
 #include <lwip/dns.h>
 #include <sdmmc_cmd.h>
+#include <spi_flash_mmap.h>
 
 extern const uint8_t main_avm[] asm("_binary_esp32_test_modules_avm_start");
 extern const size_t size asm("esp32_test_modules_avm_length");
@@ -247,6 +248,45 @@ TEST_CASE("test_jit_compile", "[test_run]")
     globalcontext_destroy(glb);
 
     TEST_ASSERT(ret_value == OK_ATOM);
+}
+#endif
+
+#if !defined(AVM_NO_JIT) && CONFIG_IDF_TARGET_ARCH_XTENSA && !CONFIG_IDF_TARGET_ESP32S3
+// The instruction bus can't map all the test modules at once, so native code
+// must be unmapped when its module is destroyed. The ESP32-S3 has room for them
+// all and keeps them mapped, see sys_release_native_code.
+TEST_CASE("test_native_code_unmapped", "[test_run]")
+{
+    const size_t page_size = SPI_FLASH_MMU_PAGE_SIZE;
+    const size_t code_size = 64;
+    uint32_t free_pages = spi_flash_mmap_get_free_pages(SPI_FLASH_MMAP_INST);
+
+    // Code that crosses a page boundary takes 2 pages. Go over all the modules
+    // twice, to need more pages than there are.
+    uintptr_t first_boundary = ((uintptr_t) main_avm + page_size) & ~(page_size - 1);
+    uintptr_t end = (uintptr_t) main_avm + size;
+    for (int i = 0; i < 2; i++) {
+        for (uintptr_t boundary = first_boundary; boundary + code_size < end; boundary += page_size) {
+            const uint8_t *code = (const uint8_t *) (boundary - code_size / 2);
+            ModuleNativeEntryPoint entry_point = sys_map_native_code(code, code_size);
+            TEST_ASSERT(entry_point != NULL);
+            sys_release_native_code(entry_point);
+        }
+    }
+    TEST_ASSERT_EQUAL_UINT32(free_pages, spi_flash_mmap_get_free_pages(SPI_FLASH_MMAP_INST));
+
+    // Two modules on the same page share a mapping, which must outlive the
+    // first one to be destroyed.
+    const uint8_t *code = (const uint8_t *) first_boundary;
+    ModuleNativeEntryPoint first = sys_map_native_code(code, code_size);
+    ModuleNativeEntryPoint second = sys_map_native_code(code + code_size, code_size);
+    TEST_ASSERT(first != NULL);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t) first + code_size, (uint32_t) second);
+    sys_release_native_code(first);
+    // the instruction bus only allows aligned 32 bit reads
+    TEST_ASSERT_EQUAL_UINT32(*(const uint32_t *) (code + code_size), *(const volatile uint32_t *) second);
+    sys_release_native_code(second);
+    TEST_ASSERT_EQUAL_UINT32(free_pages, spi_flash_mmap_get_free_pages(SPI_FLASH_MMAP_INST));
 }
 #endif
 
