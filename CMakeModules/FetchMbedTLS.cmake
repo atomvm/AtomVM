@@ -24,7 +24,7 @@ set(AVM_FETCH_MBEDTLS_GIT_TAG "v3.6.3.1" CACHE STRING "MbedTLS git tag to fetch 
 
 FetchContent_Declare(
   mbedtls
-  GIT_REPOSITORY http://github.com/mbed-TLS/mbedtls.git
+  GIT_REPOSITORY https://github.com/mbed-TLS/mbedtls.git
   GIT_TAG        ${AVM_FETCH_MBEDTLS_GIT_TAG}
   GIT_SHALLOW    1
 )

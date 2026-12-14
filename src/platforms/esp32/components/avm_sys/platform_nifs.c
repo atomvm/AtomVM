@@ -49,9 +49,6 @@
 #include <mbedtls/sha256.h>
 #include <mbedtls/sha512.h>
 #endif
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
-#include <psa/crypto.h>
-#endif
 
 #include <soc/soc.h>
 
