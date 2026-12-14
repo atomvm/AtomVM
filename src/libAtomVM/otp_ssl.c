@@ -83,6 +83,7 @@ struct CtrDrbgResource
 struct SSLContextResource
 {
     mbedtls_ssl_context context;
+    bool read_corrupted;
 };
 
 struct SSLConfigResource
@@ -311,6 +312,7 @@ static term nif_ssl_init(Context *ctx, int argc, term argv[])
     enif_release_resource(rsrc_obj); // decrement refcount after enif_alloc_resource
 
     mbedtls_ssl_init(&rsrc_obj->context);
+    rsrc_obj->read_corrupted = false;
 
 #if defined(HAVE_PSA_CRYPTO)
     psa_status_t status = psa_crypto_init();
@@ -645,6 +647,14 @@ static term nif_ssl_read(Context *ctx, int argc, term argv[])
         RAISE_ERROR(BADARG_ATOM);
     }
 
+    if (UNLIKELY(context_rsrc->read_corrupted)) {
+        if (UNLIKELY(memory_ensure_free(ctx, TUPLE_SIZE(2)) != MEMORY_GC_OK)) {
+            AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.", __FILE__, __LINE__);
+            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+        }
+        return port_create_error_tuple(ctx, CLOSED_ATOM);
+    }
+
     uint8_t probe[REFC_BINARY_MIN];
     size_t prefetched = 0;
     size_t avail = mbedtls_ssl_get_bytes_avail(&context_rsrc->context);
@@ -686,12 +696,18 @@ static term nif_ssl_read(Context *ctx, int argc, term argv[])
     size_t requested_size = TUPLE_SIZE(2) + ensure_packet_avail;
 
     if (UNLIKELY(memory_ensure_free(ctx, requested_size) != MEMORY_GC_OK)) {
+        if (prefetched > 0) {
+            context_rsrc->read_corrupted = true;
+        }
         AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.", __FILE__, __LINE__);
         RAISE_ERROR(OUT_OF_MEMORY_ATOM);
     }
 
     term data = term_create_uninitialized_binary(len, &ctx->heap, ctx->global);
     if (UNLIKELY(term_is_invalid_term(data))) {
+        if (prefetched > 0) {
+            context_rsrc->read_corrupted = true;
+        }
         RAISE_ERROR(OUT_OF_MEMORY_ATOM);
     }
     uint8_t *buffer = (uint8_t *) term_binary_data(data);
@@ -719,6 +735,7 @@ static term nif_ssl_read(Context *ctx, int argc, term argv[])
         size_t actual = prefetched + (res > 0 ? (size_t) res : 0);
         size_t sub_size = term_sub_binary_heap_size(data, actual);
         if (UNLIKELY(memory_ensure_free_with_roots(ctx, TUPLE_SIZE(2) + sub_size, 1, &data, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
+            context_rsrc->read_corrupted = true;
             AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.", __FILE__, __LINE__);
             RAISE_ERROR(OUT_OF_MEMORY_ATOM);
         }
