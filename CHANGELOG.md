@@ -208,6 +208,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `erlang:list_to_binary/1` and `erlang:iolist_to_binary/1` writing through a NULL
   pointer when the resulting refc binary could not be allocated: they now raise
   `out_of_memory`, and only the calling process crashes
+- Fixed `ssl:recv/2` over-allocating read buffers (the maximum record payload for length `0`,
+  4 KB with ESP-IDF's defaults and 16 KB on most hosts, or the full requested length, up front
+  before data is ready) and busy-looping on transport EOF without `close_notify`:
+  `nif_ssl_read` now probes the decrypted record length and allocates only the bytes available
+  (at most one record payload for length `0`), raises `out_of_memory` if allocation fails, and
+  returns `{error, closed}` on EOF
 
 ## [0.7.0-beta.0] - 2026-09-28
 
