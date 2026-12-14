@@ -720,6 +720,41 @@ TEST_CASE("test_net", "[test_run]")
     TEST_ASSERT(ret_value == OK_ATOM);
 }
 
+// Runs in the lwIP thread: the DNS servers belong to it. Swaps the servers in
+// ctx with the ones lwIP has.
+static esp_err_t swap_dns(void *ctx)
+{
+    ip_addr_t *servers = ctx;
+    for (int i = 0; i < 2; i++) {
+        ip_addr_t previous = *dns_getserver(i);
+        dns_setserver(i, &servers[i]);
+        servers[i] = previous;
+    }
+    return ESP_OK;
+}
+
+TEST_CASE("test_net_slow_dns", "[test_run]")
+{
+    // esp_netif_init() was called by network_driver_init
+    network_got_ip = false;
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, &got_ip_event_handler, NULL));
+    esp_netif_t *eth_netif = eth_start();
+
+    while (!network_got_ip) {
+        vTaskDelay(1);
+    }
+
+    // Documentation addresses (RFC 5737): nothing answers there
+    ip_addr_t servers[2] = { IPADDR4_INIT_BYTES(192, 0, 2, 53), IPADDR4_INIT_BYTES(198, 51, 100, 53) };
+    TEST_ASSERT(esp_netif_tcpip_exec(swap_dns, servers) == ESP_OK);
+    term ret_value = avm_test_case("test_net_slow_dns.beam");
+    TEST_ASSERT(esp_netif_tcpip_exec(swap_dns, servers) == ESP_OK);
+
+    eth_stop(eth_netif);
+
+    TEST_ASSERT(ret_value == OK_ATOM);
+}
+
 TEST_CASE("test_socket", "[test_run]")
 {
     // esp_netif_init() was called by network_driver_init

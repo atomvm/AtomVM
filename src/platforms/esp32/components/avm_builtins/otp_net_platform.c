@@ -23,9 +23,8 @@
 #include <otp_net.h>
 #include <sdkconfig.h>
 
-
 #ifdef CONFIG_AVM_ENABLE_OTP_NET_NIFS
 
-REGISTER_NIF_COLLECTION(otp_net, otp_net_init, NULL, otp_net_nif_get_nif)
+REGISTER_NIF_COLLECTION(otp_net, otp_net_init, otp_net_destroy, otp_net_nif_get_nif)
 
 #endif
