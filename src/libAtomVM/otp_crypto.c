@@ -707,9 +707,12 @@ static term nif_crypto_crypto_one_time(Context *ctx, int argc, term argv[])
     if (padding_pkcs7) {
         if (alg == PSA_ALG_CBC_NO_PADDING) {
             alg = PSA_ALG_CBC_PKCS7;
-        } else if (alg == PSA_ALG_ECB_NO_PADDING) {
-            // PSA does not support PKCS7 padding with ECB mode
-            error_atom = BADARG_ATOM;
+        } else {
+            // PKCS7 padding is only supported with CBC ciphers (see the
+            // documented contract in estdlib crypto.erl). PSA has no
+            // ECB_PKCS7, and stream modes must not silently drop padding.
+            error_atom = make_crypto_error(__FILE__, __LINE__,
+                "Padding is only supported with CBC ciphers", ctx);
             goto raise_error;
         }
     }
