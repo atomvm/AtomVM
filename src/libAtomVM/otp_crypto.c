@@ -2351,10 +2351,6 @@ static term nif_crypto_mac_update(Context *ctx, int argc, term argv[])
     }
     struct MacState *mac_state = (struct MacState *) psa_mac_obj_ptr;
 
-    if (UNLIKELY(mac_state->finalized)) {
-        RAISE_ERROR(make_crypto_error(__FILE__, __LINE__, "MAC already finalized", ctx));
-    }
-
     void *maybe_allocated_data = NULL;
     size_t data_len = 0;
     term data_term = argv[1];
@@ -2366,6 +2362,11 @@ static term nif_crypto_mac_update(Context *ctx, int argc, term argv[])
     }
 
     SMP_MUTEX_LOCK(mac_state->mutex);
+    if (UNLIKELY(mac_state->finalized)) {
+        SMP_MUTEX_UNLOCK(mac_state->mutex);
+        secure_free(maybe_allocated_data, data_len);
+        RAISE_ERROR(make_crypto_error(__FILE__, __LINE__, "MAC already finalized", ctx));
+    }
     psa_status_t status = psa_mac_update(&mac_state->psa_op, data, data_len);
     if (UNLIKELY(status != PSA_SUCCESS)) {
         psa_mac_abort(&mac_state->psa_op);
@@ -2397,10 +2398,6 @@ static term nif_crypto_mac_final(Context *ctx, int argc, term argv[])
     }
     struct MacState *mac_state = (struct MacState *) psa_mac_obj_ptr;
 
-    if (UNLIKELY(mac_state->finalized)) {
-        RAISE_ERROR(make_crypto_error(__FILE__, __LINE__, "MAC already finalized", ctx));
-    }
-
     bool success = false;
     term result = ERROR_ATOM;
 
@@ -2417,6 +2414,11 @@ static term nif_crypto_mac_final(Context *ctx, int argc, term argv[])
 
     size_t mac_len = 0;
     SMP_MUTEX_LOCK(mac_state->mutex);
+    if (UNLIKELY(mac_state->finalized)) {
+        SMP_MUTEX_UNLOCK(mac_state->mutex);
+        result = make_crypto_error(__FILE__, __LINE__, "MAC already finalized", ctx);
+        goto cleanup;
+    }
     psa_status_t status = psa_mac_sign_finish(&mac_state->psa_op, mac_buf, mac_size, &mac_len);
     psa_destroy_key(mac_state->key_id);
     mac_state->key_id = 0;
@@ -2453,10 +2455,6 @@ static term nif_crypto_mac_finalN(Context *ctx, int argc, term argv[])
     }
     struct MacState *mac_state = (struct MacState *) psa_mac_obj_ptr;
 
-    if (UNLIKELY(mac_state->finalized)) {
-        RAISE_ERROR(make_crypto_error(__FILE__, __LINE__, "MAC already finalized", ctx));
-    }
-
     avm_int_t requested_len;
     if (UNLIKELY(!term_is_integer(argv[1]))) {
         RAISE_ERROR(make_crypto_error(__FILE__, __LINE__, "Bad length", ctx));
@@ -2483,6 +2481,11 @@ static term nif_crypto_mac_finalN(Context *ctx, int argc, term argv[])
 
     size_t mac_len = 0;
     SMP_MUTEX_LOCK(mac_state->mutex);
+    if (UNLIKELY(mac_state->finalized)) {
+        SMP_MUTEX_UNLOCK(mac_state->mutex);
+        result = make_crypto_error(__FILE__, __LINE__, "MAC already finalized", ctx);
+        goto cleanup;
+    }
     psa_status_t status = psa_mac_sign_finish(&mac_state->psa_op, mac_buf, mac_size, &mac_len);
     psa_destroy_key(mac_state->key_id);
     mac_state->key_id = 0;
