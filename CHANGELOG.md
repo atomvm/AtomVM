@@ -76,6 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `r22` or `r23` compiler options
 
 ### Fixed
+- Fixed `net:getaddrinfo/1,2` on ESP32 (with task drivers, the default) stopping the scheduler,
+  and so every process when SMP is disabled, until the DNS server answers or times out
 - Fixed a memory leak when a driver task sends a message to a process that has died
 - Fixed `socket:connect/2` (and so `ssl:connect` and `gen_tcp:connect` with
   `{inet_backend, socket}`) blocking the scheduler

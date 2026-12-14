@@ -30,6 +30,7 @@ extern "C" {
 
 const struct Nif *otp_net_nif_get_nif(const char *nifname);
 void otp_net_init(GlobalContext *global);
+void otp_net_destroy(GlobalContext *global);
 
 #ifdef __cplusplus
 }
