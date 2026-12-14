@@ -672,7 +672,11 @@ static term nif_ssl_read(Context *ctx, int argc, term argv[])
         return port_create_tuple2(ctx, OK_ATOM, data);
     }
 
-    if (res >= 0 && res < len) {
+    if (res == 0) {
+        return port_create_error_tuple(ctx, CLOSED_ATOM);
+    }
+
+    if (res > 0 && res < len) {
         size_t requested_size = term_sub_binary_heap_size(data, res);
         if (UNLIKELY(memory_ensure_free_with_roots(ctx, TUPLE_SIZE(2) + requested_size, 1, &data, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
             AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.", __FILE__, __LINE__);
