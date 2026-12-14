@@ -19,12 +19,15 @@
 %
 
 -module(test_net).
--export([start/0]).
+-export([start/0, resolve/2, resolve_after_ready/2]).
 
 start() ->
     ok = test_service_undefined(),
     ok = test_service_https(),
     ok = test_invalid_hostname(),
+    ok = test_address(),
+    ok = test_concurrent(),
+    ok = test_killed_while_resolving(),
     ok.
 
 test_service_undefined() ->
@@ -56,3 +59,49 @@ test_service_https() ->
 test_invalid_hostname() ->
     {error, eaifail} = net:getaddrinfo_nif("atomvm.invalid", undefined),
     ok.
+
+test_address() ->
+    {ok, Results} = net:getaddrinfo_nif("192.0.2.1", undefined),
+    [#{addr := {192, 0, 2, 1}, port := 0, family := inet}] = [
+        Addr
+     || #{addr := Addr, type := stream, protocol := tcp} <- Results
+    ],
+    ok.
+
+%% Each process gets the answer for its own name
+test_concurrent() ->
+    Hosts = ["192.0.2.1", "atomvm.invalid", "192.0.2.2", "github.com"],
+    Pids = [spawn(?MODULE, resolve, [self(), Host]) || Host <- Hosts],
+    [First, {error, eaifail}, Second, {ok, _}] = [
+        receive
+            {Pid, Result} -> Result
+        end
+     || Pid <- Pids
+    ],
+    {ok, [#{addr := #{addr := {192, 0, 2, 1}}} | _]} = First,
+    {ok, [#{addr := #{addr := {192, 0, 2, 2}}} | _]} = Second,
+    ok.
+
+%% The answer for a dead process is dropped, and the next ones still arrive
+test_killed_while_resolving() ->
+    Pid = spawn(?MODULE, resolve_after_ready, [self(), "killed.atomvm.invalid"]),
+    Monitor = monitor(process, Pid),
+    receive
+        {ready, Pid} -> ok
+    end,
+    % Let it enter the nif
+    receive
+    after 10 -> ok
+    end,
+    exit(Pid, kill),
+    receive
+        {'DOWN', Monitor, process, Pid, _Reason} -> ok
+    end,
+    test_concurrent().
+
+resolve(Parent, Host) ->
+    Parent ! {self(), net:getaddrinfo_nif(Host, undefined)}.
+
+resolve_after_ready(Parent, Host) ->
+    Parent ! {ready, self()},
+    resolve(Parent, Host).
