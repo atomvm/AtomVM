@@ -44,6 +44,7 @@
     test_bad_text/0,
     test_bad_aad/0,
     test_bad_enc_flag/0,
+    test_decrypt_without_tag/0,
     get_bad/0,
     get_list/0
 ]).
@@ -72,6 +73,7 @@ start() ->
     ok = mbedtls_conditional_run(test_bad_text, 16#03000000),
     ok = mbedtls_conditional_run(test_bad_aad, 16#03000000),
     ok = mbedtls_conditional_run(test_bad_enc_flag, 16#03000000),
+    ok = mbedtls_conditional_run(test_decrypt_without_tag, 16#03000000),
     0.
 
 mbedtls_conditional_run(F, RVer) ->
@@ -397,6 +399,22 @@ test_bad_enc_flag() ->
         catch
             error:{badarg, {File1, Line1}, _Desc1} when
                 is_list(File1) andalso is_integer(Line1)
+            ->
+                exp_err
+        end,
+    ok.
+
+test_decrypt_without_tag() ->
+    %% crypto_one_time_aead/6 has no tag argument; decrypting through it
+    %% must raise instead of attempting PSA decryption with an empty tag.
+    exp_err =
+        try
+            crypto:crypto_one_time_aead(
+                aes_128_gcm, <<0:128>>, <<0:96>>, <<"ct">>, <<"aad">>, false
+            )
+        catch
+            error:{badarg, {File, Line}, "Tag is required for AEAD decryption"} when
+                is_list(File) andalso is_integer(Line)
             ->
                 exp_err
         end,
