@@ -225,14 +225,6 @@ void sys_init_platform(GlobalContext *glb)
         AVM_LOGE(TAG, "Out of memory!");
         AVM_ABORT();
     }
-#ifdef ATOMVM_HAS_MBEDTLS
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
-    psa_status_t status = psa_crypto_init();
-    if (status != PSA_SUCCESS) {
-        AVM_ABORT();
-    }
-#endif
-#endif
     glb->platform_data = platform;
     list_init(&platform->locked_pins);
 #ifdef ATOMVM_HAS_MBEDTLS
@@ -244,6 +236,16 @@ void sys_init_platform(GlobalContext *glb)
         AVM_LOGE(TAG, "Failed to initialize RNG peripheral");
         AVM_ABORT();
     }
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+    /* NOTE: psa_crypto_init() still has no entropy source here: the
+     * hardware_poll integration was compiled out for >= 4 and no PSA
+     * external-RNG driver exists yet for STM32. Building STM32 against
+     * mbedTLS 4 will abort at boot until that driver is added. */
+    psa_status_t status = psa_crypto_init();
+    if (status != PSA_SUCCESS) {
+        AVM_ABORT();
+    }
+#endif
 #endif
 }
 
