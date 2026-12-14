@@ -1991,6 +1991,42 @@ void module_insert_line_ref_offset(Module *mod, struct ListHead *line_refs, uint
     list_append(line_refs, &ref_offset->head);
 }
 
+#if !defined(AVM_NO_JIT) && !defined(JIT_JUMPTABLE_IS_DATA)
+// The labels and lines table is stored next to the native code, and is read
+// from the address the code runs from.
+#if JIT_ARCH_TARGET == JIT_ARCH_XTENSA
+// The instruction bus only supports aligned 32-bit loads: others raise a
+// LoadStoreError exception (QEMU allows them). volatile prevents the compiler
+// from narrowing the load.
+static inline uint8_t native_table_read_u8(const uint8_t *ptr)
+{
+    uintptr_t addr = (uintptr_t) ptr;
+    uint32_t word = *(const volatile uint32_t *) (addr & ~(uintptr_t) 3);
+    return (uint8_t) (word >> ((addr & 3) * 8));
+}
+
+static inline uint16_t native_table_read_u16(const uint8_t *ptr)
+{
+    return (uint16_t) ((native_table_read_u8(ptr) << 8) | native_table_read_u8(ptr + 1));
+}
+
+static inline uint32_t native_table_read_u32(const uint8_t *ptr)
+{
+    return ((uint32_t) native_table_read_u16(ptr) << 16) | native_table_read_u16(ptr + 2);
+}
+#else
+static inline uint16_t native_table_read_u16(const uint8_t *ptr)
+{
+    return READ_16_UNALIGNED(ptr);
+}
+
+static inline uint32_t native_table_read_u32(const uint8_t *ptr)
+{
+    return READ_32_UNALIGNED(ptr);
+}
+#endif
+#endif
+
 static bool module_find_line_ref(Module *mod, uint16_t line_ref, uint32_t *line, size_t *filename_len, const uint8_t **filename)
 {
     uint16_t location_ix;
@@ -2043,18 +2079,18 @@ bool module_find_line(Module *mod, size_t offset, uint32_t *line, size_t *filena
 #else
         const uint8_t *labels_and_lines = (const uint8_t *) mod->native_code(NULL, NULL, NULL);
 #endif
-        int labels_count = READ_16_UNALIGNED(labels_and_lines);
+        int labels_count = native_table_read_u16(labels_and_lines);
         labels_and_lines += 2 + labels_count * 6;
-        size_t lines_count = READ_16_UNALIGNED(labels_and_lines);
+        size_t lines_count = native_table_read_u16(labels_and_lines);
         if (lines_count == 0) {
             return false;
         }
         labels_and_lines += 2;
         uint16_t prev_line_ref = 0;
         for (i = 0; i < lines_count; i++) {
-            uint16_t line_ref = READ_16_UNALIGNED(labels_and_lines);
+            uint16_t line_ref = native_table_read_u16(labels_and_lines);
             labels_and_lines += 2;
-            uint32_t ref_offset = READ_32_UNALIGNED(labels_and_lines);
+            uint32_t ref_offset = native_table_read_u32(labels_and_lines);
             labels_and_lines += 4;
             if (offset == ref_offset) {
                 return module_find_line_ref(mod, line_ref, line, filename_len, filename);
@@ -2136,14 +2172,14 @@ COLD_FUNC void module_cp_to_label_offset(term cp, Module **cp_mod, int *label, s
 #else
         const uint8_t *labels_and_lines = (const uint8_t *) mod->native_code(NULL, NULL, NULL);
 #endif
-        int labels_count = READ_16_UNALIGNED(labels_and_lines);
+        int labels_count = native_table_read_u16(labels_and_lines);
         labels_and_lines += 2;
         uint32_t label_offset = 0;
         uint16_t label_id = 0;
         while (labels_count > 0) {
-            uint16_t new_label_id = READ_16_UNALIGNED(labels_and_lines);
+            uint16_t new_label_id = native_table_read_u16(labels_and_lines);
             labels_and_lines += 2;
-            uint32_t new_label_offset = READ_32_UNALIGNED(labels_and_lines);
+            uint32_t new_label_offset = native_table_read_u32(labels_and_lines);
             labels_and_lines += 4;
             if (new_label_offset > mod_offset) {
                 if (label) {
@@ -2225,13 +2261,13 @@ uint32_t module_label_code_offset(Module *mod, int label)
 #else
         const uint8_t *labels_and_lines = (const uint8_t *) mod->native_code(NULL, NULL, NULL);
 #endif
-        int labels_count = READ_16_UNALIGNED(labels_and_lines);
+        int labels_count = native_table_read_u16(labels_and_lines);
         labels_and_lines += 2;
         while (labels_count > 0) {
-            uint16_t label_id = READ_16_UNALIGNED(labels_and_lines);
+            uint16_t label_id = native_table_read_u16(labels_and_lines);
             labels_and_lines += 2;
             if (label_id == label) {
-                return READ_32_UNALIGNED(labels_and_lines);
+                return native_table_read_u32(labels_and_lines);
             } else {
                 labels_and_lines += 4;
             }
