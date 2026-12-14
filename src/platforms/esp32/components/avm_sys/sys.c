@@ -342,6 +342,9 @@ struct xtensa_part_mapping {
     uintptr_t ibus_base;
     size_t size;
     spi_flash_mmap_handle_t ibus_handle;
+    // Number of modules using a mapping made on demand for code embedded in the
+    // app binary, or 0 for an AVM partition, which stays mapped.
+    int ref_count;
 };
 static struct xtensa_part_mapping *s_xtensa_part_mappings = NULL;
 static int s_xtensa_part_count = 0;
@@ -398,6 +401,7 @@ const void *esp32_sys_mmap_partition(const char *partition_name, spi_flash_mmap_
                 s_xtensa_part_mappings[s_xtensa_part_count].ibus_base = (uintptr_t) ibus_ptr;
                 s_xtensa_part_mappings[s_xtensa_part_count].size = partition->size;
                 s_xtensa_part_mappings[s_xtensa_part_count].ibus_handle = ibus_handle;
+                s_xtensa_part_mappings[s_xtensa_part_count].ref_count = 0;
                 s_xtensa_part_count++;
                 pthread_mutex_unlock(&s_xtensa_part_mutex);
             }
@@ -928,6 +932,46 @@ void sys_mbedtls_ctr_drbg_context_unlock(GlobalContext *global)
 #ifndef AVM_NO_JIT
 #include <soc/soc.h>
 
+#ifndef CONFIG_IDF_TARGET_ARCH_RISCV
+// Map native code embedded in the app binary via the instruction bus. Returns
+// its IBUS address, or 0 on failure. s_xtensa_part_mutex must be held.
+static uintptr_t xtensa_map_embedded_code(uintptr_t addr, size_t code_size)
+{
+    size_t phys_addr = spi_flash_cache2phys((void *) addr);
+    if (phys_addr == SPI_FLASH_CACHE2PHYS_FAIL) {
+        ESP_LOGE(TAG, "spi_flash_cache2phys failed for 0x%" PRIx32, (uint32_t) addr);
+        return 0;
+    }
+    size_t page_size = SPI_FLASH_MMU_PAGE_SIZE;
+    size_t phys_page_base = phys_addr & ~(page_size - 1);
+    size_t offset_in_page = phys_addr - phys_page_base;
+    size_t map_size = (offset_in_page + code_size + page_size - 1) & ~(page_size - 1);
+    const void *ibus_ptr;
+    spi_flash_mmap_handle_t ibus_handle;
+    if (spi_flash_mmap(phys_page_base, map_size, SPI_FLASH_MMAP_INST, &ibus_ptr, &ibus_handle) != ESP_OK) {
+        ESP_LOGE(TAG, "spi_flash_mmap(INST) failed for 0x%" PRIx32, (uint32_t) addr);
+        return 0;
+    }
+    struct xtensa_part_mapping *new_mappings = realloc(s_xtensa_part_mappings,
+        (s_xtensa_part_count + 1) * sizeof(struct xtensa_part_mapping));
+    if (IS_NULL_PTR(new_mappings)) {
+        spi_flash_munmap(ibus_handle);
+        ESP_LOGE(TAG, "Failed to alloc IBUS mapping for embedded native code");
+        return 0;
+    }
+    s_xtensa_part_mappings = new_mappings;
+    s_xtensa_part_mappings[s_xtensa_part_count] = (struct xtensa_part_mapping) {
+        .dbus_base = addr & ~((uintptr_t) (page_size - 1)),
+        .ibus_base = (uintptr_t) ibus_ptr,
+        .size = map_size,
+        .ibus_handle = ibus_handle,
+        .ref_count = 1
+    };
+    s_xtensa_part_count++;
+    return (uintptr_t) ibus_ptr + offset_in_page;
+}
+#endif
+
 ModuleNativeEntryPoint sys_map_native_code(const uint8_t *code, size_t code_size)
 {
     uintptr_t addr = (uintptr_t) code;
@@ -949,56 +993,32 @@ ModuleNativeEntryPoint sys_map_native_code(const uint8_t *code, size_t code_size
     // address by finding the partition whose DBUS window contains addr and
     // computing the offset into its IBUS window. This is more reliable than
     // spi_flash_phys2cache which fails on LX6 even after a successful IBUS mmap.
+    // The lock is held until the new mapping is registered, so that two threads
+    // can't map the same pages: ESP-IDF may then give the second one a pointer
+    // into the first one's mapping, which goes away when the first is unmapped.
     pthread_mutex_lock(&s_xtensa_part_mutex);
     for (int i = 0; i < s_xtensa_part_count; i++) {
-        uintptr_t dbus_base = s_xtensa_part_mappings[i].dbus_base;
-        size_t mapping_size = s_xtensa_part_mappings[i].size;
-        if (addr >= dbus_base && (addr + code_size) <= (dbus_base + mapping_size)) {
-            addr = s_xtensa_part_mappings[i].ibus_base + (addr - dbus_base);
+        struct xtensa_part_mapping *mapping = &s_xtensa_part_mappings[i];
+        if (addr >= mapping->dbus_base && (addr + code_size) <= (mapping->dbus_base + mapping->size)) {
+            if (mapping->ref_count > 0) {
+                mapping->ref_count++;
+            }
+            addr = mapping->ibus_base + (addr - mapping->dbus_base);
             break;
         }
     }
-    pthread_mutex_unlock(&s_xtensa_part_mutex);
     // If addr is still in DROM, no partition mapping was found. Fall back to
     // on-demand spi_flash_mmap(INST) for native code embedded in the app ELF
     // binary (e.g. via _binary_xxx_start / ConstAVMPack in the test harness).
-    // Failure to install an IBUS mapping returns NULL so the caller falls back
-    // to interpreted mode rather than jumping to a non-executable DROM address.
+    // sys_release_native_code unmaps it with the last module that uses it,
+    // except on the ESP32-S3.
+    // Failure to install an IBUS mapping returns NULL rather than jumping to a
+    // non-executable DROM address: the module is then loaded without its native
+    // code, which only works if the emulator is built in (no AVM_NO_EMU).
     if (addr >= SOC_DROM_LOW && addr < SOC_DROM_HIGH) {
-        size_t phys_addr = spi_flash_cache2phys((void *) addr);
-        if (phys_addr == SPI_FLASH_CACHE2PHYS_FAIL) {
-            ESP_LOGE(TAG, "spi_flash_cache2phys failed for 0x%" PRIx32, (uint32_t) addr);
-            return NULL;
-        }
-        size_t page_size = SPI_FLASH_MMU_PAGE_SIZE;
-        size_t phys_page_base = phys_addr & ~(page_size - 1);
-        size_t offset_in_page = phys_addr - phys_page_base;
-        size_t map_size = (offset_in_page + code_size + page_size - 1) & ~(page_size - 1);
-        const void *ibus_ptr;
-        spi_flash_mmap_handle_t ibus_handle;
-        if (spi_flash_mmap(phys_page_base, map_size, SPI_FLASH_MMAP_INST, &ibus_ptr, &ibus_handle) != ESP_OK) {
-            ESP_LOGE(TAG, "spi_flash_mmap(INST) failed for 0x%" PRIx32, (uint32_t) addr);
-            return NULL;
-        }
-        pthread_mutex_lock(&s_xtensa_part_mutex);
-        struct xtensa_part_mapping *new_mappings = realloc(s_xtensa_part_mappings,
-            (s_xtensa_part_count + 1) * sizeof(struct xtensa_part_mapping));
-        if (IS_NULL_PTR(new_mappings)) {
-            pthread_mutex_unlock(&s_xtensa_part_mutex);
-            spi_flash_munmap(ibus_handle);
-            ESP_LOGE(TAG, "Failed to alloc IBUS mapping for embedded native code");
-            return NULL;
-        }
-        uintptr_t dbus_page_base = addr & ~((uintptr_t) (page_size - 1));
-        s_xtensa_part_mappings = new_mappings;
-        s_xtensa_part_mappings[s_xtensa_part_count].dbus_base = dbus_page_base;
-        s_xtensa_part_mappings[s_xtensa_part_count].ibus_base = (uintptr_t) ibus_ptr;
-        s_xtensa_part_mappings[s_xtensa_part_count].size = map_size;
-        s_xtensa_part_mappings[s_xtensa_part_count].ibus_handle = ibus_handle;
-        s_xtensa_part_count++;
-        pthread_mutex_unlock(&s_xtensa_part_mutex);
-        addr = (uintptr_t) ibus_ptr + offset_in_page;
+        addr = xtensa_map_embedded_code(addr, code_size);
     }
+    pthread_mutex_unlock(&s_xtensa_part_mutex);
 #endif
 
     return (ModuleNativeEntryPoint) addr;
@@ -1006,7 +1026,32 @@ ModuleNativeEntryPoint sys_map_native_code(const uint8_t *code, size_t code_size
 
 void sys_release_native_code(ModuleNativeEntryPoint entry_point)
 {
+#if defined(CONFIG_IDF_TARGET_ARCH_RISCV)
     // Native code points into flash; nothing to free
     UNUSED(entry_point);
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+    // Keep embedded code mapped. The ESP32-S3 has 32 MB of address space for it,
+    // and QEMU corrupts the app's own data when one of its pages is unmapped: it
+    // overwrites the page even if it is also mapped elsewhere.
+    UNUSED(entry_point);
+#else
+    // Only code embedded in the app binary has a mapping to release. Code in an
+    // AVM partition uses the partition's mapping.
+    uintptr_t addr = (uintptr_t) entry_point;
+    pthread_mutex_lock(&s_xtensa_part_mutex);
+    for (int i = 0; i < s_xtensa_part_count; i++) {
+        struct xtensa_part_mapping *mapping = &s_xtensa_part_mappings[i];
+        if (mapping->ref_count > 0 && addr >= mapping->ibus_base && addr < mapping->ibus_base + mapping->size) {
+            mapping->ref_count--;
+            if (mapping->ref_count == 0) {
+                spi_flash_munmap(mapping->ibus_handle);
+                s_xtensa_part_count--;
+                *mapping = s_xtensa_part_mappings[s_xtensa_part_count];
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&s_xtensa_part_mutex);
+#endif
 }
 #endif
