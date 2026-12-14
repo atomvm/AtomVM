@@ -101,11 +101,11 @@
 #define MAX_MD_SIZE 64
 
 #if defined(HAVE_PSA_CRYPTO) || MBEDTLS_VERSION_NUMBER >= 0x04000000
-static void do_psa_init(void)
+static term make_crypto_error(const char *file, int line, const char *message, Context *ctx);
+
+static psa_status_t do_psa_init(void)
 {
-    if (UNLIKELY(psa_crypto_init() != PSA_SUCCESS)) {
-        abort();
-    }
+    return psa_crypto_init();
 }
 #endif
 
@@ -346,7 +346,9 @@ static term nif_crypto_hash(Context *ctx, int argc, term argv[])
     size_t digest_len = 0;
 
 #if MBEDTLS_VERSION_NUMBER >= 0x04000000
-    do_psa_init();
+    if (UNLIKELY(do_psa_init() != PSA_SUCCESS)) {
+        RAISE_ERROR(make_crypto_error(__FILE__, __LINE__, "PSA crypto init failed", ctx));
+    }
     psa_algorithm_t alg = interop_atom_term_select_int(psa_hash_algorithm_table, type, ctx->global);
     if (alg == PSA_ALG_NONE) {
         TRACE("crypto:hash unknown algorithm\n");
@@ -616,7 +618,9 @@ static term nif_crypto_crypto_one_time(Context *ctx, int argc, term argv[])
     term cipher_term = argv[0];
 
 #if MBEDTLS_VERSION_NUMBER >= 0x04000000
-    do_psa_init();
+    if (UNLIKELY(do_psa_init() != PSA_SUCCESS)) {
+        RAISE_ERROR(make_crypto_error(__FILE__, __LINE__, "PSA crypto init failed", ctx));
+    }
     const struct PsaCipherParams *cipher_params = psa_cipher_table_lookup(ctx->global, cipher_term);
     if (IS_NULL_PTR(cipher_params)) {
         RAISE_ERROR(make_crypto_error(__FILE__, __LINE__, "Unknown cipher", ctx));
@@ -3559,7 +3563,10 @@ static term nif_crypto_pbkdf2_hmac(Context *ctx, int argc, term argv[])
     }
 
 #if MBEDTLS_VERSION_NUMBER >= 0x04000000
-    do_psa_init();
+    if (UNLIKELY(do_psa_init() != PSA_SUCCESS)) {
+        result = make_crypto_error(__FILE__, __LINE__, "PSA crypto init failed", ctx);
+        goto cleanup;
+    }
     psa_key_derivation_operation_t operation = PSA_KEY_DERIVATION_OPERATION_INIT;
 
     psa_status_t status = psa_key_derivation_setup(&operation, PSA_ALG_PBKDF2_HMAC(hash_alg));
@@ -3665,7 +3672,9 @@ term nif_crypto_strong_rand_bytes(Context *ctx, int argc, term argv[])
     }
 
 #if MBEDTLS_VERSION_NUMBER >= 0x04000000
-    do_psa_init();
+    if (UNLIKELY(do_psa_init() != PSA_SUCCESS)) {
+        RAISE_ERROR(make_crypto_error(__FILE__, __LINE__, "PSA crypto init failed", ctx));
+    }
     term out_bin = term_create_uninitialized_binary(out_len, &ctx->heap, ctx->global);
     unsigned char *out = (unsigned char *) term_binary_data(out_bin);
 
