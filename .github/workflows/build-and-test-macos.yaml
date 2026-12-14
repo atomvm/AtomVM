@@ -54,6 +54,11 @@ jobs:
           mbedtls: "mbedtls@3"
           cmake_opts_other: "-DAVM_DISABLE_JIT=OFF"
 
+        - os: "macos-15"
+          otp: "28"
+          mbedtls: "mbedtls@4"
+          cmake_opts_other: "-DAVM_DISABLE_JIT=OFF"
+
         # JIT + DWARF build (macOS aarch64)
         - os: "macos-26"
           otp: "28"
