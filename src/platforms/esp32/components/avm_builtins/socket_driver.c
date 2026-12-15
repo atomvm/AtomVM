@@ -509,6 +509,29 @@ static void purge_ready_connections(struct ESP32PlatformData *platform, struct n
     }
 }
 
+// Remove the events still queued for a deleted conn so draining them
+// cannot add the freed conn to ready_connections; keep other conns'
+// events. Call with platform->sockets locked for writing, after
+// netconn_delete, so no event for the conn can be enqueued anymore.
+static void discard_netconn_events(struct netconn *conn)
+{
+    UBaseType_t count = uxQueueMessagesWaiting(netconn_events);
+    while (count > 0) {
+        struct NetconnEvent event;
+        if (xQueueReceive(netconn_events, &event, 0) != pdTRUE) {
+            break;
+        }
+        count--;
+        if (event.netconn == conn) {
+            continue;
+        }
+        if (xQueueSend(netconn_events, &event, 0) != pdTRUE) {
+            fprintf(stderr, "socket: failed to re-enqueue: %p to netconn_events.\n",
+                (void *) event.netconn);
+        }
+    }
+}
+
 static err_t accept_conn(Context *ctx, struct TCPServerSocketData *tcp_data, uint64_t ref_ticks, int32_t pid)
 {
     TRACE("Going to accept a TCP connection\n");
@@ -715,13 +738,14 @@ static NativeHandlerResult do_receive_data(Context *ctx)
             socket_data->conn = NULL;
             list_remove(&socket_data->sockets_head);
             purge_ready_connections(platform, closed_conn);
-            synclist_unlock(&platform->sockets);
             if (UNLIKELY(netconn_close(closed_conn) != ERR_OK)) {
                 TRACE("do_receive_data: netconn_close failed\n");
             }
             if (UNLIKELY(netconn_delete(closed_conn) != ERR_OK)) {
                 TRACE("do_receive_data: netconn_delete failed\n");
             }
+            discard_netconn_events(closed_conn);
+            synclist_unlock(&platform->sockets);
         }
         if (socket_data->type == TCPClientSocket && (status == ERR_CLSD || status == ERR_CONN)) {
             do_send_tcp_closed(ctx);
@@ -985,8 +1009,9 @@ static void do_connect(Context *ctx, const GenMessage *gen_message)
         UNUSED(sockets_head);
         list_remove(&tcp_data->socket_data.sockets_head);
         purge_ready_connections(platform, conn);
-        synclist_unlock(&platform->sockets);
         netconn_delete(conn);
+        discard_netconn_events(conn);
+        synclist_unlock(&platform->sockets);
         free(tcp_data);
         // Mark platform_data as NULL to drop other messages
         ctx->platform_data = NULL;
@@ -1319,7 +1344,6 @@ static void do_close(Context *ctx, const GenMessage *gen_message)
     socket_data->conn = NULL;
     list_remove(&socket_data->sockets_head);
     purge_ready_connections(platform, closed_conn);
-    synclist_unlock(&platform->sockets);
 
     err_t close_disconnect_res = 0;
     if (socket_data->type == UDPSocket) {
@@ -1328,6 +1352,8 @@ static void do_close(Context *ctx, const GenMessage *gen_message)
         close_disconnect_res = netconn_close(closed_conn);
     }
     err_t delete_res = netconn_delete(closed_conn);
+    discard_netconn_events(closed_conn);
+    synclist_unlock(&platform->sockets);
 
     if (UNLIKELY(close_disconnect_res != ERR_OK)) {
         do_send_error_reply(ctx, close_disconnect_res, ref_ticks, pid);
