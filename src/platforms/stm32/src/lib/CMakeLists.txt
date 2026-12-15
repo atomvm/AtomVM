@@ -26,18 +26,38 @@ if (STM32_HAS_RNG)
     # stdio, etc.) and won't link on bare metal anyway.
     set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
     set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+    # TF-PSA-Crypto 1.x trips a GCC 15 -Warray-bounds false positive in
+    # aes.c; warnings in the fetched library must not fail the firmware
+    # build (AtomVM's own code keeps its warning settings).
+    set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+    set(TF_PSA_CRYPTO_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+
+    # Let the mbedTLS/TF-PSA-Crypto CMake files propagate our user config
+    # to every library target (including the OBJECT libraries that make
+    # up tfpsacrypto on mbedTLS >= 4, which do not inherit PRIVATE
+    # definitions from the aggregate target). CACHE ... FORCE is
+    # required: TF-PSA-Crypto's CMakeLists sets an empty cache variable
+    # of the same name on first configure, which would otherwise shadow
+    # a plain (normal) variable inherited from this directory.
+    set(MBEDTLS_USER_CONFIG_FILE "${CMAKE_CURRENT_SOURCE_DIR}/mbedtls_stm32_user_config.h"
+        CACHE FILEPATH "STM32 mbedTLS user config file" FORCE)
+    set(TF_PSA_CRYPTO_USER_CONFIG_FILE "${CMAKE_CURRENT_SOURCE_DIR}/mbedtls_stm32_user_config.h"
+        CACHE FILEPATH "STM32 TF-PSA-Crypto user config file" FORCE)
 
     include(FetchMbedTLS)
 
     # Apply our user config only to the mbedtls targets, not to the rest
-    # of the firmware.
+    # of the firmware. mbedTLS >= 4 also builds TF-PSA-Crypto targets,
+    # which read TF_PSA_CRYPTO_USER_CONFIG_FILE instead.
     set(_mbedtls_stm32_cfg "MBEDTLS_USER_CONFIG_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/mbedtls_stm32_user_config.h\"")
-    foreach(_tgt mbedcrypto mbedtls mbedx509)
+    set(_tf_psa_crypto_stm32_cfg "TF_PSA_CRYPTO_USER_CONFIG_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/mbedtls_stm32_user_config.h\"")
+    foreach(_tgt mbedcrypto mbedtls mbedx509 tfpsacrypto tfpsacrypto_static)
         if(TARGET ${_tgt})
-            target_compile_definitions(${_tgt} PRIVATE "${_mbedtls_stm32_cfg}")
+            target_compile_definitions(${_tgt} PRIVATE "${_mbedtls_stm32_cfg}" "${_tf_psa_crypto_stm32_cfg}")
         endif()
     endforeach()
     unset(_mbedtls_stm32_cfg)
+    unset(_tf_psa_crypto_stm32_cfg)
     unset(_tgt)
 endif()
 
@@ -89,8 +109,26 @@ target_link_libraries(libAtomVM${PLATFORM_LIB_SUFFIX} PUBLIC libAtomVM)
 if (STM32_HAS_RNG)
     target_compile_definitions(libAtomVM${PLATFORM_LIB_SUFFIX} PUBLIC ATOMVM_HAS_MBEDTLS)
     target_compile_definitions(libAtomVM${PLATFORM_LIB_SUFFIX} PUBLIC
-        "MBEDTLS_USER_CONFIG_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/mbedtls_stm32_user_config.h\"")
-    target_link_libraries(libAtomVM${PLATFORM_LIB_SUFFIX} PUBLIC MbedTLS::mbedcrypto)
+        "MBEDTLS_USER_CONFIG_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/mbedtls_stm32_user_config.h\""
+        "TF_PSA_CRYPTO_USER_CONFIG_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/mbedtls_stm32_user_config.h\"")
+    if(TARGET MbedTLS::mbedcrypto)
+        target_link_libraries(libAtomVM${PLATFORM_LIB_SUFFIX} PUBLIC MbedTLS::mbedcrypto)
+        set(_avm_mbedtls_target MbedTLS::mbedcrypto)
+    elseif(TARGET MbedTLS::mbedtls)
+        # mbedTLS >= 4 has no mbedcrypto library target; the TLS target
+        # publicly links mbedx509 and tfpsacrypto (and transitively
+        # provides the mbedTLS headers such as <mbedtls/version.h>).
+        target_link_libraries(libAtomVM${PLATFORM_LIB_SUFFIX} PUBLIC MbedTLS::mbedtls)
+        set(_avm_mbedtls_target MbedTLS::mbedtls)
+    endif()
+
+    # Deliberately do not define HAVE_PSA_CRYPTO, on either mbedTLS
+    # version: the PSA-only NIFs (sign/verify, mac, AEAD, streaming
+    # crypto, key generation) stay disabled on STM32 to fit the flash
+    # budget, exactly as with mbedTLS 3.x. hash/crypto_one_time/
+    # pbkdf2_hmac/strong_rand_bytes use PSA on mbedTLS >= 4 through
+    # MBEDTLS_VERSION_NUMBER guards in otp_crypto.c instead.
+    unset(_avm_mbedtls_target)
 endif()
 target_link_options(libAtomVM${PLATFORM_LIB_SUFFIX} PUBLIC ${LINK_OPTIONS} -Wl,--whole-archive ${CMAKE_CURRENT_BINARY_DIR}/liblibAtomVMGeneric-arm.a -Wl,--no-whole-archive)
 

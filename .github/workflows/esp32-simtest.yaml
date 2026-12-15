@@ -80,7 +80,7 @@ jobs:
             "esp32c6",
             "esp32h2"
           ]
-        idf-version: ${{ ((contains(github.event.head_commit.message, 'full_sim_test')||contains(github.event.pull_request.title, 'full_sim_test')) &&  fromJSON('["v5.2.8", "v5.3.6", "v5.4.4", "v5.5.5"]')) || fromJSON('["v5.5.5"]') }}
+        idf-version: ${{ ((contains(github.event.head_commit.message, 'full_sim_test')||contains(github.event.pull_request.title, 'full_sim_test')) &&  fromJSON('["v5.2.8", "v5.3.6", "v5.4.4", "v5.5.5", "v6.0.3", "v6.1"]')) || fromJSON('["v5.5.5", "v6.1"]') }}
         exclude:
           - esp-idf-target: "esp32p4"
             idf-version: "v5.2.8"
@@ -98,6 +98,14 @@ jobs:
             idf-version: "v5.5.5"
           - esp-idf-target: "esp32c61"
             idf-version: "v5.5.5"
+          - esp-idf-target: "esp32p4"
+            idf-version: "v6.0.3"
+          - esp-idf-target: "esp32c61"
+            idf-version: "v6.0.3"
+          - esp-idf-target: "esp32p4"
+            idf-version: "v6.1"
+          - esp-idf-target: "esp32c61"
+            idf-version: "v6.1"
 
     steps:
       - name: Checkout repo
