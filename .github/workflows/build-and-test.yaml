@@ -59,6 +59,7 @@ jobs:
         # We only test several OTP versions with default compilers for supported OSes (gcc 11, gcc 13, clang 14, clang 18)
         cc: ["gcc-11", "gcc-13", "clang-14", "clang-18"]
         otp: ["27", "28", "29"]
+        mbedtls: ["default"]
 
         include:
         ### gcc
@@ -158,6 +159,18 @@ jobs:
           cxx: "c++"
           otp: "master"
           elixir_version: "main"
+
+        # Additional mbedtls@4 / mbedtls@4.1 coverage with the default Linux toolchain
+        - cc: "cc"
+          cxx: "c++"
+          otp: "28"
+          mbedtls: "mbedtls@4"
+
+        - cc: "cc"
+          cxx: "c++"
+          otp: "28"
+          mbedtls: "mbedtls@4.1"
+
 
         # Additional latest & -Os compiler builds
         - cc: "gcc-14"
@@ -703,13 +716,26 @@ jobs:
       run: sudo apt update -y
 
     - name: "Install deps"
-      if: matrix.container != ''
-      run: sudo apt install -y ${{ matrix.compiler_pkgs}} cmake gperf zlib1g-dev doxygen valgrind libmbedtls-dev socat
+      if: matrix.container != '' && !startsWith(matrix.mbedtls, 'mbedtls@4')
+      run: |
+        sudo apt install -y ${{ matrix.compiler_pkgs}} cmake gperf zlib1g-dev doxygen valgrind libmbedtls-dev socat
+
+    - name: "Install deps (MbedTLS 4)"
+      if: matrix.container != '' && startsWith(matrix.mbedtls, 'mbedtls@4')
+      run: |
+        sudo apt install -y ${{ matrix.compiler_pkgs}} cmake gperf zlib1g-dev doxygen valgrind python3-jinja2 python3-jsonschema socat
 
     - name: "Install deps"
-      if: matrix.container == ''
+      if: matrix.container == '' && !startsWith(matrix.mbedtls, 'mbedtls@4')
       run: |
-        sudo apt install -y ${{ matrix.compiler_pkgs}} cmake gperf zlib1g-dev doxygen libmbedtls-dev libc6-dbg socat
+        sudo apt install -y ${{ matrix.compiler_pkgs}} cmake gperf zlib1g-dev doxygen libc6-dbg libmbedtls-dev socat
+        # Get a more recent valgrind
+        sudo snap install valgrind --classic
+
+    - name: "Install deps (MbedTLS 4)"
+      if: matrix.container == '' && startsWith(matrix.mbedtls, 'mbedtls@4')
+      run: |
+        sudo apt install -y ${{ matrix.compiler_pkgs}} cmake gperf zlib1g-dev doxygen libc6-dbg python3-jinja2 python3-jsonschema socat
         # Get a more recent valgrind
         sudo snap install valgrind --classic
 
@@ -744,6 +770,12 @@ jobs:
           https://builds.hex.pm
           https://repo.hex.pm
           https://cdn.jsdelivr.net/hex
+
+    - name: "Install specific MbedTLS version"
+      if: startsWith(matrix.mbedtls, 'mbedtls@4')
+      uses: ./.github/actions/install-mbedtls4
+      with:
+        mbedtls: ${{ matrix.mbedtls }}
 
     # Builder info
     - name: "System info"
@@ -782,9 +814,19 @@ jobs:
         key: ${{ matrix.otp || env.DEFAULT_OTP_VERSION }}-${{ hashFiles('**/build-and-test.yaml', 'tests/**/*.erl', 'tests/**/*.hrl', 'tests/**/*.ex') }}-${{ matrix.jit_target_arch || 'nojit' }}-${{ contains(matrix.cmake_opts_other, 'AVM_DISABLE_JIT_DWARF=OFF') && 'dwarf' || 'nodwarf' }}
 
     - name: "Build: run cmake"
+      if: "!startsWith(matrix.mbedtls, 'mbedtls@4')"
       working-directory: build
       run: |
         cmake ${{ matrix.cmake_opts_fp }} ${{ matrix.cmake_opts_smp }} ${{ matrix.cmake_opts_other || env.DEFAULT_CMAKE_OPTS_OTHER }} ..
+        # git clone will use more recent timestamps than cached beam files
+        # touch them so we can benefit from the cache and avoid costly beam file rebuild.
+        find . -name '*.beam' -exec touch {} \;
+
+    - name: "Build: run cmake (MbedTLS 4)"
+      if: startsWith(matrix.mbedtls, 'mbedtls@4')
+      working-directory: build
+      run: |
+        cmake ${MBEDTLS_ROOT_DIR:+-DMBEDTLS_ROOT_DIR=$MBEDTLS_ROOT_DIR} ${{ matrix.cmake_opts_fp }} ${{ matrix.cmake_opts_smp }} ${{ matrix.cmake_opts_other || env.DEFAULT_CMAKE_OPTS_OTHER }} ..
         # git clone will use more recent timestamps than cached beam files
         # touch them so we can benefit from the cache and avoid costly beam file rebuild.
         find . -name '*.beam' -exec touch {} \;
