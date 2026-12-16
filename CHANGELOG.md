@@ -55,6 +55,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added the socket mode options `binary`, `list`, `{binary, Boolean}` and `{mode, Mode}` to
   `ssl:connect/3` and `ssl:listen/2` (default `list`, matching OTP), so that `ssl:recv/2` can
   return byte lists as well as binaries
+- Added active mode to the `ssl` module: accepted server sockets are active by default, as in OTP,
+  and sockets can be switched between `{active, true}`, `{active, once}` and `{active, false}`
+  with the options of `ssl:connect/3` and `ssl:listen/2` and with the new `ssl:setopts/2` and
+  `ssl:controlling_process/2`. Application data is delivered to the owner of the socket as
+  `{ssl, Socket, Data}` messages, and the end of the connection as `{ssl_closed, Socket}` and
+  `{ssl_error, Socket, Reason}`. Unlike OTP, `{active, N}` counts are not supported; active
+  sockets are backed by a per-connection process, while passive sockets keep the direct,
+  single-process access of the ssl module
 
 ### Changed
 - With BSD sockets (generic_unix, ESP32), `socket:connect/2` returns the reason a connect failed,

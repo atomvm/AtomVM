@@ -659,8 +659,8 @@ AtomVM provides a minimal subset of the OTP [`ssl`](./apidocs/erlang/estdlib/ssl
 API, for TLS client and server connections. On WiFi devices, establish network connectivity
 before opening a TLS connection. Start the SSL service with `ssl:start/0`. For a client
 connection, use `ssl:connect/3`, `ssl:send/2`, `ssl:recv/2`, and `ssl:close/1`. Connections
-currently require `{active, false}`, and the certificate verification option supported for a
-client is `{verify, verify_none}`.
+are passive unless `{active, true}` or `{active, once}` is given, and the certificate
+verification option supported for a client is `{verify, verify_none}`.
 
 ```{warning}
 `verify_none` disables server certificate verification. The connection is encrypted,
@@ -733,6 +733,7 @@ AtomVM does not have.
 | `fail_if_no_peer_cert` | `boolean()` | With `verify_peer`, whether a client that presents no certificate is rejected. Defaults to `true`, as in OTP |
 | `reuseaddr` | `boolean()` | Allow rebinding the port while prior connections are in `TIME_WAIT` (`SO_REUSEADDR`). Defaults to `false`, as in OTP |
 | `nodelay` | `boolean()` | Send small amounts of data immediately, disabling Nagle's algorithm (`TCP_NODELAY`) on each accepted connection. Defaults to `false`, as in OTP |
+| `active` | `true \| false \| once` | Deliver application data of accepted sockets as `{ssl, Socket, Data}` messages (see [Socket modes](#socket-modes)). Defaults to `true`, as in OTP |
 | `binary` | - | `recv/2` returns binaries |
 | `list` | - | `recv/2` returns byte lists (the default, as in OTP) |
 | `binary` | `boolean()` | `{binary, true}` selects binaries, `{binary, false}` selects byte lists |
@@ -741,31 +742,44 @@ AtomVM does not have.
 `verify` defaults to `verify_none`: the certificate of the client is not requested. An
 unsupported option makes `ssl:listen/2` and `ssl:handshake/3` return `{error, {options, Option}}`.
 
-### Socket mode: passive only
+### Socket modes
 
-Unlike OTP, AtomVM TLS sockets are **always passive**. Active mode is not supported:
+Accepted server sockets are **active by default**, as in OTP: application data is
+delivered to the process that performed the handshake as `{ssl, Socket, Data}` messages,
+one per TLS record.  With the `{active, false}` option, accepted sockets are passive and
+application data is read synchronously with `ssl:recv/2`, which returns `{ok, Data}` or
+`{error, Reason}`.  Client sockets created with `ssl:connect/3` are passive unless
+`{active, true}` or `{active, once}` is given.
 
-- `{active, true}` is never accepted: `ssl:connect/3` requires `{active, false}`, and
-  `ssl:listen/2` rejects `{active, true}` with `{error, {options, {active, true}}}`.
-  `{active, false}` is accepted as a no-op because TLS sockets on AtomVM are always passive.
-- No socket messages are delivered: there are no `{ssl, Socket, Data}`, `{ssl_closed, Socket}`
-  or `{ssl_error, Socket, Reason}` messages.
-- Application data is read synchronously with `ssl:recv/2`, which returns `{ok, Data}` or
-  `{error, Reason}`. `Data` is a list of bytes by default, as in OTP, and a binary when the
-  socket was created with the `binary`, `{mode, binary}` or `{binary, true}` options.
+Active mode is requested with the `{active, true}` and `{active, once}` options of
+`ssl:connect/3` and `ssl:listen/2` (or with `ssl:setopts/2` on active sockets), and passive
+mode with `{active, false}`:
 
-This is an architectural constraint: the mbedTLS context is bound directly to the underlying
-socket with synchronous send/recv callbacks, and AtomVM has no per-connection process (unlike
-OTP's `ssl_connection` process) to translate socket events into TLS events. In active mode,
-raw encrypted bytes would be delivered to the process mailbox as `{tcp, ...}` messages instead
-of reaching the mbedTLS read path.
+- Application data is delivered to the process that created the socket (the caller of
+  `ssl:connect/3` or `ssl:handshake/1,2,3`) as `{ssl, Socket, Data}` messages, one per TLS
+  record, in the representation of the socket mode.
+- The end of the connection is delivered as `{ssl_closed, Socket}`, and errors as
+  `{ssl_error, Socket, Reason}`.
+- As in OTP, `recv/2` requires passive mode and returns `{error, einval}` on an active
+  socket, and exactly one message is delivered per `{active, once}`.
+
+`Data` is a list of bytes by default, as in OTP, and a binary when the socket was created
+with the `binary`, `{mode, binary}` or `{binary, true}` options.
+
+Unlike OTP, `{active, N}` counts are not supported.  The owner of a socket is the process
+that created it; ownership can be transferred to another process with
+`ssl:controlling_process/2`, and when the owner dies the connection is closed.  Active
+sockets are backed by a per-connection process: on memory-constrained platforms such as
+ESP32 or RP2040, prefer passive sockets when the application can read with `ssl:recv/2`
+instead.
 
 In practice:
 
-- Read data with `ssl:recv/2`, not with an active-mode `receive` loop.
-- Clients must pass `{active, false}` to `ssl:connect/3` (and to `ahttp_client:connect/4`
-  when using HTTPS, which otherwise defaults to `{active, true}`).
-- Servers read accepted and handshaken sockets with `ssl:recv/2`.
+- Passive sockets (`{active, false}`) read data with `ssl:recv/2`, not with a `receive` loop.
+- Active sockets read data in a `receive` loop matching `{ssl, Socket, Data}`,
+  `{ssl_closed, Socket}` and `{ssl_error, Socket, Reason}`.
+- Clients and servers pass the active mode options to `ssl:connect/3` and `ssl:listen/2`
+  (`ahttp_client:connect/4` defaults to `{active, true}`, as OTP does).
 
 ```{seealso}
 For the OTP `ssl` module documentation, see
