@@ -311,11 +311,12 @@ recv(SSLSocket, Length) ->
 recv0(_SSLSocket, Length, 0, Acc) when Length > 0 ->
     % We were called with Length > 0 and all bytes have been returned
     {ok, list_to_binary(lists:reverse(Acc))};
-recv0(_SSLSocket, 0, Remaining, Acc) when Remaining < 0 ->
-    % We were called with Length =:= 0 and some bytes have been returned
-    {ok, list_to_binary(lists:reverse(Acc))};
 recv0({SSLContext, Socket} = SSLSocket, Length, Remaining, Acc) ->
     case ?MODULE:nif_read(SSLContext, Remaining) of
+        {ok, Data} when Length =:= 0 andalso byte_size(Data) > 0 ->
+            {ok, Data};
+        {ok, Data} when Length > 0 andalso Acc =:= [] andalso byte_size(Data) =:= Remaining ->
+            {ok, Data};
         {ok, Data} ->
             Len = byte_size(Data),
             recv0(SSLSocket, Length, Remaining - Len, [Data | Acc]);
