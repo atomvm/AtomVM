@@ -30,8 +30,28 @@ export_test_module_data() ->
 start() ->
     Bin = export_test_module_data(),
     {error, _} = code:ensure_loaded(export_test_module),
+    ok = test_invalid_binaries(),
+    {error, _} = code:ensure_loaded(export_test_module),
     {module, export_test_module} = code:load_binary(
         export_test_module, "export_test_module.beam", Bin
     ),
     {module, export_test_module} = code:ensure_loaded(export_test_module),
     export_test_module:exported_func(4).
+
+test_invalid_binaries() ->
+    GzipHeader = <<16#1F, 16#8B, 8, 0, 0, 0, 0, 0, 0, 16#FF, 0, 0, 0, 0, 0, 0>>,
+    test_invalid_binaries([
+        <<>>,
+        <<"FOR1">>,
+        <<"FOR1", 0, 0, 0, 4>>,
+        GzipHeader,
+        binary:copy(<<"not a beam file">>, 8)
+    ]).
+
+test_invalid_binaries([]) ->
+    ok;
+test_invalid_binaries([InvalidBin | Tail]) ->
+    {error, badfile} = code:load_binary(
+        export_test_module, "export_test_module.beam", InvalidBin
+    ),
+    test_invalid_binaries(Tail).

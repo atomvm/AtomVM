@@ -47,6 +47,7 @@
 #include "external_term.h"
 #include "float_utils.h"
 #include "globalcontext.h"
+#include "iff.h"
 #include "interop.h"
 #include "intn.h"
 #include "jit.h"
@@ -6662,8 +6663,18 @@ static term nif_code_load_binary(Context *ctx, int argc, term argv[])
         RAISE_ERROR(BADARG_ATOM);
     }
 
-    const uint8_t *data;
     size_t bin_size = term_binary_size(binary);
+    if (UNLIKELY(bin_size < 12 || !iff_is_valid_beam(term_binary_data(binary)))) {
+        if (UNLIKELY(memory_ensure_free(ctx, TUPLE_SIZE(2)) != MEMORY_GC_OK)) {
+            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+        }
+        term error = term_alloc_tuple(2, &ctx->heap);
+        term_put_tuple_element(error, 0, ERROR_ATOM);
+        term_put_tuple_element(error, 1, BADFILE_ATOM);
+        return error;
+    }
+
+    const uint8_t *data;
     if (term_is_refc_binary(binary)) {
         if (!term_refc_binary_is_const(binary)) {
             // TODO: track this and decrement when we free the Module
