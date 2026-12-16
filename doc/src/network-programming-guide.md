@@ -733,6 +733,10 @@ AtomVM does not have.
 | `fail_if_no_peer_cert` | `boolean()` | With `verify_peer`, whether a client that presents no certificate is rejected. Defaults to `true`, as in OTP |
 | `reuseaddr` | `boolean()` | Allow rebinding the port while prior connections are in `TIME_WAIT` (`SO_REUSEADDR`). Defaults to `false`, as in OTP |
 | `nodelay` | `boolean()` | Send small amounts of data immediately, disabling Nagle's algorithm (`TCP_NODELAY`) on each accepted connection. Defaults to `false`, as in OTP |
+| `binary` | - | `recv/2` returns binaries |
+| `list` | - | `recv/2` returns byte lists (the default, as in OTP) |
+| `binary` | `boolean()` | `{binary, true}` selects binaries, `{binary, false}` selects byte lists |
+| `mode` | `binary \| list` | Selects whether `recv/2` returns binaries or byte lists, as the `{mode, Mode}` option of OTP |
 
 `verify` defaults to `verify_none`: the certificate of the client is not requested. An
 unsupported option makes `ssl:listen/2` and `ssl:handshake/3` return `{error, {options, Option}}`.
@@ -742,13 +746,13 @@ unsupported option makes `ssl:listen/2` and `ssl:handshake/3` return `{error, {o
 Unlike OTP, AtomVM TLS sockets are **always passive**. Active mode is not supported:
 
 - `{active, true}` is never accepted: `ssl:connect/3` requires `{active, false}`, and
-  `ssl:listen/2` rejects `{active, true}` with `{error, {options, {active, true}}}`. Both
-  `{active, false}` and `{binary, true}` are accepted as no-ops because TLS sockets on AtomVM
-  are always passive and return binaries.
+  `ssl:listen/2` rejects `{active, true}` with `{error, {options, {active, true}}}`.
+  `{active, false}` is accepted as a no-op because TLS sockets on AtomVM are always passive.
 - No socket messages are delivered: there are no `{ssl, Socket, Data}`, `{ssl_closed, Socket}`
   or `{ssl_error, Socket, Reason}` messages.
-- Application data is read synchronously with `ssl:recv/2`, which returns `{ok, Binary}` or
-  `{error, Reason}`.
+- Application data is read synchronously with `ssl:recv/2`, which returns `{ok, Data}` or
+  `{error, Reason}`. `Data` is a list of bytes by default, as in OTP, and a binary when the
+  socket was created with the `binary`, `{mode, binary}` or `{binary, true}` options.
 
 This is an architectural constraint: the mbedTLS context is bound directly to the underlying
 socket with synchronous send/recv callbacks, and AtomVM has no per-connection process (unlike

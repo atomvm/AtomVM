@@ -52,6 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added `{reuseaddr, Boolean}` and `{nodelay, Boolean}` listen options (both defaulting to `false`,
   matching OTP) to `ssl:listen/2`, and the `{tcp, nodelay}` option to `socket:setopt/3` and
   `socket:getopt/2`
+- Added the socket mode options `binary`, `list`, `{binary, Boolean}` and `{mode, Mode}` to
+  `ssl:connect/3` and `ssl:listen/2` (default `list`, matching OTP), so that `ssl:recv/2` can
+  return byte lists as well as binaries
 
 ### Changed
 - With BSD sockets (generic_unix, ESP32), `socket:connect/2` returns the reason a connect failed,

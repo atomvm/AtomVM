@@ -236,6 +236,7 @@ test_server_tls() ->
             ok = test_server_peer_close_during_handshake(),
             ok = test_server_transport_accept_timeout(),
             ok = test_server_nodelay(),
+            ok = test_mode_list(),
             ok = test_server_reuseaddr_time_wait(),
             ok = test_server_bad_option(),
             ok = test_server_bad_socket_options(),
@@ -518,6 +519,73 @@ test_server_nodelay() ->
     ok = assert_client_result(),
     ok = ssl:close(ServerSocket2),
     ok = ssl:close(ListenSocket2),
+    ok.
+
+%% With the {mode, list}, list and {binary, false} options, recv/2 returns
+%% the application data as a list of bytes, as in OTP, while send/2 keeps
+%% accepting iodata.  The server of this test is created with {mode, list},
+%% and its two clients with {binary, false} and the bare list option.  OTP
+%% raises badarg for {binary, false}, so on the BEAM the first client uses
+%% {mode, list} instead.
+test_mode_list() ->
+    Port = 18464,
+    {ok, ListenSocket} = ssl:listen(Port, server_options() ++ [{mode, list}]),
+    Parent = self(),
+    FirstClientMode =
+        case erlang:system_info(machine) of
+            "BEAM" -> {mode, list};
+            _ -> {binary, false}
+        end,
+    spawn(fun() ->
+        Result =
+            try
+                {ok, ClientSocket} = ssl:connect(
+                    {127, 0, 0, 1},
+                    Port,
+                    [{verify, verify_none}, {active, false}, FirstClientMode]
+                ),
+                {ok, "ping"} = ssl:recv(ClientSocket, 4),
+                {ok, "pong"} = ssl:recv(ClientSocket, 0),
+                ok = ssl:send(ClientSocket, [<<"po">>, <<"ng">>]),
+                ok = ssl:close(ClientSocket),
+                ok
+            catch
+                Class:Reason:Stacktrace ->
+                    {error, {Class, Reason, Stacktrace}}
+            end,
+        Parent ! {client_result, Result}
+    end),
+    {ok, ServerSocket} = ssl:transport_accept(ListenSocket, 5000),
+    {ok, HandshakenSocket} = ssl:handshake(ServerSocket, 5000),
+    ok = ssl:send(HandshakenSocket, <<"pingpong">>),
+    {ok, "pong"} = ssl:recv(HandshakenSocket, 4),
+    ok = assert_client_result(),
+    ok = ssl:close(HandshakenSocket),
+    spawn(fun() ->
+        Result =
+            try
+                {ok, ClientSocket} = ssl:connect(
+                    {127, 0, 0, 1},
+                    Port,
+                    [{verify, verify_none}, {active, false}, list]
+                ),
+                {ok, "ping"} = ssl:recv(ClientSocket, 4),
+                ok = ssl:send(ClientSocket, <<"pong">>),
+                ok = ssl:close(ClientSocket),
+                ok
+            catch
+                Class:Reason:Stacktrace ->
+                    {error, {Class, Reason, Stacktrace}}
+            end,
+        Parent ! {client_result, Result}
+    end),
+    {ok, ServerSocket2} = ssl:transport_accept(ListenSocket, 5000),
+    {ok, HandshakenSocket2} = ssl:handshake(ServerSocket2, 5000),
+    ok = ssl:send(HandshakenSocket2, <<"ping">>),
+    {ok, "pong"} = ssl:recv(HandshakenSocket2, 4),
+    ok = assert_client_result(),
+    ok = ssl:close(HandshakenSocket2),
+    ok = ssl:close(ListenSocket),
     ok.
 
 %% {reuseaddr, Boolean} lets a listening socket rebind its port while a prior
