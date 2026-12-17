@@ -52,9 +52,6 @@
 #define MBEDTLS_PRIVATE(member) member
 #endif
 
-// Default read buffer if mbedtls_ssl_get_max_in_record_payload fails
-#define DEFAULT_READ_BUFFER_FALLBACK 512
-
 #if defined(MBEDTLS_DEBUG_C) && defined(ENABLE_TRACE)
 
 #include <mbedtls/debug.h>
@@ -86,6 +83,7 @@ struct CtrDrbgResource
 struct SSLContextResource
 {
     mbedtls_ssl_context context;
+    bool read_corrupted;
 };
 
 struct SSLConfigResource
@@ -314,6 +312,7 @@ static term nif_ssl_init(Context *ctx, int argc, term argv[])
     enif_release_resource(rsrc_obj); // decrement refcount after enif_alloc_resource
 
     mbedtls_ssl_init(&rsrc_obj->context);
+    rsrc_obj->read_corrupted = false;
 
 #if defined(HAVE_PSA_CRYPTO)
     psa_status_t status = psa_crypto_init();
@@ -643,47 +642,98 @@ static term nif_ssl_read(Context *ctx, int argc, term argv[])
     }
     struct SSLContextResource *context_rsrc = (struct SSLContextResource *) rsrc_obj_ptr;
 
-    avm_int_t len = term_to_int(argv[1]);
-    if (len < 0) {
+    avm_int_t requested_len = term_to_int(argv[1]);
+    if (requested_len < 0) {
         RAISE_ERROR(BADARG_ATOM);
     }
+
+    if (UNLIKELY(context_rsrc->read_corrupted)) {
+        if (UNLIKELY(memory_ensure_free(ctx, TUPLE_SIZE(2)) != MEMORY_GC_OK)) {
+            AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.", __FILE__, __LINE__);
+            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+        }
+        return port_create_error_tuple(ctx, CLOSED_ATOM);
+    }
+
+    uint8_t probe[REFC_BINARY_MIN];
+    size_t prefetched = 0;
+    size_t avail = mbedtls_ssl_get_bytes_avail(&context_rsrc->context);
+    if (avail == 0) {
+        size_t probe_len = (requested_len == 0 || (size_t) requested_len > sizeof(probe))
+            ? sizeof(probe)
+            : (size_t) requested_len;
+        int first = mbedtls_ssl_read(&context_rsrc->context, probe, probe_len);
+        if (first < 0) {
+            return make_err_result(first, ctx);
+        }
+        if (first == 0) {
+            if (UNLIKELY(memory_ensure_free(ctx, TUPLE_SIZE(2)) != MEMORY_GC_OK)) {
+                AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.", __FILE__, __LINE__);
+                RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+            }
+            return port_create_error_tuple(ctx, CLOSED_ATOM);
+        }
+        prefetched = (size_t) first;
+        avail = mbedtls_ssl_get_bytes_avail(&context_rsrc->context);
+    }
+
+    size_t max_len = (size_t) requested_len;
 #if MBEDTLS_VERSION_NUMBER >= 0x03000000
-    if (len == 0) {
-        len = mbedtls_ssl_get_max_in_record_payload(&context_rsrc->context);
+    if (max_len == 0) {
+        // Return at most one negotiated record payload. With ESP-IDF's default
+        // 4 KB output buffer this is 4 KB, so a 16 KB record is returned in
+        // 4 KB binaries, which boards without PSRAM can still allocate.
+        int max_payload = mbedtls_ssl_get_max_in_record_payload(&context_rsrc->context);
+        if (max_payload > 0) {
+            max_len = (size_t) max_payload;
+        }
     }
 #endif
-    if (len <= 0) {
-        len = DEFAULT_READ_BUFFER_FALLBACK;
-    }
-    size_t ensure_packet_avail = term_binary_data_size_in_terms(len) + BINARY_HEADER_SIZE;
-    size_t requested_size = TUPLE_SIZE(2) + ensure_packet_avail;
+    size_t total_avail = prefetched + avail;
+    size_t len = (max_len == 0 || total_avail < max_len) ? total_avail : max_len;
 
-    if (UNLIKELY(memory_ensure_free(ctx, requested_size) != MEMORY_GC_OK)) {
+    size_t requested_size = TUPLE_SIZE(2) + term_binary_heap_size(len);
+    if (UNLIKELY(memory_ensure_free_with_roots(ctx, requested_size, 1, &argv[0], MEMORY_NO_SHRINK) != MEMORY_GC_OK)) {
+        if (prefetched > 0) {
+            context_rsrc->read_corrupted = true;
+        }
         AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.", __FILE__, __LINE__);
         RAISE_ERROR(OUT_OF_MEMORY_ATOM);
     }
 
     term data = term_create_uninitialized_binary(len, &ctx->heap, ctx->global);
+    if (UNLIKELY(term_is_invalid_term(data))) {
+        if (prefetched > 0) {
+            context_rsrc->read_corrupted = true;
+        }
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+    }
     uint8_t *buffer = (uint8_t *) term_binary_data(data);
 
-    int res = mbedtls_ssl_read(&context_rsrc->context, buffer, len);
+    if (prefetched > 0) {
+        memcpy(buffer, probe, prefetched);
+    }
 
-    if (res == len) {
+    size_t remaining = len - prefetched;
+    if (remaining == 0) {
         return port_create_tuple2(ctx, OK_ATOM, data);
     }
 
-    if (res >= 0 && res < len) {
-        size_t requested_size = term_sub_binary_heap_size(data, res);
-        if (UNLIKELY(memory_ensure_free_with_roots(ctx, TUPLE_SIZE(2) + requested_size, 1, &data, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
-            AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.", __FILE__, __LINE__);
-            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
-        }
+    int res = mbedtls_ssl_read(&context_rsrc->context, buffer + prefetched, remaining);
 
-        term rest = term_maybe_create_sub_binary(data, 0, res, &ctx->heap, ctx->global);
-        return port_create_tuple2(ctx, OK_ATOM, rest);
+    if (res > 0 && (size_t) res == remaining) {
+        return port_create_tuple2(ctx, OK_ATOM, data);
     }
 
-    return make_err_result(res, ctx);
+    if (res < 0 && prefetched == 0) {
+        return make_err_result(res, ctx);
+    }
+
+    // len never exceeds the decrypted bytes available, which mbedtls_ssl_read
+    // copies out in full. Anything else means the record changed under us and
+    // the bytes already read are lost, so fail closed.
+    context_rsrc->read_corrupted = true;
+    return port_create_error_tuple(ctx, CLOSED_ATOM);
 }
 
 static const struct Nif ssl_entropy_init_nif = {
