@@ -70,6 +70,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stored configuration (for example in a crash report of that process) no longer exposes those
   passwords. Driver messages still carry them in plaintext, and this does not redact credentials in
   pending `sta_connect/1` requests, caller error reports or other diagnostic data
+- Replaced Grisu3 and libc `strtod` on 64-bit float builds with `uscale` for `[short]` float
+  formatting (`erlang:float_to_binary/2`, `erlang:float_to_list/2`) and decimal float parsing
+  (`erlang:binary_to_float/1`, `erlang:list_to_float/1`), matching Erlang/OTP's exact shortest
+  roundtrip output and IEEE-754 rounding while reducing flash usage on embedded targets (~4.4–7.2 KB
+  on ESP32/RP2, ~1.3–2.4 KB on 64-bit STM32). Added `AVM_FLOAT_SHORT_FAST` (default `ON` on generic
+  UNIX, `OFF` on embedded and Emscripten targets) to trade ~10.7 KB of lookup tables for speed, and
+  `AVM_FLOAT_USE_LIBC` (default `OFF`) to fall back to libc `snprintf`/`strtod`
 
 ### Removed
 - Removed support for BEAM files compiled by OTP 26 with the `no_init_yregs`, `no_make_fun3`,

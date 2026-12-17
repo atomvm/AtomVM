@@ -195,7 +195,7 @@ jobs:
           cxx: "c++"
           cmake_opts_other: "-DAVM_FLOAT_SHORT_FAST=OFF -DAVM_WARNINGS_ARE_ERRORS=ON"
 
-        # Additional run with -DAVM_FLOAT_USE_LIBC=ON (libc snprintf fallback)
+        # Additional run with -DAVM_FLOAT_USE_LIBC=ON (libc snprintf/strtod fallback)
         - cc: "cc"
           cxx: "c++"
           cmake_opts_other: "-DAVM_FLOAT_USE_LIBC=ON -DAVM_WARNINGS_ARE_ERRORS=ON"

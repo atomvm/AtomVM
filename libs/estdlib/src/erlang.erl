@@ -1307,9 +1307,9 @@ float_to_binary(_Float) ->
 %%
 %% <em>AtomVM-specific notes:</em> On 64-bit float builds, AtomVM uses the
 %% `uscale' algorithm for `short' formatting, producing exact shortest
-%% roundtrip output matching Erlang/OTP (using either a ~9.6 KB lookup
+%% roundtrip output matching Erlang/OTP (using either a ~10.7 KB lookup
 %% table and fast paths by default on generic UNIX when
-%% `AVM_FLOAT_SHORT_FAST=ON', or a 384-byte factorized table and compact
+%% `AVM_FLOAT_SHORT_FAST=ON', or a 416-byte factorized table and compact
 %% code path when `AVM_FLOAT_SHORT_FAST=OFF').  When built with
 %% `AVM_FLOAT_USE_LIBC=ON' (requires libc floating-point
 %% `%g'/`%e' formatting support), `short' falls back to `snprintf' with

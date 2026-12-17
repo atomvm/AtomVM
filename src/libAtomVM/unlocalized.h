@@ -75,9 +75,10 @@ bool unlocalized_validate_bare_float_format(const char buf[], size_t len);
  * @brief Parse a double from a string locale-independently with strict validation.
  *
  * Validates the input against the bare float format (see
- * unlocalized_validate_bare_float_format), then parses with strtod using '.' as
- * decimal separator regardless of LC_NUMERIC. Rejects overflow (inf)
- * but allows underflow (returns 0.0).
+ * unlocalized_validate_bare_float_format), then parses using '.' as
+ * decimal separator regardless of LC_NUMERIC (via double_parse_ascii_buf,
+ * or strtod when AVM_FLOAT_USE_LIBC is enabled). Rejects overflow
+ * (inf) but allows underflow (returns 0.0).
  *
  * @param buf     pointer to the character data (need not be null-terminated)
  * @param len     number of characters to parse (max 255)

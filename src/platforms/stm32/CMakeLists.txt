@@ -38,8 +38,8 @@ option(AVM_DISABLE_GPIO_PORT_DRIVER "Disable GPIO 'port' driver (input, output, 
 option(AVM_DISABLE_MBEDTLS "Exclude mbedTLS/crypto NIFs even on devices with an RNG (saves ~38 KB flash)" OFF)
 option(AVM_PRINT_PROCESS_CRASH_DUMPS "Print crash reports when processes die with non-standard reasons" ON)
 option(AVM_MINIMAL_OPCODES "Reduce VM size by excluding opcodes that only legacy compiler options emit (no_bs_create_bin, no_bs_match, no_ssa_opt_bs_ensure)" ON)
-option(AVM_FLOAT_SHORT_FAST "Use full ~9.6 KB pow10 lookup table and fast paths for shortest float formatting (OFF uses 384 B compact uscale)" OFF)
-option(AVM_FLOAT_USE_LIBC "Use low-flash snprintf fallback for 64-bit [short] float formatting instead of uscale (saves flash; output may not be shortest)" OFF)
+option(AVM_FLOAT_SHORT_FAST "Use full ~10.7 KB pow10 lookup table and fast paths for 64-bit float formatting/parsing (OFF uses 416 B compact uscale)" OFF)
+option(AVM_FLOAT_USE_LIBC "Use libc snprintf/strtod fallback for 64-bit [short] float formatting and parsing instead of uscale (output may not be shortest)" OFF)
 
 if (AVM_FLOAT_USE_LIBC AND NOT AVM_USE_32BIT_FLOAT)
     message(FATAL_ERROR

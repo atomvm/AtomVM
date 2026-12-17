@@ -88,6 +88,24 @@ typedef enum
  *         or -1 if the output was truncated
  */
 int double_write_to_ascii_buf(double value, float_format_t format, int precision, char *buf);
+
+#ifndef AVM_FLOAT_USE_LIBC
+/**
+ * @brief Parse a finite double from an ASCII string locale-independently.
+ *
+ * Strictly validates the bare decimal float format
+ * `[+|-] DIGITS "." DIGITS [("e"|"E") [+|-] DIGITS]` (len in [1, 255])
+ * and performs exact IEEE-754 round-to-nearest-even conversion using uscale
+ * with an exact base-10^9 decimal-shift fallback for halfway ties and long inputs.
+ * Rejects overflow (infinity) and allows underflow (returns +/-0.0).
+ *
+ * @param buf pointer to the character data (need not be null-terminated)
+ * @param len number of characters to parse (max 255)
+ * @param[out] result on success, the parsed double value
+ * @return 0 on success, -1 on syntax error or overflow
+ */
+int double_parse_ascii_buf(const char buf[], size_t len, double *result);
+#endif
 #endif
 
 #ifdef FLOAT_UTILS_ENABLE_FLOAT_API

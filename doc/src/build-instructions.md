@@ -102,12 +102,12 @@ Modules that use the left out opcodes are loaded, but the VM aborts with "Undeco
 it executes one of them.
 ```
 
-## Shortest float formatting (`[short]`) options
+## Shortest float formatting (`[short]`) and parsing options
 
-On 64-bit float builds (`AVM_USE_32BIT_FLOAT=OFF`), AtomVM formats `[short]` floats using the `uscale` algorithm, which matches Erlang/OTP's exact shortest roundtrip output:
+On 64-bit float builds (`AVM_USE_32BIT_FLOAT=OFF`), AtomVM formats `[short]` floats and parses decimal floats using the `uscale` algorithm, which matches Erlang/OTP's exact shortest roundtrip output and IEEE-754 rounding:
 
-- `AVM_FLOAT_SHORT_FAST` (default `ON` on generic UNIX, `OFF` on ESP32, RP2, Emscripten, and STM32): When `ON`, uses a direct ~9.6 KB powers-of-10 table and fast-path optimizations for maximum speed. When `OFF`, uses a 384-byte factorized table and compact code path that saves flash while producing identical shortest results.
-- `AVM_FLOAT_USE_LIBC` (default `OFF`; requires libc floating-point `%g`/`%e` formatting support, so unsupported with STM32's integer-only picolibc): Replaces `uscale` and its lookup table with an `snprintf`-based fallback (`%.17g`/`%.16e`) to save flash space. Outputs still round-trip accurately but may be longer than Erlang/OTP.
+- `AVM_FLOAT_SHORT_FAST` (default `ON` on generic UNIX, `OFF` on ESP32, RP2, Emscripten, and STM32): When `ON`, uses a direct ~10.7 KB powers-of-10 table and fast-path optimizations for maximum speed. When `OFF`, uses a 416-byte factorized table and compact code path that saves flash while producing identical shortest results and eliminating libc `strtod`.
+- `AVM_FLOAT_USE_LIBC` (default `OFF`; requires libc floating-point `%g`/`%e` formatting support, so unsupported with STM32's integer-only picolibc): Replaces `uscale` and its lookup table with libc `snprintf` (`%.17g`/`%.16e`) and `strtod` fallbacks. Outputs still round-trip accurately but may be longer than Erlang/OTP (note that on Newlib targets where libc `strtod` is large, compact `uscale` may use less flash overall).
 
 ## Platform Specific Build Instructions
 

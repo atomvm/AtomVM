@@ -84,8 +84,8 @@ set(AVM_USB_CDC_PRODUCT "AtomVM CDC" CACHE STRING "USB CDC iProduct string descr
 set(AVM_USB_CDC_INTERFACE_NAME "AtomVM CDC ACM" CACHE STRING "USB CDC interface string descriptor")
 option(AVM_PRINT_PROCESS_CRASH_DUMPS "Print crash reports when processes die with non-standard reasons" ON)
 option(AVM_MINIMAL_OPCODES "Reduce VM size by excluding opcodes that only legacy compiler options emit (no_bs_create_bin, no_bs_match, no_ssa_opt_bs_ensure)" ON)
-option(AVM_FLOAT_SHORT_FAST "Use full ~9.6 KB pow10 lookup table and fast paths for shortest float formatting (OFF uses 384 B compact uscale)" OFF)
-option(AVM_FLOAT_USE_LIBC "Use low-flash snprintf fallback for 64-bit [short] float formatting instead of uscale (saves flash; output may not be shortest)" OFF)
+option(AVM_FLOAT_SHORT_FAST "Use full ~10.7 KB pow10 lookup table and fast paths for 64-bit float formatting/parsing (OFF uses 416 B compact uscale)" OFF)
+option(AVM_FLOAT_USE_LIBC "Use libc snprintf/strtod fallback for 64-bit [short] float formatting and parsing instead of uscale (output may not be shortest)" OFF)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^cortex-m0")
     # Cortex-M0/M0+ (e.g. RP2040): ARMv6-M, Thumb-1 only
     if (NOT AVM_DISABLE_JIT)

@@ -27,6 +27,7 @@
 #include <assert.h>
 #include <float.h>
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -342,12 +343,17 @@ static inline fp_unrounded fp_uscale_raw(uint64_t x, uint64_t pm_hi, uint64_t pm
     return fp_uscale_from_prod(hi, mid, x, pm_lo, s);
 }
 
-static inline void fp_prescale(
-    int e, int p, int lp, uint64_t *pm_hi, uint64_t *pm_lo, int *s)
+static inline void fp_pow10_factor(int p, uint64_t *pm_hi, uint64_t *pm_lo)
 {
     int idx = p - FP_POW10_MIN;
     *pm_hi = fp_pow10[idx][0];
     *pm_lo = fp_pow10[idx][1];
+}
+
+static inline void fp_prescale(
+    int e, int p, int lp, uint64_t *pm_hi, uint64_t *pm_lo, int *s)
+{
+    fp_pow10_factor(p, pm_hi, pm_lo);
     *s = -(e + lp + 3);
 }
 
@@ -369,11 +375,10 @@ static inline fp_unrounded fp_uscale_raw(uint64_t x, uint64_t pm_hi, uint64_t pm
     return (hi >> s) | sticky;
 }
 
-static FP_NOINLINE void fp_prescale(
-    int e, int p, int lp, uint64_t *pm_hi, uint64_t *pm_lo, int *s)
+static FP_NOINLINE void fp_pow10_factor(int p, uint64_t *pm_hi, uint64_t *pm_lo)
 {
     unsigned u = (unsigned) (p + FP_POW10_COARSE_OFFSET);
-    unsigned q = (u * 2428U) >> 16; /* exact u / 27 for u in [0, 621] */
+    unsigned q = (u * 2428U) >> 16; /* exact u / 27 for u in [0, 675] */
     unsigned r = u - q * FP_POW10_COARSE_STEP;
     uint64_t res_hi = fp_pow10_coarse[q][0];
     uint64_t res_lo = fp_pow10_coarse[q][1];
@@ -399,6 +404,12 @@ static FP_NOINLINE void fp_prescale(
     }
     *pm_lo = UINT64_C(0) - res_lo;
     *pm_hi = res_hi + (res_lo != 0);
+}
+
+static inline void fp_prescale(
+    int e, int p, int lp, uint64_t *pm_hi, uint64_t *pm_lo, int *s)
+{
+    fp_pow10_factor(p, pm_hi, pm_lo);
     *s = -(e + lp + 3);
 }
 
@@ -413,6 +424,17 @@ static inline uint64_t fp_double_to_bits(double f)
     bits = (bits << 32) | (bits >> 32);
 #endif
     return bits;
+}
+
+static inline double fp_bits_to_double(uint64_t bits)
+{
+    double f;
+
+#ifdef DOUBLE_MIDDLE_ENDIAN
+    bits = (bits << 32) | (bits >> 32);
+#endif
+    memcpy(&f, &bits, sizeof(f));
+    return f;
 }
 
 static inline void fp_unpack64_bits(uint64_t b, uint64_t *mp, int *ep)
@@ -981,6 +1003,415 @@ static int dtoa_uscale(double f, char *buf)
 
     buf[n] = '\0';
     return n + sign;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Exact ASCII to double parser (uscale + base-10^9 fallback)        */
+/* ------------------------------------------------------------------ */
+
+#define FP_DEC_BASE UINT32_C(1000000000)
+#define FP_DEC_MAX_LIMBS 90
+
+static FP_NOINLINE int fp_parse_decimal_exact(
+    const char *buf, size_t len, int sign, int exp10, double *result)
+{
+    uint8_t digs[256];
+    int nd = 0;
+    int dp10 = 0;
+    bool seen_dot = false;
+    bool seen_nz = false;
+
+    size_t pos = 0;
+    if (buf[pos] == '+' || buf[pos] == '-') {
+        pos++;
+    }
+    while (pos < len) {
+        char c = buf[pos++];
+        if (c == '.') {
+            seen_dot = true;
+            continue;
+        }
+        if (c == 'e' || c == 'E') {
+            break;
+        }
+        uint8_t dig = (uint8_t) (c - '0');
+        if (!seen_nz) {
+            if (dig == 0) {
+                if (seen_dot) {
+                    dp10--;
+                }
+                continue;
+            }
+            seen_nz = true;
+        }
+        if (!seen_dot) {
+            dp10++;
+        }
+        digs[nd++] = dig;
+    }
+    while (nd > 0 && digs[nd - 1] == 0) {
+        nd--;
+    }
+    dp10 += exp10;
+
+    /* Pack into base-10^9 limbs aligned to the decimal point. */
+    uint32_t limbs[FP_DEC_MAX_LIMBS];
+    int dp9 = (dp10 + 9008) / 9 - 1000;
+    int lead = dp10 - (dp9 - 1) * 9; /* 1..9 */
+    int n = 0;
+    int di = 0;
+    {
+        uint32_t acc = 0;
+        int i = 0;
+        for (; i < lead && di < nd; i++) {
+            acc = acc * 10U + digs[di++];
+        }
+        for (; i < lead; i++) {
+            acc *= 10U;
+        }
+        limbs[n++] = acc;
+    }
+    while (di < nd) {
+        uint32_t acc = 0;
+        int i = 0;
+        for (; i < 9 && di < nd; i++) {
+            acc = acc * 10U + digs[di++];
+        }
+        for (; i < 9; i++) {
+            acc *= 10U;
+        }
+        limbs[n++] = acc;
+    }
+    while (n > 0 && limbs[n - 1] == 0) {
+        n--;
+    }
+
+    bool trunc = false;
+    int bin_exp = 0; /* value = limbs_val * 2^bin_exp */
+
+    /* Right-shift until integer part < 2^53 (never undershoots 2^52). */
+    for (;;) {
+        int k = 0;
+        if (dp9 >= 4) {
+            k = 29;
+        } else if (dp9 == 3) {
+            k = 7;
+        } else if (dp9 == 2) {
+            uint64_t iv = (uint64_t) limbs[0] * FP_DEC_BASE + (n > 1 ? limbs[1] : 0);
+            if (iv < (UINT64_C(1) << 53)) {
+                break;
+            }
+            k = (64 - fp_clz64(iv)) - 53;
+        } else {
+            break;
+        }
+        uint64_t rem = 0;
+        uint64_t mask = (UINT64_C(1) << k) - 1;
+        int out = 0;
+        for (int i = 0; i < n; i++) {
+            uint64_t v = rem * FP_DEC_BASE + limbs[i];
+            uint32_t q = (uint32_t) (v >> k);
+            rem = v & mask;
+            if (out == 0 && q == 0) {
+                dp9--;
+            } else {
+                limbs[out++] = q;
+            }
+        }
+        while (rem != 0 && out < FP_DEC_MAX_LIMBS) {
+            uint64_t v = rem * FP_DEC_BASE;
+            uint32_t q = (uint32_t) (v >> k);
+            rem = v & mask;
+            if (out == 0 && q == 0) {
+                dp9--;
+            } else {
+                limbs[out++] = q;
+            }
+        }
+        if (rem != 0) {
+            trunc = true;
+        }
+        n = out;
+        while (n > 0 && limbs[n - 1] == 0) {
+            n--;
+        }
+        bin_exp += k;
+    }
+
+    /* Left-shift until integer part >= 2^52 OR bin_exp reaches -1074 (subnormal). */
+    while (bin_exp > -1074) {
+        int rem_exp = bin_exp + 1074;
+        int k = 0;
+        if (dp9 <= 0) {
+            k = 29;
+        } else if (dp9 == 1) {
+            k = 22;
+        } else {
+            uint64_t iv = (uint64_t) limbs[0] * FP_DEC_BASE + (n > 1 ? limbs[1] : 0);
+            if (iv >= (UINT64_C(1) << 52)) {
+                break;
+            }
+            int bl = 64 - fp_clz64(iv);
+            k = (bl < 52) ? (52 - bl) : 1;
+        }
+        if (k > rem_exp) {
+            k = rem_exp;
+        }
+        uint64_t carry = 0;
+        for (int i = n - 1; i >= 0; i--) {
+            uint64_t v = ((uint64_t) limbs[i] << k) + carry;
+            carry = v / FP_DEC_BASE;
+            limbs[i] = (uint32_t) (v - carry * FP_DEC_BASE);
+        }
+        if (carry != 0) {
+            if (n < FP_DEC_MAX_LIMBS) {
+                memmove(&limbs[1], &limbs[0], (size_t) n * sizeof(uint32_t));
+                n++;
+            } else {
+                if (limbs[n - 1] != 0) {
+                    trunc = true;
+                }
+                memmove(&limbs[1], &limbs[0], (size_t) (n - 1) * sizeof(uint32_t));
+            }
+            limbs[0] = (uint32_t) carry;
+            dp9++;
+        }
+        while (n > 0 && limbs[n - 1] == 0) {
+            n--;
+        }
+        bin_exp -= k;
+    }
+
+    /* Extract integer part m (0 <= m < 2^53) and round to nearest-even. */
+    uint64_t m = 0;
+    if (dp9 == 2) {
+        m = (uint64_t) limbs[0] * FP_DEC_BASE + (n > 1 ? limbs[1] : 0);
+    } else if (dp9 == 1) {
+        m = limbs[0];
+    }
+
+    uint32_t frac0 = (dp9 >= 0 && dp9 < n) ? limbs[dp9] : 0;
+    bool has_tail = trunc;
+    for (int i = (dp9 < 0 ? 0 : dp9 + 1); i < n; i++) {
+        if (limbs[i] != 0) {
+            has_tail = true;
+            break;
+        }
+    }
+
+    int round_up = 0;
+    if (dp9 < 0) {
+        round_up = 0;
+    } else if (frac0 > (FP_DEC_BASE / 2)) {
+        round_up = 1;
+    } else if (frac0 == (FP_DEC_BASE / 2)) {
+        if (has_tail || (m & 1)) {
+            round_up = 1;
+        }
+    }
+    m += (uint64_t) round_up;
+
+    uint64_t bits;
+    if (m == 0) {
+        bits = 0;
+    } else if (m < (UINT64_C(1) << 52)) {
+        bits = m;
+    } else {
+        int ieee_exp;
+        if (m == (UINT64_C(1) << 53)) {
+            m >>= 1;
+            bin_exp++;
+        }
+        ieee_exp = bin_exp + 1075;
+        if (ieee_exp >= 2047) {
+            return -1;
+        }
+        bits = ((uint64_t) ieee_exp << 52) | (m & ((UINT64_C(1) << 52) - 1));
+    }
+    if (sign) {
+        bits |= UINT64_C(1) << 63;
+    }
+    *result = fp_bits_to_double(bits);
+    return 0;
+}
+
+int double_parse_ascii_buf(const char buf[], size_t len, double *result)
+{
+    if (UNLIKELY(len == 0 || len >= 256)) {
+        return -1;
+    }
+
+    size_t pos = 0;
+    int sign = 0;
+    if (buf[pos] == '-') {
+        sign = 1;
+        pos++;
+    } else if (buf[pos] == '+') {
+        pos++;
+    }
+
+    /* Integer part: >= 1 digit. */
+    if (UNLIKELY(pos >= len || (unsigned) (buf[pos] - '0') > 9U)) {
+        return -1;
+    }
+    uint64_t d = 0;
+    int nd = 0;
+    int p = 0;
+    bool truncated = false;
+    while (pos < len) {
+        unsigned dig = (unsigned) (buf[pos] - '0');
+        if (dig > 9U) {
+            break;
+        }
+        pos++;
+        if (nd < 19) {
+            if (d != 0 || dig != 0) {
+                d = d * 10 + dig;
+                nd++;
+            }
+        } else {
+            p++;
+            if (dig != 0) {
+                truncated = true;
+            }
+        }
+    }
+
+    /* Mandatory '.'. */
+    if (UNLIKELY(pos >= len || buf[pos] != '.')) {
+        return -1;
+    }
+    pos++;
+
+    /* Fractional part: >= 1 digit. */
+    if (UNLIKELY(pos >= len || (unsigned) (buf[pos] - '0') > 9U)) {
+        return -1;
+    }
+    while (pos < len) {
+        unsigned dig = (unsigned) (buf[pos] - '0');
+        if (dig > 9U) {
+            break;
+        }
+        pos++;
+        if (nd < 19) {
+            p--;
+            if (d != 0 || dig != 0) {
+                d = d * 10 + dig;
+                nd++;
+            }
+        } else if (dig != 0) {
+            truncated = true;
+        }
+    }
+
+    /* Optional exponent. */
+    int exp_val = 0;
+    if (pos < len && (buf[pos] == 'e' || buf[pos] == 'E')) {
+        pos++;
+        int exp_neg = 0;
+        if (pos < len && (buf[pos] == '+' || buf[pos] == '-')) {
+            exp_neg = (buf[pos] == '-');
+            pos++;
+        }
+        if (UNLIKELY(pos >= len || (unsigned) (buf[pos] - '0') > 9U)) {
+            return -1;
+        }
+        while (pos < len) {
+            unsigned dig = (unsigned) (buf[pos] - '0');
+            if (dig > 9U) {
+                break;
+            }
+            pos++;
+            if (exp_val < 100000) {
+                exp_val = exp_val * 10 + (int) dig;
+            }
+        }
+        if (exp_neg) {
+            exp_val = -exp_val;
+        }
+    }
+
+    if (UNLIKELY(pos != len)) {
+        return -1;
+    }
+
+    if (d == 0) {
+        *result = fp_bits_to_double(sign ? (UINT64_C(1) << 63) : 0);
+        return 0;
+    }
+
+    p += exp_val;
+
+    /* Quick exact overflow / underflow check; guarantees p is in [-342, 308]. */
+    int dec_exp = p + nd;
+    if (UNLIKELY(dec_exp > 309)) {
+        return -1;
+    }
+    if (UNLIKELY(dec_exp <= -324)) {
+        *result = fp_bits_to_double(sign ? (UINT64_C(1) << 63) : 0);
+        return 0;
+    }
+
+    int lz = fp_clz64(d);
+    uint64_t x = d << lz;
+    int lp = fp_log2_pow10(p);
+    uint64_t pm_hi, pm_lo;
+    fp_pow10_factor(p, &pm_hi, &pm_lo);
+
+    uint64_t hi, mid;
+    fp_mul64(x, pm_hi, &hi, &mid);
+
+    uint64_t hi_err = truncated ? 17 : 1;
+    uint64_t msb = UINT64_C(1) << 63;
+    if (LIKELY(hi > msb || hi + hi_err < msb)) {
+        int b = (int) (hi >> 63);
+        int exp2 = lp - lz + 63 + b;
+        int shift = 10 + b;
+        int ieee_exp;
+
+        if (exp2 >= -1022) {
+            ieee_exp = exp2 + 1023;
+        } else {
+            ieee_exp = 0;
+            shift += (-1022 - exp2);
+        }
+
+        if (shift >= 10 && shift <= 63) {
+            uint64_t half = UINT64_C(1) << (shift - 1);
+            uint64_t lo_v = hi - 1;
+            uint64_t hi_v = hi + hi_err;
+            if (LIKELY(hi_v >= hi && hi_v <= ~half)) {
+                uint64_t q_lo = (lo_v + half) >> shift;
+                uint64_t q_hi = (hi_v + half) >> shift;
+                if (LIKELY(q_lo == q_hi)) {
+                    uint64_t m = q_lo;
+                    if (ieee_exp == 0) {
+                        uint64_t bits = m | (sign ? msb : 0);
+                        *result = fp_bits_to_double(bits);
+                        return 0;
+                    }
+                    if (m == (UINT64_C(1) << 53)) {
+                        m >>= 1;
+                        ieee_exp++;
+                    }
+                    if (UNLIKELY(ieee_exp >= 2047)) {
+                        return -1;
+                    }
+                    uint64_t bits = ((uint64_t) ieee_exp << 52) | (m & ((UINT64_C(1) << 52) - 1));
+                    if (sign) {
+                        bits |= msb;
+                    }
+                    *result = fp_bits_to_double(bits);
+                    return 0;
+                }
+            }
+        } else if (shift > 64) {
+            *result = fp_bits_to_double(sign ? msb : 0);
+            return 0;
+        }
+    }
+
+    return fp_parse_decimal_exact(buf, len, sign, exp_val, result);
 }
 
 #endif /* AVM_FLOAT_USE_LIBC */

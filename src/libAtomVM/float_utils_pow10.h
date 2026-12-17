@@ -20,13 +20,14 @@
 
 /*
  * Generated table of 128-bit scaled powers of ten covering decimal exponents
- * [-292, 324] needed by 64-bit IEEE-754 shortest float formatting (uscale).
+ * [-342, 324] needed by 64-bit IEEE-754 shortest float formatting ([-292, 324])
+ * and exact double parsing ([-342, 308]) using Russ Cox's uscale algorithm.
  *
  * Two representations are provided:
- *  - AVM_FLOAT_SHORT_FAST: direct 617-entry table (9,872 B) with negated
+ *  - AVM_FLOAT_SHORT_FAST: direct 667-entry table (10,672 B) with negated
  *    low words (hi, -lo) for single-lookup scaling.
- *  - Default compact mode: 24-entry coarse table (step 27, 384 B); 5^r is
- *    computed on the fly, reconstructing 128-bit factors in ~384 B of rodata.
+ *  - Default compact mode: 26-entry coarse table (step 27, 416 B); 5^r is
+ *    computed on the fly, reconstructing 128-bit factors in ~416 B of rodata.
  */
 #ifndef _FLOAT_UTILS_POW10_H_
 #define _FLOAT_UTILS_POW10_H_
@@ -35,10 +36,60 @@
 
 #ifdef AVM_FLOAT_SHORT_FAST
 
-#define FP_POW10_MIN (-292)
+#define FP_POW10_MIN (-342)
 #define FP_POW10_MAX 324
 
 static const uint64_t fp_pow10[FP_POW10_MAX - FP_POW10_MIN + 1][2] = {
+    { UINT64_C(0xeef453d6923bd65b), UINT64_C(0xeec055d6f95ec4c0) }, /* 1e-342 * 2**1264 */
+    { UINT64_C(0x9558b4661b6565f9), UINT64_C(0xb53835a65bdb3af8) }, /* 1e-341 * 2**1260 */
+    { UINT64_C(0xbaaee17fa23ebf77), UINT64_C(0xa286430ff2d209b6) }, /* 1e-340 * 2**1257 */
+    { UINT64_C(0xe95a99df8ace6f54), UINT64_C(0x0b27d3d3ef868c23) }, /* 1e-339 * 2**1254 */
+    { UINT64_C(0x91d8a02bb6c10595), UINT64_C(0x86f8e46475b41796) }, /* 1e-338 * 2**1250 */
+    { UINT64_C(0xb64ec836a47146fa), UINT64_C(0x68b71d7d93211d7b) }, /* 1e-337 * 2**1247 */
+    { UINT64_C(0xe3e27a444d8d98b8), UINT64_C(0x02e4e4dcf7e964da) }, /* 1e-336 * 2**1244 */
+    { UINT64_C(0x8e6d8c6ab0787f73), UINT64_C(0x01cf0f0a1af1df08) }, /* 1e-335 * 2**1240 */
+    { UINT64_C(0xb208ef855c969f50), UINT64_C(0x4242d2cca1ae56ca) }, /* 1e-334 * 2**1237 */
+    { UINT64_C(0xde8b2b66b3bc4724), UINT64_C(0x52d3877fca19ec7d) }, /* 1e-333 * 2**1234 */
+    { UINT64_C(0x8b16fb203055ac77), UINT64_C(0xb3c434afde5033ce) }, /* 1e-332 * 2**1230 */
+    { UINT64_C(0xaddcb9e83c6b1794), UINT64_C(0x20b541dbd5e440c2) }, /* 1e-331 * 2**1227 */
+    { UINT64_C(0xd953e8624b85dd79), UINT64_C(0x28e29252cb5d50f2) }, /* 1e-330 * 2**1224 */
+    { UINT64_C(0x87d4713d6f33aa6c), UINT64_C(0x798d9b73bf1a5297) }, /* 1e-329 * 2**1220 */
+    { UINT64_C(0xa9c98d8ccb009507), UINT64_C(0x97f10250aee0e73d) }, /* 1e-328 * 2**1217 */
+    { UINT64_C(0xd43bf0effdc0ba49), UINT64_C(0xfded42e4da99210d) }, /* 1e-327 * 2**1214 */
+    { UINT64_C(0x84a57695fe98746e), UINT64_C(0xfeb449cf089fb4a8) }, /* 1e-326 * 2**1210 */
+    { UINT64_C(0xa5ced43b7e3e9189), UINT64_C(0xbe615c42cac7a1d2) }, /* 1e-325 * 2**1207 */
+    { UINT64_C(0xcf42894a5dce35eb), UINT64_C(0xadf9b3537d798a46) }, /* 1e-324 * 2**1204 */
+    { UINT64_C(0x818995ce7aa0e1b3), UINT64_C(0x8cbc10142e6bf66c) }, /* 1e-323 * 2**1200 */
+    { UINT64_C(0xa1ebfb4219491a20), UINT64_C(0xefeb14193a06f407) }, /* 1e-322 * 2**1197 */
+    { UINT64_C(0xca66fa129f9b60a7), UINT64_C(0x2be5d91f8888b109) }, /* 1e-321 * 2**1194 */
+    { UINT64_C(0xfd00b897478238d1), UINT64_C(0x76df4f676aaadd4b) }, /* 1e-320 * 2**1191 */
+    { UINT64_C(0x9e20735e8cb16383), UINT64_C(0xaa4b91a0a2aaca4f) }, /* 1e-319 * 2**1187 */
+    { UINT64_C(0xc5a890362fddbc63), UINT64_C(0x14de7608cb557ce2) }, /* 1e-318 * 2**1184 */
+    { UINT64_C(0xf712b443bbd52b7c), UINT64_C(0x5a16138afe2adc1b) }, /* 1e-317 * 2**1181 */
+    { UINT64_C(0x9a6bb0aa55653b2e), UINT64_C(0xb84dcc36dedac991) }, /* 1e-316 * 2**1177 */
+    { UINT64_C(0xc1069cd4eabe89f9), UINT64_C(0x66613f4496917bf5) }, /* 1e-315 * 2**1174 */
+    { UINT64_C(0xf148440a256e2c77), UINT64_C(0x3ff98f15bc35daf2) }, /* 1e-314 * 2**1171 */
+    { UINT64_C(0x96cd2a865764dbcb), UINT64_C(0xc7fbf96d95a1a8d7) }, /* 1e-313 * 2**1167 */
+    { UINT64_C(0xbc807527ed3e12bd), UINT64_C(0x39faf7c8fb0a130d) }, /* 1e-312 * 2**1164 */
+    { UINT64_C(0xeba09271e88d976c), UINT64_C(0x0879b5bb39cc97d1) }, /* 1e-311 * 2**1161 */
+    { UINT64_C(0x93445b8731587ea4), UINT64_C(0x854c1195041fdee2) }, /* 1e-310 * 2**1157 */
+    { UINT64_C(0xb8157268fdae9e4d), UINT64_C(0xa69f15fa4527d69b) }, /* 1e-309 * 2**1154 */
+    { UINT64_C(0xe61acf033d1a45e0), UINT64_C(0x9046db78d671cc42) }, /* 1e-308 * 2**1151 */
+    { UINT64_C(0x8fd0c16206306bac), UINT64_C(0x5a2c492b86071fa9) }, /* 1e-307 * 2**1147 */
+    { UINT64_C(0xb3c4f1ba87bc8697), UINT64_C(0x70b75b766788e793) }, /* 1e-306 * 2**1144 */
+    { UINT64_C(0xe0b62e2929aba83d), UINT64_C(0xcce53254016b2178) }, /* 1e-305 * 2**1141 */
+    { UINT64_C(0x8c71dcd9ba0b4926), UINT64_C(0x600f3f7480e2f4eb) }, /* 1e-304 * 2**1137 */
+    { UINT64_C(0xaf8e5410288e1b70), UINT64_C(0xf8130f51a11bb226) }, /* 1e-303 * 2**1134 */
+    { UINT64_C(0xdb71e91432b1a24b), UINT64_C(0x3617d32609629eaf) }, /* 1e-302 * 2**1131 */
+    { UINT64_C(0x892731ac9faf056f), UINT64_C(0x41cee3f7c5dda32d) }, /* 1e-301 * 2**1127 */
+    { UINT64_C(0xab70fe17c79ac6cb), UINT64_C(0x92429cf5b7550bf9) }, /* 1e-300 * 2**1124 */
+    { UINT64_C(0xd64d3d9db981787e), UINT64_C(0xf6d34433252a4ef7) }, /* 1e-299 * 2**1121 */
+    { UINT64_C(0x85f0468293f0eb4f), UINT64_C(0xda440a9ff73a715a) }, /* 1e-298 * 2**1117 */
+    { UINT64_C(0xa76c582338ed2622), UINT64_C(0x50d50d47f5090db1) }, /* 1e-297 * 2**1114 */
+    { UINT64_C(0xd1476e2c07286fab), UINT64_C(0xe50a5099f24b511e) }, /* 1e-296 * 2**1111 */
+    { UINT64_C(0x82cca4db847945cb), UINT64_C(0xaf267260376f12b2) }, /* 1e-295 * 2**1107 */
+    { UINT64_C(0xa37fce126597973d), UINT64_C(0x1af00ef8454ad75f) }, /* 1e-294 * 2**1104 */
+    { UINT64_C(0xcc5fc196fefd7d0d), UINT64_C(0xe1ac12b6569d8d37) }, /* 1e-293 * 2**1101 */
     { UINT64_C(0xff77b1fcbebcdc50), UINT64_C(0xda171763ec44f085) }, /* 1e-292 * 2**1098 */
     { UINT64_C(0x9faacf3df73609b2), UINT64_C(0x884e6e9e73ab1653) }, /* 1e-291 * 2**1094 */
     { UINT64_C(0xc795830d75038c1e), UINT64_C(0x2a620a461095dbe8) }, /* 1e-290 * 2**1091 */
@@ -658,13 +709,15 @@ static const uint64_t fp_pow10[FP_POW10_MAX - FP_POW10_MIN + 1][2] = {
     { UINT64_C(0x9e19db92b4e31baa), UINT64_C(0x93f85d3d957cb92e) } /* 1e324 * 2**-949 */
 };
 
-#else /* Compact factorized table (384 bytes) */
+#else /* Compact factorized table (416 bytes) */
 
 #define FP_POW10_COARSE_STEP 27
-#define FP_POW10_COARSE_OFFSET 297
+#define FP_POW10_COARSE_OFFSET 351
 
-/* Normal unsigned 128-bit ceil(10^ep * 2^b) for ep = q * 27 - 297, q in [0, 23]. */
-static const uint64_t fp_pow10_coarse[24][2] = {
+/* Normal unsigned 128-bit ceil(10^ep * 2^b) for ep = q * 27 - 351, q in [0, 25]. */
+static const uint64_t fp_pow10_coarse[26][2] = {
+    { UINT64_C(0x8049a4ac0c5811ae), UINT64_C(0x205b896d777d6279) }, /* 1e-351 * 2**1293 */
+    { UINT64_C(0xcf42894a5dce35ea), UINT64_C(0x52064cac828675ba) }, /* 1e-324 * 2**1204 */
     { UINT64_C(0xa76c582338ed2621), UINT64_C(0xaf2af2b80af6f24f) }, /* 1e-297 * 2**1114 */
     { UINT64_C(0x873e4f75e2224e68), UINT64_C(0x5a7744a6e804a292) }, /* 1e-270 * 2**1024 */
     { UINT64_C(0xda7f5bf590966848), UINT64_C(0xaf39a475506a899f) }, /* 1e-243 * 2**935 */
