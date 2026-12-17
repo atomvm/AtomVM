@@ -52,7 +52,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "float_utils.h"
 #include "utils.h"
+
+#if defined(UNLOCALIZED_ENABLE_DOUBLE_API) && defined(AVM_FLOAT_USE_LIBC)
+#define UNLOCALIZED_USE_LIBC_STRTOD 1
+#endif
 
 #define PARSE_FLOAT_BUF_SIZE 256
 
@@ -242,7 +247,7 @@ int unlocalized_snprintf(char *buf, size_t size, const char *fmt, ...)
 
 #if UNLOCALIZED_STRATEGY == 1
 
-#ifdef UNLOCALIZED_ENABLE_DOUBLE_API
+#ifdef UNLOCALIZED_USE_LIBC_STRTOD
 static double strtod_c(const char *buf, char **endp)
 {
     return strtod_l(buf, endp, get_c_locale());
@@ -262,7 +267,7 @@ static float strtof_c(const char *buf, char **endp)
 
 #elif UNLOCALIZED_STRATEGY == 2
 
-#ifdef UNLOCALIZED_ENABLE_DOUBLE_API
+#ifdef UNLOCALIZED_USE_LIBC_STRTOD
 static double strtod_c(const char *buf, char **endp)
 {
     locale_t prev = uselocale(get_c_locale());
@@ -300,6 +305,7 @@ static float strtof_c(const char *buf, char **endp)
  * so we know there is exactly one '.' in the string.
  */
 
+#if defined(UNLOCALIZED_USE_LIBC_STRTOD) || defined(UNLOCALIZED_ENABLE_FLOAT_API)
 /*
  * Build a locale-adjusted copy of buf in retry_buf, replacing '.'
  * with the locale's decimal separator.
@@ -350,8 +356,9 @@ static size_t prepare_locale_retry_buf(
 
     return (size_t) (dot - buf);
 }
+#endif
 
-#ifdef UNLOCALIZED_ENABLE_DOUBLE_API
+#ifdef UNLOCALIZED_USE_LIBC_STRTOD
 static double strtod_c(const char *buf, char **endp)
 {
     double val = strtod(buf, endp);
@@ -479,6 +486,9 @@ bool unlocalized_validate_bare_float_format(const char buf[], size_t len)
 #ifdef UNLOCALIZED_ENABLE_DOUBLE_API
 int unlocalized_strtod(const char buf[], size_t len, double *result)
 {
+#ifndef AVM_FLOAT_USE_LIBC
+    return double_parse_ascii_buf(buf, len, result);
+#else
     if (len == 0 || len >= PARSE_FLOAT_BUF_SIZE) {
         return -1;
     }
@@ -506,6 +516,7 @@ int unlocalized_strtod(const char buf[], size_t len, double *result)
     *result = val;
 
     return 0;
+#endif
 }
 #endif
 

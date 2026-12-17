@@ -234,6 +234,7 @@ jobs:
         make test-erlang &&
         make test-bitstring &&
         make test-enif &&
+        make test-float_utils &&
         make test-heap &&
         make test-mailbox &&
         make test-structs &&
@@ -245,6 +246,8 @@ jobs:
         ./tests/test-bitstring &&
         file ./tests/test-enif &&
         ./tests/test-enif &&
+        file ./tests/test-float_utils &&
+        ./tests/test-float_utils &&
         file ./tests/test-heap &&
         ./tests/test-heap &&
         file ./tests/test-mailbox &&

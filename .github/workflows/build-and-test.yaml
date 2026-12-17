@@ -190,6 +190,16 @@ jobs:
           cxx: "c++"
           cmake_opts_other: "-DAVM_MINIMAL_OPCODES=ON -DAVM_WARNINGS_ARE_ERRORS=ON"
 
+        # Additional run with -DAVM_FLOAT_SHORT_FAST=OFF (compact uscale, the default on microcontrollers)
+        - cc: "cc"
+          cxx: "c++"
+          cmake_opts_other: "-DAVM_FLOAT_SHORT_FAST=OFF -DAVM_WARNINGS_ARE_ERRORS=ON"
+
+        # Additional run with -DAVM_FLOAT_USE_LIBC=ON (libc snprintf/strtod fallback)
+        - cc: "cc"
+          cxx: "c++"
+          cmake_opts_other: "-DAVM_FLOAT_USE_LIBC=ON -DAVM_WARNINGS_ARE_ERRORS=ON"
+
         # JIT build
         - cc: "cc"
           cxx: "c++"
@@ -838,6 +848,19 @@ jobs:
       run: |
         ulimit -c unlimited
         ./tests/test-enif
+
+    - name: "Test: test-float_utils with valgrind"
+      if: matrix.library-arch == ''
+      working-directory: build
+      run: |
+        ulimit -c unlimited
+        valgrind --error-exitcode=1 ./tests/test-float_utils
+
+    - name: "Test: test-float_utils"
+      working-directory: build
+      run: |
+        ulimit -c unlimited
+        ./tests/test-float_utils
 
     - name: "Test: test-heap with valgrind"
       if: matrix.library-arch == ''
