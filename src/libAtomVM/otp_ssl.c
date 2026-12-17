@@ -695,7 +695,7 @@ static term nif_ssl_read(Context *ctx, int argc, term argv[])
     size_t ensure_packet_avail = term_binary_data_size_in_terms(len) + BINARY_HEADER_SIZE;
     size_t requested_size = TUPLE_SIZE(2) + ensure_packet_avail;
 
-    if (UNLIKELY(memory_ensure_free(ctx, requested_size) != MEMORY_GC_OK)) {
+    if (UNLIKELY(memory_ensure_free_with_roots(ctx, requested_size, 1, &argv[0], MEMORY_NO_SHRINK) != MEMORY_GC_OK)) {
         if (prefetched > 0) {
             context_rsrc->read_corrupted = true;
         }
@@ -734,11 +734,13 @@ static term nif_ssl_read(Context *ctx, int argc, term argv[])
     if ((res >= 0 && (size_t) res < remaining) || (res < 0 && prefetched > 0)) {
         size_t actual = prefetched + (res > 0 ? (size_t) res : 0);
         size_t sub_size = term_sub_binary_heap_size(data, actual);
-        if (UNLIKELY(memory_ensure_free_with_roots(ctx, TUPLE_SIZE(2) + sub_size, 1, &data, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
+        term roots[2] = { data, argv[0] };
+        if (UNLIKELY(memory_ensure_free_with_roots(ctx, TUPLE_SIZE(2) + sub_size, 2, roots, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
             context_rsrc->read_corrupted = true;
             AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.", __FILE__, __LINE__);
             RAISE_ERROR(OUT_OF_MEMORY_ATOM);
         }
+        data = roots[0];
 
         term rest = term_maybe_create_sub_binary(data, 0, actual, &ctx->heap, ctx->global);
         return port_create_tuple2(ctx, OK_ATOM, rest);
