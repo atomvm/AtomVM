@@ -692,9 +692,7 @@ static term nif_ssl_read(Context *ctx, int argc, term argv[])
     size_t total_avail = prefetched + avail;
     size_t len = (max_len == 0 || total_avail < max_len) ? total_avail : max_len;
 
-    size_t ensure_packet_avail = term_binary_data_size_in_terms(len) + BINARY_HEADER_SIZE;
-    size_t requested_size = TUPLE_SIZE(2) + ensure_packet_avail;
-
+    size_t requested_size = TUPLE_SIZE(2) + term_binary_heap_size(len);
     if (UNLIKELY(memory_ensure_free_with_roots(ctx, requested_size, 1, &argv[0], MEMORY_NO_SHRINK) != MEMORY_GC_OK)) {
         if (prefetched > 0) {
             context_rsrc->read_corrupted = true;
@@ -727,26 +725,15 @@ static term nif_ssl_read(Context *ctx, int argc, term argv[])
         return port_create_tuple2(ctx, OK_ATOM, data);
     }
 
-    if (res == 0 && prefetched == 0) {
-        return port_create_error_tuple(ctx, CLOSED_ATOM);
+    if (res < 0 && prefetched == 0) {
+        return make_err_result(res, ctx);
     }
 
-    if ((res >= 0 && (size_t) res < remaining) || (res < 0 && prefetched > 0)) {
-        size_t actual = prefetched + (res > 0 ? (size_t) res : 0);
-        size_t sub_size = term_sub_binary_heap_size(data, actual);
-        term roots[2] = { data, argv[0] };
-        if (UNLIKELY(memory_ensure_free_with_roots(ctx, TUPLE_SIZE(2) + sub_size, 2, roots, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
-            context_rsrc->read_corrupted = true;
-            AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.", __FILE__, __LINE__);
-            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
-        }
-        data = roots[0];
-
-        term rest = term_maybe_create_sub_binary(data, 0, actual, &ctx->heap, ctx->global);
-        return port_create_tuple2(ctx, OK_ATOM, rest);
-    }
-
-    return make_err_result(res, ctx);
+    // len never exceeds the decrypted bytes available, which mbedtls_ssl_read
+    // copies out in full. Anything else means the record changed under us and
+    // the bytes already read are lost, so fail closed.
+    context_rsrc->read_corrupted = true;
+    return port_create_error_tuple(ctx, CLOSED_ATOM);
 }
 
 static const struct Nif ssl_entropy_init_nif = {
