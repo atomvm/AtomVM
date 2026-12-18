@@ -211,6 +211,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `erlang:delete_element/2` accepting an index one past the end of the tuple: it
   returned a truncated tuple, and for the empty tuple built a corrupt term. It now raises
   `badarg`, as Erlang/OTP does
+- Fixed `erlang:element/2` truncating the index to 32 bits on 64-bit builds:
+  `element((1 bsl 32) + 1, {a})` returned `a` instead of raising `badarg`
 
 ## [0.7.0-beta.0] - 2026-09-28
 
