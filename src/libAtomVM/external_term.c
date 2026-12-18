@@ -1539,17 +1539,9 @@ static int calculate_simple_heap_usage(const uint8_t *external_term_buf, size_t 
             if (UNLIKELY(u == INVALID_TERM_SIZE)) {
                 return INVALID_TERM_SIZE;
             }
+            bool is_nonode = false;
             if (external_term_buf[3] == SMALL_ATOM_UTF8_EXT) {
-                // Check if it's non-distributed node, in which case it's always a local ref
-                if (external_term_buf[4] == strlen("nonode@nohost") && memcmp(external_term_buf + 5, "nonode@nohost", strlen("nonode@nohost")) == 0) {
-                    if (len == 2) {
-                        heap_size = TERM_BOXED_REFERENCE_SHORT_SIZE;
-                    } else if (len == 3) {
-                        heap_size = TERM_BOXED_REFERENCE_PROCESS_SIZE;
-                    } else if (len == 4) {
-                        heap_size = TERM_BOXED_REFERENCE_RESOURCE_SIZE;
-                    }
-                }
+                is_nonode = external_term_buf[4] == strlen("nonode@nohost") && memcmp(external_term_buf + 5, "nonode@nohost", strlen("nonode@nohost")) == 0;
                 // See above for pids
             } else if (UNLIKELY(external_term_buf[3] != ATOM_EXT
                            && external_term_buf[3] != ATOM_UTF8_EXT)) {
@@ -1559,6 +1551,13 @@ static int calculate_simple_heap_usage(const uint8_t *external_term_buf, size_t 
             remaining -= node_size;
             if (UNLIKELY(remaining < (size_t) ((len + 1) * 4))) {
                 return INVALID_TERM_SIZE;
+            }
+            // Only a nonode@nohost reference with 2 words and creation 0 is always
+            // decoded as a short local reference. Any other reference may be decoded
+            // as an external reference, depending on the node and creation at decode
+            // time, and EXTERNAL_REF_SIZE() is also enough for any local reference.
+            if (is_nonode && len == 2 && READ_32_UNALIGNED(external_term_buf + buf_pos) == 0) {
+                heap_size = TERM_BOXED_REFERENCE_SHORT_SIZE;
             }
             *eterm_size = buf_pos + 4 + (len * 4);
             return heap_size + u;
