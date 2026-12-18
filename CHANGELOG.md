@@ -216,6 +216,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `erlang:make_tuple/2` with a count of `1 bsl 26` or more: the count was truncated
   when computing the size to allocate and when writing the tuple header, so it returned
   a tuple with the wrong arity or wrote past the allocated heap. It now raises `badarg`
+- Fixed `binary:copy/2` writing past the end of the new binary when the size of the result
+  overflows, and accepting a negative count
 
 ## [0.7.0-beta.0] - 2026-09-28
 

@@ -20,11 +20,12 @@
 
 -module(test_binary_copy).
 
--export([start/0]).
+-export([start/0, copy/2]).
 
 start() ->
     ok = test_copy1(),
     ok = test_copy2(),
+    ok = test_copy_bad_count(),
     0.
 
 test_copy1() ->
@@ -38,3 +39,27 @@ test_copy2() ->
     <<>> = binary:copy(<<"foo">>, 0),
     <<"foofoo">> = binary:copy(<<"foo">>, 2),
     ok.
+
+test_copy_bad_count() ->
+    ok = expect_error(badarg, fun() -> ?MODULE:copy(<<"foo">>, -1) end),
+    case erlang:system_info(wordsize) of
+        8 ->
+            % 64 bytes times this count wraps around to 64 on 64-bit builds
+            ok = expect_error(system_limit, fun() ->
+                ?MODULE:copy(<<0:512>>, 16#400000000000001)
+            end);
+        4 ->
+            ok = expect_error(system_limit, fun() -> ?MODULE:copy(<<0:512>>, 16#4000001) end)
+    end,
+    ok.
+
+copy(Bin, Count) ->
+    binary:copy(Bin, Count).
+
+expect_error(Class, F) ->
+    try
+        F(),
+        fail
+    catch
+        error:Class -> ok
+    end.
