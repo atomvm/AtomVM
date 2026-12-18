@@ -208,6 +208,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `erlang:list_to_binary/1` and `erlang:iolist_to_binary/1` writing through a NULL
   pointer when the resulting refc binary could not be allocated: they now raise
   `out_of_memory`, and only the calling process crashes
+- Fixed `term_to_binary/1,2` truncating the length of a list of more than 65535 bytes,
+  which is now encoded as `LIST_EXT` like OTP does
 
 ## [0.7.0-beta.0] - 2026-09-28
 
