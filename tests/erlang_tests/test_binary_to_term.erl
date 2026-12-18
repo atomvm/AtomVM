@@ -151,6 +151,7 @@ start() ->
     ok = test_external_function(),
     ok = test_function(),
     ok = test_function_of_missing_module(),
+    ok = test_function_unknown_index(),
 
     {32768, 6} = erlang:binary_to_term(<<131, 98, 0, 0, 128, 0, 127>>, [used]),
     test_catenate_and_split([foo, bar, 128, {foo, bar}, [a, b, c, {d}]]),
@@ -1496,6 +1497,19 @@ test_function_of_missing_module() ->
             _ ->
                 expect_badarg(fun() -> spawn_opt(Fun, []) end)
         end,
+    ok.
+
+%% A fun with an index that the loaded module does not have is decoded as a
+%% fun that cannot be resolved, instead of reading past the module funs table
+test_function_unknown_index() ->
+    ModuleName = atom_to_binary(?MODULE, utf8),
+    Rest =
+        <<0, 0:128, 16#05555555:32, 0:32, 119, (byte_size(ModuleName)), ModuleName/binary, 97, 0,
+            97, 0, 88, 119, 13, "nonode@nohost", 0:96>>,
+    Bin = <<131, 112, (byte_size(Rest) + 4):32, Rest/binary>>,
+    Fun = binary_to_term(?MODULE:id(Bin)),
+    true = is_function(Fun),
+    {module, ?MODULE} = erlang:fun_info(Fun, module),
     ok.
 
 %% Regression test for C-stack exhaustion: encoding and decoding used unbounded

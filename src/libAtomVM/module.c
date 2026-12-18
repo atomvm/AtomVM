@@ -1144,7 +1144,7 @@ Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary
     mod->export_table = beam_file + offsets[EXPT];
     mod->local_table = beam_file + offsets[LOCT];
     mod->atom_table = beam_file + offsets[AT8U];
-    mod->fun_table = beam_file + offsets[FUNT];
+    mod->fun_table = offsets[FUNT] ? beam_file + offsets[FUNT] : NULL;
     mod->str_table = beam_file + offsets[STRT];
     mod->str_table_len = sizes[STRT];
     mod->binary = beam_file;
