@@ -1717,10 +1717,14 @@ static term nif_erlang_spawn_fun_opt(Context *ctx, int argc, term argv[])
     VALIDATE_VALUE(fun_term, term_is_function);
     VALIDATE_VALUE(opts_term, term_is_list);
 
+    const term *boxed_value = term_to_const_term_ptr(fun_term);
+    // a fun decoded when its module was not loaded cannot be run
+    if (UNLIKELY(term_is_atom(boxed_value[1]) && !term_is_atom(boxed_value[2]))) {
+        RAISE_ERROR(BADARG_ATOM);
+    }
+
     Context *new_ctx = context_new(ctx->global);
     context_update_flags(new_ctx, ~Spawning, Spawning);
-
-    const term *boxed_value = term_to_const_term_ptr(fun_term);
 
     Module *fun_module = (Module *) boxed_value[1];
     term index_or_module = boxed_value[2];
