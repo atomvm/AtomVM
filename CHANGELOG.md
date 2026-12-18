@@ -210,6 +210,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `out_of_memory`, and only the calling process crashes
 - Fixed `term_to_binary/1,2` truncating the length of a list of more than 65535 bytes,
   which is now encoded as `LIST_EXT` like OTP does
+- Fixed `binary_to_term/1` accepting `ATOM_UTF8_EXT` atoms longer than 255 characters,
+  which created atoms with a wrong or truncated name
 
 ## [0.7.0-beta.0] - 2026-09-28
 
