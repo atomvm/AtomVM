@@ -208,6 +208,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `erlang:list_to_binary/1` and `erlang:iolist_to_binary/1` writing through a NULL
   pointer when the resulting refc binary could not be allocated: they now raise
   `out_of_memory`, and only the calling process crashes
+- Fixed `erlang:binary_to_integer/1,2` and `erlang:list_to_integer/1,2` accepting a lone
+  `-` or `+`: in base 10 it read past the end of the input, and in other bases it returned
+  `0`. They now raise `badarg`, as Erlang/OTP does
 
 ## [0.7.0-beta.0] - 2026-09-28
 
