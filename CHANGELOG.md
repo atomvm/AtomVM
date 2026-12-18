@@ -213,6 +213,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `badarg`, as Erlang/OTP does
 - Fixed `erlang:element/2` truncating the index to 32 bits on 64-bit builds:
   `element((1 bsl 32) + 1, {a})` returned `a` instead of raising `badarg`
+- Fixed `erlang:make_tuple/2` with a count of `1 bsl 26` or more: the count was truncated
+  when computing the size to allocate and when writing the tuple header, so it returned
+  a tuple with the wrong arity or wrote past the allocated heap. It now raises `badarg`
 
 ## [0.7.0-beta.0] - 2026-09-28
 

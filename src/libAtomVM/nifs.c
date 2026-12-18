@@ -2315,7 +2315,8 @@ static term nif_erlang_make_tuple_2(Context *ctx, int argc, term argv[])
 
     avm_int_t count_elem = term_to_int(argv[0]);
 
-    if (UNLIKELY(count_elem < 0)) {
+    // larger counts would also overflow TUPLE_SIZE() and the tuple header
+    if (UNLIKELY(count_elem < 0 || count_elem > TUPLE_MAX_ARITY)) {
         RAISE_ERROR(BADARG_ATOM);
     }
 

@@ -200,6 +200,8 @@ _Static_assert(TERM_BOXED_REFERENCE_PROCESS_SIZE != TERM_BOXED_REFERENCE_RESOURC
 _Static_assert(TERM_BOXED_REFERENCE_PROCESS_SIZE <= TERM_BOXED_REFERENCE_MAX_SIZE, "Max ref size can't be smaller than all other ref sizes");
 _Static_assert(TERM_BOXED_REFERENCE_RESOURCE_SIZE <= TERM_BOXED_REFERENCE_MAX_SIZE, "Max ref size can't be smaller than all other ref sizes");
 #define TUPLE_SIZE(elems) ((int) (elems + 1))
+// Largest tuple arity: term_alloc_tuple() stores it shifted by 6 bits in 32 bits
+#define TUPLE_MAX_ARITY ((1 << 26) - 1)
 #define CONS_SIZE 2
 #define REFC_BINARY_CONS_OFFSET 4
 #define REFERENCE_RESOURCE_CONS_OFFSET 2
