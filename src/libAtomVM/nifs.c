@@ -2694,10 +2694,12 @@ static term nif_erlang_atom_to_binary(Context *ctx, int argc, term argv[])
         }
         return term_from_const_binary(atom_data, atom_len, &ctx->heap, glb);
     } else {
-        if (UNLIKELY(memory_ensure_free_opt(ctx, term_binary_heap_size(atom_len), MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
+        // the latin1 binary can be a heap binary even when the utf8 atom is
+        // long enough for a refc binary, so reserve for the encoded length
+        size_t encoded_len = unicode_buf_utf8_len(atom_data, atom_len);
+        if (UNLIKELY(memory_ensure_free_opt(ctx, term_binary_heap_size(encoded_len), MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
             RAISE_ERROR(OUT_OF_MEMORY_ATOM);
         }
-        size_t encoded_len = unicode_buf_utf8_len(atom_data, atom_len);
         term binary = term_create_uninitialized_binary(encoded_len, &ctx->heap, glb);
         char *binary_data = (char *) term_binary_data(binary);
         size_t in_pos = 0;
