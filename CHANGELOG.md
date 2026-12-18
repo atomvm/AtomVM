@@ -208,6 +208,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `erlang:list_to_binary/1` and `erlang:iolist_to_binary/1` writing through a NULL
   pointer when the resulting refc binary could not be allocated: they now raise
   `out_of_memory`, and only the calling process crashes
+- Fixed `erlang:delete_element/2` accepting an index one past the end of the tuple: it
+  returned a truncated tuple, and for the empty tuple built a corrupt term. It now raises
+  `badarg`, as Erlang/OTP does
 
 ## [0.7.0-beta.0] - 2026-09-28
 
