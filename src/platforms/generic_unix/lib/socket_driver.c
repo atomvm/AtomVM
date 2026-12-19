@@ -1000,6 +1000,11 @@ static void do_recv(Context *ctx, term pid, term ref, term length, term timeout,
 
     GlobalContext *glb = ctx->global;
     SocketDriverData *socket_data = (SocketDriverData *) ctx->platform_data;
+    if (UNLIKELY(!term_is_integer(length) || term_to_int(length) < 0)) {
+        port_ensure_available(ctx, 12);
+        port_send_reply(ctx, pid, ref, port_create_error_tuple(ctx, BADARG_ATOM));
+        return;
+    }
     //
     // The socket must be in active mode
     //
