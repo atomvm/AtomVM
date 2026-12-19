@@ -208,6 +208,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `erlang:list_to_binary/1` and `erlang:iolist_to_binary/1` writing through a NULL
   pointer when the resulting refc binary could not be allocated: they now raise
   `out_of_memory`, and only the calling process crashes
+- Fixed `erlang:delete_element/2` accepting an index one past the end of the tuple: it
+  returned a truncated tuple, and for the empty tuple built a corrupt term. It now raises
+  `badarg`, as Erlang/OTP does
+- Fixed `erlang:element/2` truncating the index to 32 bits on 64-bit builds:
+  `element((1 bsl 32) + 1, {a})` returned `a` instead of raising `badarg`
+- Fixed `erlang:make_tuple/2` with a count of `1 bsl 26` or more: the count was truncated
+  when computing the size to allocate and when writing the tuple header, so it returned
+  a tuple with the wrong arity or wrote past the allocated heap. It now raises `badarg`
+- Fixed `binary:copy/2` writing past the end of the new binary when the size of the result
+  overflows, and accepting a negative count
+- Fixed `atom_to_binary/2` with latin1 encoding writing past the heap when the atom
+  holds non-ASCII characters
+- Fixed a memory leak in `binary_to_atom/2` and `binary_to_existing_atom/2` with `latin1`
+  encoding and non-ASCII characters
 
 ## [0.7.0-beta.0] - 2026-09-28
 

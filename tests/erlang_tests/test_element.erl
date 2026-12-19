@@ -23,7 +23,17 @@
 -export([start/0, f/2, g/1]).
 
 start() ->
+    % Indexes that do not fit 32 bits must not wrap around to a valid index
+    ok = expect_badarg(fun() -> ?MODULE:f({a}, (1 bsl 32) + 1) end),
+    ok = expect_badarg(fun() -> ?MODULE:f({a, b}, 1 bsl 32) end),
     f({1, hello}, g(0)) + f({1, 2, world}, g(2)) + f({4}, g(0)).
+
+expect_badarg(Fun) ->
+    try Fun() of
+        Result -> {unexpected, Result}
+    catch
+        error:badarg -> ok
+    end.
 
 f(X, N) ->
     element(N, X).
