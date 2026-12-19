@@ -150,6 +150,8 @@ start() ->
     ),
     ok = test_external_function(),
     ok = test_function(),
+    ok = test_function_of_missing_module(),
+    ok = test_function_unknown_index(),
 
     {32768, 6} = erlang:binary_to_term(<<131, 98, 0, 0, 128, 0, 127>>, [used]),
     test_catenate_and_split([foo, bar, 128, {foo, bar}, [a, b, c, {d}]]),
@@ -157,8 +159,10 @@ start() ->
     ok = test_mutate_encodings(),
     ok = test_atom_decoding(),
     ok = test_atom_decoding_checks(),
+    ok = test_atom_utf8_ext_length_limit(),
     ok = test_encode_pid(),
     ok = test_encode_reference(),
+    ok = test_nonode_reference_heap_size(),
     ok = test_encode_port(),
     ok = test_atom_encoding(),
     ok = test_encode_resource(),
@@ -168,6 +172,7 @@ start() ->
     ok = test_encode_process_ref(),
     ok = test_zero_length_list_ext(),
     ok = test_empty_string_ext(),
+    ok = test_long_byte_list(),
     ok = test_deeply_nested(),
     ok = test_term_to_binary_options(),
     ok = test_map_ext_small_key_order(),
@@ -481,6 +486,22 @@ test_atom_decoding_checks() ->
     ok = expect_badarg(make_binterm_fun(invalid_utf8_seq_2)),
     ok = expect_badarg(make_binterm_fun(invalid_utf8_seq_3)),
     ok.
+
+test_atom_utf8_ext_length_limit() ->
+    % the ATOM_UTF8_EXT length is in bytes, atoms are limited to 255 characters
+    Max = binary_to_term(atom_utf8_ext(binary:copy(<<"a">>, 255))),
+    255 = length(atom_to_list(Max)),
+    MaxUnicode = binary_to_term(atom_utf8_ext(binary:copy(<<"é"/utf8>>, 255))),
+    255 = length(atom_to_list(MaxUnicode)),
+    ok = expect_badarg(fun() -> binary_to_term(atom_utf8_ext(binary:copy(<<"a">>, 256))) end),
+    ok = expect_badarg(fun() -> binary_to_term(atom_utf8_ext(binary:copy(<<"a">>, 1024))) end),
+    ok = expect_badarg(fun() ->
+        binary_to_term(atom_utf8_ext(binary:copy(<<"é"/utf8>>, 256)))
+    end),
+    ok.
+
+atom_utf8_ext(Chars) ->
+    <<131, 118, (byte_size(Chars)):16, Chars/binary>>.
 
 test_encode_pid() ->
     Bin = term_to_binary(self()),
@@ -1382,6 +1403,113 @@ test_empty_string_ext() ->
     {[], [], 1} = binary_to_term(<<131, 104, 3, 107, 0, 0, 107, 0, 0, 97, 1>>),
     [[] | 2] = binary_to_term(<<131, 108, 0, 0, 0, 1, 107, 0, 0, 97, 2>>),
     #{a := []} = binary_to_term(<<131, 116, 0, 0, 0, 1, 119, 1, $a, 107, 0, 0>>),
+    ok.
+
+%% STRING_EXT has a 16 bit length, so a longer list of bytes is encoded as a
+%% LIST_EXT of SMALL_INTEGER_EXT
+test_long_byte_list() ->
+    MaxString = duplicate(65535, 0, []),
+    <<131, 107, 255, 255, 0, _/binary>> = MaxStringBin = erlang:term_to_binary(MaxString),
+    65539 = byte_size(MaxStringBin),
+    MaxString = binary_to_term(MaxStringBin),
+    LongList = [1 | MaxString],
+    <<131, 108, 0, 1, 0, 0, 97, 1, 97, 0, _/binary>> =
+        LongListBin = erlang:term_to_binary(LongList),
+    131079 = byte_size(LongListBin),
+    LongList = binary_to_term(LongListBin),
+    ok.
+
+%% A nonode@nohost reference with a creation that is not the one of this node
+%% is decoded as an external reference, which is larger than a local one. The
+%% decoding runs in a process with the minimum heap growth, so the heap is
+%% sized exactly for what binary_to_term reserved.
+test_nonode_reference_heap_size() ->
+    ok = decode_with_minimum_heap(
+        <<131, 90, 0, 2, 119, 13, "nonode@nohost", 1:32, 1:32, 2:32>>
+    ),
+    ok = decode_with_minimum_heap(
+        <<131, 90, 0, 3, 119, 13, "nonode@nohost", 1:32, 1:32, 2:32, 3:32>>
+    ),
+    ok = decode_with_minimum_heap(
+        <<131, 90, 0, 4, 119, 13, "nonode@nohost", 1:32, 1:32, 2:32, 3:32, 4:32>>
+    ),
+    ok.
+
+decode_with_minimum_heap(Bin) ->
+    Parent = self(),
+    Opts =
+        case erlang:system_info(machine) of
+            "BEAM" -> [monitor];
+            _ -> [monitor, {atomvm_heap_growth, minimum}]
+        end,
+    {Pid, Ref} = spawn_opt(
+        fun() ->
+            Decoded = binary_to_term(Bin),
+            erlang:garbage_collect(),
+            Parent ! {self(), Decoded}
+        end,
+        Opts
+    ),
+    ok =
+        receive
+            {Pid, Decoded} ->
+                true = is_reference(Decoded),
+                Bin = term_to_binary(Decoded),
+                ok
+        after 10000 -> timeout
+        end,
+    normal =
+        receive
+            {'DOWN', Ref, process, Pid, Reason} -> Reason
+        after 10000 -> timeout
+        end,
+    ok.
+
+%% A fun of a module that is not loaded keeps the module name, the arity and
+%% the old index and uniq in the fun itself, instead of a pointer to the module
+test_function_of_missing_module() ->
+    Bin =
+        <<131, 112, 87:32, 0, 0:128, 0:32, 0:32, 119, 24, "test_binary_to_term_none", 97, 7, 97, 9,
+            88, 119, 13, "nonode@nohost", 0:96>>,
+    Fun = binary_to_term(?MODULE:id(Bin)),
+    Other = binary_to_term(?MODULE:id(Bin)),
+    true = is_function(Fun),
+    true = ?MODULE:apply(fun erlang:is_function/2, [Fun, 0]),
+    false = ?MODULE:apply(fun erlang:is_function/2, [Fun, 1]),
+    ok =
+        case ?MODULE:id(Fun) of
+            F when is_function(F, 0) -> ok;
+            _ -> not_arity_0
+        end,
+    {module, test_binary_to_term_none} = erlang:fun_info(Fun, module),
+    {name, []} = erlang:fun_info(Fun, name),
+    {arity, 0} = erlang:fun_info(Fun, arity),
+    "#Fun<test_binary_to_term_none.7.9>" = erlang:fun_to_list(Fun),
+    true = Fun == Other,
+    Local = fun() -> ok end,
+    true = Local < Fun,
+    false = Fun < Local,
+    Bin = term_to_binary(Fun),
+    ok =
+        case erlang:system_info(machine) of
+            "BEAM" ->
+                ok;
+            _ ->
+                expect_badarg(fun() -> spawn_opt(Fun, []) end)
+        end,
+    ok.
+
+%% A fun with an index that the loaded module does not have is decoded as a
+%% fun that cannot be resolved, instead of reading past the module funs table
+test_function_unknown_index() ->
+    ModuleName = atom_to_binary(?MODULE, utf8),
+    Rest =
+        <<0, 0:128, 16#05555555:32, 0:32, 119, (byte_size(ModuleName)), ModuleName/binary, 97, 0,
+            97, 0, 88, 119, 13, "nonode@nohost", 0:96>>,
+    Bin = <<131, 112, (byte_size(Rest) + 4):32, Rest/binary>>,
+    Fun = binary_to_term(?MODULE:id(Bin)),
+    true = is_function(Fun),
+    {module, ?MODULE} = erlang:fun_info(Fun, module),
     ok.
 
 %% Regression test for C-stack exhaustion: encoding and decoding used unbounded

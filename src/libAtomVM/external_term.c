@@ -241,6 +241,21 @@ static void write_bytes(uint8_t *buf, avm_uint64_t val)
     }
 }
 
+// STRING_EXT stores the length in 16 bits, so longer lists of bytes have to
+// be encoded as LIST_EXT
+static bool is_string_ext_list(term t)
+{
+    size_t len = 0;
+    while (term_is_nonempty_list(t)) {
+        if (!term_is_uint8(term_get_list_head(t)) || len == UINT16_MAX) {
+            return false;
+        }
+        len++;
+        t = term_get_list_tail(t);
+    }
+    return term_is_nil(t);
+}
+
 static size_t serialize_simple_term(uint8_t *buf, term t, GlobalContext *glb)
 {
     if (term_is_uint8(t)) {
@@ -326,7 +341,7 @@ static size_t serialize_simple_term(uint8_t *buf, term t, GlobalContext *glb)
         }
         return 1;
 
-    } else if (term_is_string(t)) {
+    } else if (is_string_ext_list(t)) {
         if (!IS_NULL_PTR(buf)) {
             buf[0] = STRING_EXT;
         }
@@ -619,7 +634,7 @@ static size_t serialize_term(uint8_t *buf, term t, GlobalContext *glb)
                 serialize_push(&temp_stack, term_get_map_value(cur, i - 1));
                 serialize_push(&temp_stack, term_get_map_key(cur, i - 1));
             }
-        } else if (term_is_nonempty_list(cur) && !term_is_string(cur)) {
+        } else if (term_is_nonempty_list(cur) && !is_string_ext_list(cur)) {
             // Count elements and write the LIST_EXT header, then resume the cells
             // in order through a continuation.
             size_t len = 0;
@@ -935,6 +950,9 @@ static term parse_simple_term(const uint8_t *external_term_buf, size_t *eterm_si
             if (UNLIKELY(!unicode_is_valid_utf8_buf((const uint8_t *) atom_chars, atom_len))) {
                 return term_invalid_term();
             }
+            if (UNLIKELY(unicode_buf_utf8_len(atom_chars, atom_len) > 255)) {
+                return term_invalid_term();
+            }
 
             term atom_term = globalcontext_insert_atom_maybe_copy(glb, atom_chars, atom_len, copy);
             *eterm_size = ATOM_EXT_BASE_SIZE + atom_len;
@@ -1197,9 +1215,14 @@ static term parse_external_terms(const uint8_t *external_term_buf, size_t *eterm
                 Module *mod = globalcontext_get_module(glb, term_to_atom_index(module));
                 if (!IS_NULL_PTR(mod)) {
                     uint32_t f_arity, f_old_index, f_old_uniq;
-                    module_get_fun_arity_old_index_uniq(mod, index, &f_arity, &f_old_index, &f_old_uniq);
-                    if (UNLIKELY(f_arity != (arity + num_free) || f_old_index != (uint32_t) term_to_int32(old_index) || f_old_uniq != (uint32_t) term_to_int32(old_uniq))) {
+                    if (UNLIKELY(index >= module_get_funs_count(mod))) {
+                        // the loaded module has no such fun, keep it unresolved
                         mod = NULL;
+                    } else {
+                        module_get_fun_arity_old_index_uniq(mod, index, &f_arity, &f_old_index, &f_old_uniq);
+                        if (UNLIKELY(f_arity != (arity + num_free) || f_old_index != (uint32_t) term_to_int32(old_index) || f_old_uniq != (uint32_t) term_to_int32(old_uniq))) {
+                            mod = NULL;
+                        }
                     }
                 }
                 size_t size = BOXED_FUN_SIZE + num_free;
@@ -1521,17 +1544,9 @@ static int calculate_simple_heap_usage(const uint8_t *external_term_buf, size_t 
             if (UNLIKELY(u == INVALID_TERM_SIZE)) {
                 return INVALID_TERM_SIZE;
             }
+            bool is_nonode = false;
             if (external_term_buf[3] == SMALL_ATOM_UTF8_EXT) {
-                // Check if it's non-distributed node, in which case it's always a local ref
-                if (external_term_buf[4] == strlen("nonode@nohost") && memcmp(external_term_buf + 5, "nonode@nohost", strlen("nonode@nohost")) == 0) {
-                    if (len == 2) {
-                        heap_size = TERM_BOXED_REFERENCE_SHORT_SIZE;
-                    } else if (len == 3) {
-                        heap_size = TERM_BOXED_REFERENCE_PROCESS_SIZE;
-                    } else if (len == 4) {
-                        heap_size = TERM_BOXED_REFERENCE_RESOURCE_SIZE;
-                    }
-                }
+                is_nonode = external_term_buf[4] == strlen("nonode@nohost") && memcmp(external_term_buf + 5, "nonode@nohost", strlen("nonode@nohost")) == 0;
                 // See above for pids
             } else if (UNLIKELY(external_term_buf[3] != ATOM_EXT
                            && external_term_buf[3] != ATOM_UTF8_EXT)) {
@@ -1541,6 +1556,13 @@ static int calculate_simple_heap_usage(const uint8_t *external_term_buf, size_t 
             remaining -= node_size;
             if (UNLIKELY(remaining < (size_t) ((len + 1) * 4))) {
                 return INVALID_TERM_SIZE;
+            }
+            // Only a nonode@nohost reference with 2 words and creation 0 is always
+            // decoded as a short local reference. Any other reference may be decoded
+            // as an external reference, depending on the node and creation at decode
+            // time, and EXTERNAL_REF_SIZE() is also enough for any local reference.
+            if (is_nonode && len == 2 && READ_32_UNALIGNED(external_term_buf + buf_pos) == 0) {
+                heap_size = TERM_BOXED_REFERENCE_SHORT_SIZE;
             }
             *eterm_size = buf_pos + 4 + (len * 4);
             return heap_size + u;

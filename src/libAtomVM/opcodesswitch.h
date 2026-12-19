@@ -4731,17 +4731,19 @@ schedule_in:
                 if (term_is_function(arg1) && term_is_integer(arity_term)) {
                     const term *boxed_value = term_to_const_term_ptr(arg1);
 
-                    Module *fun_module = (Module *) boxed_value[1];
                     term index_or_module = boxed_value[2];
 
                     avm_int_t arity = term_to_int(arity_term);
 
                     uint32_t fun_arity;
 
-                    if (term_is_atom(index_or_module)) {
+                    // external funs and funs decoded when their module was not
+                    // loaded keep the arity in the fun
+                    if (term_is_atom(index_or_module) || term_is_atom(boxed_value[1])) {
                         fun_arity = term_to_int(boxed_value[3]);
 
                     } else {
+                        Module *fun_module = (Module *) boxed_value[1];
                         uint32_t fun_index = term_to_int32(index_or_module);
 
                         uint32_t fun_label;
