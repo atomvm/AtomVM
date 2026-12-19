@@ -24,6 +24,7 @@
 
 start() ->
     ok = test_more_than_255_bytes(),
+    ok = test_codepoint_above_32_bits(),
     f(i(h(g(2)))) + f(i(h(g(10)))) + i(10).
 
 f(hello) ->
@@ -83,3 +84,13 @@ id(X) ->
 
 duplicate(_List, 0, Acc) -> Acc;
 duplicate(List, N, Acc) -> duplicate(List, N - 1, List ++ Acc).
+
+test_codepoint_above_32_bits() ->
+    % low 32 bits are $A
+    ok =
+        try
+            _ = list_to_atom(id([16#100000041])),
+            should_have_raised
+        catch
+            error:badarg -> ok
+        end.

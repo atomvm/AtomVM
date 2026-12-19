@@ -226,7 +226,7 @@ struct ModuleNativeInterface
     int (*decode_flags_list)(Context *ctx, JITState *jit_state, term l);
     int (*bitstring_insert_utf8)(term bin, size_t offset, int c);
     int (*bitstring_insert_utf16)(term bin, size_t offset, int c, enum BitstringFlags flags);
-    bool (*bitstring_insert_utf32)(term bin, size_t offset, uint32_t c, enum BitstringFlags flags);
+    bool (*bitstring_insert_utf32)(term bin, size_t offset, avm_int_t c, enum BitstringFlags flags);
     bool (*bitstring_insert_integer)(term bin, size_t offset, term value, size_t n, enum BitstringFlags flags);
     void (*bitstring_copy_module_str)(Context *ctx, JITState *jit_state, term bin, size_t offset, int str_id, size_t len);
     size_t (*bitstring_copy_binary)(term t, size_t offset, term src, term size);
