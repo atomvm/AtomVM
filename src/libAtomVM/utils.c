@@ -455,6 +455,11 @@ int int64_parse_ascii_buf(const char buf[], size_t buf_len, unsigned int base,
         }
     }
 
+    // a sign must be followed by at least one digit
+    if (UNLIKELY(i == buf_len)) {
+        return -1;
+    }
+
     while ((i < buf_len - 1) && (buf[i] == '0')) {
         i++;
     }

@@ -55,6 +55,11 @@ test_put_utf8() ->
     ok = assert_badarg(fun() -> <<XF3/utf8>> end),
     XF4 = ?MODULE:id(16#D800),
     ok = assert_badarg(fun() -> <<XF4/utf8>> end),
+    % low 32 bits are a valid codepoint
+    XF5 = ?MODULE:id(16#100000041),
+    ok = assert_badarg(fun() -> <<XF5/utf8>> end),
+    XF6 = ?MODULE:id(-16#100000000 + 16#41),
+    ok = assert_badarg(fun() -> <<XF6/utf8>> end),
     ok.
 
 test_get_utf8() ->
@@ -168,6 +173,11 @@ test_put_utf16() ->
     ok = assert_badarg(fun() -> <<XF3/utf16>> end),
     XF4 = ?MODULE:id(16#D800),
     ok = assert_badarg(fun() -> <<XF4/utf16>> end),
+    % low 32 bits are a valid codepoint
+    XF5 = ?MODULE:id(16#100000041),
+    ok = assert_badarg(fun() -> <<XF5/utf16>> end),
+    XF6 = ?MODULE:id(-16#100000000 + 16#41),
+    ok = assert_badarg(fun() -> <<XF6/utf16>> end),
     ok.
 
 test_get_utf16() ->
@@ -280,6 +290,11 @@ test_put_utf32() ->
     ok = assert_badarg(fun() -> <<XF3/utf32>> end),
     XF4 = ?MODULE:id(16#D800),
     ok = assert_badarg(fun() -> <<XF4/utf32>> end),
+    % low 32 bits are a valid codepoint
+    XF5 = ?MODULE:id(16#100000041),
+    ok = assert_badarg(fun() -> <<XF5/utf32>> end),
+    XF6 = ?MODULE:id(-16#100000000 + 16#41),
+    ok = assert_badarg(fun() -> <<XF6/utf32>> end),
     ok.
 
 test_get_utf32() ->

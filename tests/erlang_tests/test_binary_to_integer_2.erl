@@ -67,6 +67,14 @@ start() ->
     ok = assert_badarg(fun() -> binary_to_integer(?MODULE:id(<<" -0xAB">>), 16) end),
     ok = assert_badarg(fun() -> binary_to_integer(?MODULE:id(<<" +0xAB">>), 16) end),
 
+    ok = assert_badarg(fun() -> binary_to_integer(?MODULE:id(<<"-">>), 10) end),
+    ok = assert_badarg(fun() -> binary_to_integer(?MODULE:id(<<"+">>), 10) end),
+    ok = assert_badarg(fun() -> binary_to_integer(?MODULE:id(<<"-">>), 16) end),
+    ok = assert_badarg(fun() -> binary_to_integer(?MODULE:id(<<"+">>), 16) end),
+    ok = assert_badarg(fun() -> binary_to_integer(?MODULE:id(<<"-">>), 2) end),
+    ok = assert_badarg(fun() -> binary_to_integer(?MODULE:id(<<"+">>), 36) end),
+    ok = assert_badarg(fun() -> list_to_integer(?MODULE:id("+"), 2) end),
+
     0.
 
 assert_badarg(F) ->

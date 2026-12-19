@@ -208,6 +208,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `erlang:list_to_binary/1` and `erlang:iolist_to_binary/1` writing through a NULL
   pointer when the resulting refc binary could not be allocated: they now raise
   `out_of_memory`, and only the calling process crashes
+- Fixed `erlang:binary_to_integer/1,2` and `erlang:list_to_integer/1,2` accepting a lone
+  `-` or `+`: in base 10 it read past the end of the input, and in other bases it returned
+  `0`. They now raise `badarg`, as Erlang/OTP does
+- Fixed `erlang:list_to_integer/1,2` ignoring everything after a `0` in the list:
+  `list_to_integer([$1, 0, $2])` returned `1` instead of raising `badarg`
+- Fixed `utf8`, `utf16` and `utf32` binary segments and `list_to_atom/1` accepting
+  integers whose low 32 bits are a valid codepoint, such as `16#100000041`, on 64-bit builds
+- Fixed `ets:update_counter/3,4` wrapping counters around when the result does not fit in
+  an unboxed integer: it now raises `overflow`, as it already did on `avm_int_t` overflow
 
 ## [0.7.0-beta.0] - 2026-09-28
 
