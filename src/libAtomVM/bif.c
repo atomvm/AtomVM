@@ -2299,6 +2299,8 @@ term binary_to_atom(Context *ctx, term a_binary, term encoding, bool create_new,
     }
     atom_index_t global_atom_index;
     enum AtomTableEnsureAtomResult ensure_result = atom_table_ensure_atom(ctx->global->atom_table, atom_data, atom_data_len, atom_opts, &global_atom_index);
+    // the atom table keeps its own copy
+    free(buf);
     switch (ensure_result) {
         case AtomTableEnsureAtomNotFound:
         case AtomTableEnsureAtomInvalidLen: {
