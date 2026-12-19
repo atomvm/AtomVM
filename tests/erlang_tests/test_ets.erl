@@ -34,6 +34,7 @@ start() ->
     ok = isolated(fun test_insert_new/0),
     ok = isolated(fun test_update_element/0),
     ok = isolated(fun test_update_counter/0),
+    ok = isolated(fun test_update_counter_overflow/0),
     ok = isolated(fun test_take/0),
     ok = isolated(fun test_delete/0),
     ok = isolated(fun test_delete_object/0),
@@ -631,6 +632,38 @@ test_update_counter() ->
     [{0, key, not_number}] = ets:lookup(TErr, key),
 
     ok.
+
+% AtomVM only keeps counters that fit in an unboxed integer and raises
+% overflow past them, where OTP returns a bignum
+test_update_counter_overflow() ->
+    Max =
+        case erlang:system_info(wordsize) of
+            8 -> (1 bsl 59) - 1;
+            4 -> (1 bsl 27) - 1
+        end,
+    T = new_table({key, Max, -Max - 1}),
+    case get_otp_version() of
+        atomvm ->
+            ok = assert_overflow(fun() -> ets:update_counter(T, key, 1) end),
+            ok = assert_overflow(fun() -> ets:update_counter(T, key, {3, -1}) end),
+            ok = assert_overflow(fun() -> ets:update_counter(T, key, [{2, 1}]) end),
+            [{key, Max, Min}] = ets:lookup(T, key),
+            Min = -Max - 1;
+        _ ->
+            Big = Max + 1,
+            Big = ets:update_counter(T, key, 1)
+    end,
+    % the threshold applies before the range check
+    0 = ets:update_counter(T, key, {2, Max, Max, 0}),
+    ok.
+
+assert_overflow(Fun) ->
+    try
+        Fun(),
+        no_throw
+    catch
+        error:overflow -> ok
+    end.
 
 test_take() ->
     % Set
