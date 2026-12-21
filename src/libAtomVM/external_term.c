@@ -950,6 +950,9 @@ static term parse_simple_term(const uint8_t *external_term_buf, size_t *eterm_si
             if (UNLIKELY(!unicode_is_valid_utf8_buf((const uint8_t *) atom_chars, atom_len))) {
                 return term_invalid_term();
             }
+            if (UNLIKELY(unicode_buf_utf8_len(atom_chars, atom_len) > 255)) {
+                return term_invalid_term();
+            }
 
             term atom_term = globalcontext_insert_atom_maybe_copy(glb, atom_chars, atom_len, copy);
             *eterm_size = ATOM_EXT_BASE_SIZE + atom_len;

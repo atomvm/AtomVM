@@ -157,6 +157,7 @@ start() ->
     ok = test_mutate_encodings(),
     ok = test_atom_decoding(),
     ok = test_atom_decoding_checks(),
+    ok = test_atom_utf8_ext_length_limit(),
     ok = test_encode_pid(),
     ok = test_encode_reference(),
     ok = test_encode_port(),
@@ -482,6 +483,22 @@ test_atom_decoding_checks() ->
     ok = expect_badarg(make_binterm_fun(invalid_utf8_seq_2)),
     ok = expect_badarg(make_binterm_fun(invalid_utf8_seq_3)),
     ok.
+
+test_atom_utf8_ext_length_limit() ->
+    % the ATOM_UTF8_EXT length is in bytes, atoms are limited to 255 characters
+    Max = binary_to_term(atom_utf8_ext(binary:copy(<<"a">>, 255))),
+    255 = length(atom_to_list(Max)),
+    MaxUnicode = binary_to_term(atom_utf8_ext(binary:copy(<<"é"/utf8>>, 255))),
+    255 = length(atom_to_list(MaxUnicode)),
+    ok = expect_badarg(fun() -> binary_to_term(atom_utf8_ext(binary:copy(<<"a">>, 256))) end),
+    ok = expect_badarg(fun() -> binary_to_term(atom_utf8_ext(binary:copy(<<"a">>, 1024))) end),
+    ok = expect_badarg(fun() ->
+        binary_to_term(atom_utf8_ext(binary:copy(<<"é"/utf8>>, 256)))
+    end),
+    ok.
+
+atom_utf8_ext(Chars) ->
+    <<131, 118, (byte_size(Chars)):16, Chars/binary>>.
 
 test_encode_pid() ->
     Bin = term_to_binary(self()),
