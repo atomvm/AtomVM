@@ -1305,16 +1305,16 @@ float_to_binary(_Float) ->
 %%
 %% When multiple format options are given, the last one wins.
 %%
-%% <em>AtomVM-specific notes:</em> AtomVM uses Grisu3 for `short'
-%% formatting instead of Ryu (used by Erlang/OTP).  Grisu3 produces
-%% the shortest output for most values, but for a small fraction
-%% (~0.5%) it falls back to a longer 17-digit representation.  The
-%% output is always correct for round-trip, just not always the
-%% shortest possible.
-%%
-%% Example: `float_to_binary(1.0e23, [short])' returns
-%% `<<"1.0e23">>' on Erlang/OTP but
-%% `<<"9.9999999999999992e22">>' on AtomVM.
+%% <em>AtomVM-specific notes:</em> On 64-bit float builds, AtomVM uses the
+%% `uscale' algorithm for `short' formatting, producing exact shortest
+%% roundtrip output matching Erlang/OTP (using either a ~10.7 KB lookup
+%% table and fast paths by default on generic UNIX when
+%% `AVM_FLOAT_SHORT_FAST=ON', or a 416-byte factorized table and compact
+%% code path when `AVM_FLOAT_SHORT_FAST=OFF').  When built with
+%% `AVM_FLOAT_USE_LIBC=ON' (requires libc floating-point
+%% `%g'/`%e' formatting support), `short' falls back to `snprintf' with
+%% `%.17g'/`%.16e', which still round-trips cleanly but may produce longer
+%% output than Erlang/OTP.
 %%
 %% When built with 32-bit floats (`AVM_USE_32BIT_FLOAT'), `short'
 %% uses a best-effort algorithm and the output may also be longer

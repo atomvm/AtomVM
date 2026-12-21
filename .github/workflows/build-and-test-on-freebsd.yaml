@@ -136,6 +136,13 @@ jobs:
         cd build
         ./tests/test-enif
 
+    - name: "Test: test-float_utils"
+      shell: freebsd {0}
+      run: |
+        cd $GITHUB_WORKSPACE;
+        cd build
+        ./tests/test-float_utils
+
     - name: "Test: test-heap"
       shell: freebsd {0}
       run: |

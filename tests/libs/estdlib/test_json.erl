@@ -399,12 +399,7 @@ test_encode_basic() ->
     <<"9007199254740993">> = to_bin(json:encode(9007199254740993)),
 
     <<"1.0">> = to_bin(json:encode(1.0)),
-    case is_single_precision() of
-        true ->
-            <<"3.1400001">> = to_bin(json:encode(3.14));
-        false ->
-            <<"3.14">> = to_bin(json:encode(3.14))
-    end,
+    3.14 = json:decode(to_bin(json:encode(3.14))),
     <<"-2.5">> = to_bin(json:encode(-2.5)),
     <<"-0.0">> = to_bin(json:encode(-0.0)),
 
