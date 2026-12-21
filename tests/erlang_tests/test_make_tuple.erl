@@ -28,7 +28,17 @@ start() ->
     % There are 35 terms available on heap.
     R = ?MODULE:g(34, ?MODULE:f(2)),
     {R} = ?MODULE:g(1, R),
+    ok = expect_badarg(fun() -> ?MODULE:f(16#4000000) end),
+    ok = expect_badarg(fun() -> ?MODULE:f(16#FFFFFFFF) end),
+    ok = expect_badarg(fun() -> ?MODULE:f(16#100000000) end),
     0.
+
+expect_badarg(Fun) ->
+    try Fun() of
+        Result -> {unexpected, Result}
+    catch
+        error:badarg -> ok
+    end.
 
 f(N) ->
     erlang:make_tuple(N, hello).
