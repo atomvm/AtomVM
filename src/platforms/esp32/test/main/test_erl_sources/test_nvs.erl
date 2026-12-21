@@ -33,7 +33,13 @@ start() ->
     % or the free heap shrinks with every read.
     Before = read_missing(?READS),
     After = read_missing(?READS),
+    ok = esp:nvs_put_binary(?NAMESPACE, survivor, <<"keep">>),
+    ok = esp:nvs_erase_key(?NAMESPACE, present),
+    undefined = esp:nvs_get_binary(?NAMESPACE, present),
+    ok = esp:nvs_erase_key(?NAMESPACE, present),
+    <<"keep">> = esp:nvs_get_binary(?NAMESPACE, survivor),
     ok = esp:nvs_erase_all(?NAMESPACE),
+    undefined = esp:nvs_get_binary(?NAMESPACE, survivor),
     case Before - After of
         Lost when Lost < 4096 -> ok;
         Lost -> {leaked, Lost}
