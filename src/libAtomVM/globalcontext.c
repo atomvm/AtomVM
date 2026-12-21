@@ -372,29 +372,6 @@ Context *globalcontext_get_process_lock(GlobalContext *glb, int32_t process_id)
     return NULL;
 }
 
-#if !defined(AVM_NO_SMP) && defined(AVM_TASK_DRIVER_ENABLED)
-static bool globalcontext_get_process_trylock(GlobalContext *glb, int32_t process_id, Context **output)
-{
-    struct ListHead *item;
-    Context *p = NULL;
-
-    struct ListHead *processes_table_list = synclist_tryrdlock(&glb->processes_table);
-    if (processes_table_list == NULL) {
-        return false;
-    }
-    LIST_FOR_EACH (item, processes_table_list) {
-        p = GET_LIST_ENTRY(item, Context, processes_table_head);
-
-        if (p->process_id == process_id) {
-            *output = p;
-            break;
-        }
-    }
-
-    return true;
-}
-#endif
-
 void globalcontext_get_process_unlock(GlobalContext *glb, Context *c)
 {
     if (c) {
@@ -453,68 +430,36 @@ void globalcontext_send_message_nolock(GlobalContext *glb, int32_t process_id, t
 }
 
 #ifdef AVM_TASK_DRIVER_ENABLED
-static inline enum SendMessageResult globalcontext_send_message_from_task_common(GlobalContext *glb, int32_t process_id, MailboxMessage *message, enum MessageType type, term t)
+static void globalcontext_queue_message_from_task(GlobalContext *glb, int32_t process_id, MailboxMessage *message)
 {
-    enum SendMessageResult result = SEND_MESSAGE_PROCESS_NOT_FOUND;
-    bool postponed = false;
-#ifndef AVM_NO_SMP
-    Context *p = NULL;
-    if (globalcontext_get_process_trylock(glb, process_id, &p)) {
-        if (p) {
-            if (message == NULL) {
-                message = mailbox_message_create_from_term(type, t);
-            }
-            // Ensure we can acquire the spinlock
-            if (smp_spinlock_trylock(&glb->processes_spinlock)) {
-                // We can send the message.
-                mailbox_enqueue_message(p, message);
-                scheduler_signal_message_from_task(p);
-                smp_spinlock_unlock(&glb->processes_spinlock);
-            } else {
-                postponed = true;
-            }
-            globalcontext_get_process_unlock(glb, p);
-            result = SEND_MESSAGE_OK;
-        }
-    } else {
-        postponed = true;
+    // Always go through the global queue, even if the process could be reached
+    // right now: a message enqueued directly would overtake those the same task
+    // sent before it and that are still in the queue.
+    struct MessageQueueItem *queued_item = malloc(sizeof(struct MessageQueueItem));
+    if (IS_NULL_PTR(queued_item)) {
+        fprintf(stderr, "Failed to allocate memory: %s:%i.\n", __FILE__, __LINE__);
+        AVM_ABORT();
     }
-#else
-    // Without SMP, we have no lock, so we must always enqueue.
-    postponed = true;
-#endif
-    if (postponed) {
-        if (message == NULL) {
-            message = mailbox_message_create_from_term(type, t);
-        }
-        struct MessageQueueItem *queued_item = malloc(sizeof(struct MessageQueueItem));
-        if (IS_NULL_PTR(queued_item)) {
-            fprintf(stderr, "Failed to allocate memory: %s:%i.\n", __FILE__, __LINE__);
-            AVM_ABORT();
-        }
-        queued_item->message = message;
-        queued_item->process_id = process_id;
+    queued_item->message = message;
+    queued_item->process_id = process_id;
 
-        struct MessageQueueItem *current_first = NULL;
-        do {
-            queued_item->next = current_first;
-        } while (!ATOMIC_COMPARE_EXCHANGE_WEAK_PTR(&glb->message_queue, &current_first, queued_item));
-        // Make sure the scheduler is busy
-        sys_signal(glb);
-
-        result = SEND_MESSAGE_OK;
-    }
-    return result;
+    struct MessageQueueItem *current_first = NULL;
+    do {
+        queued_item->next = current_first;
+    } while (!ATOMIC_COMPARE_EXCHANGE_WEAK_PTR(&glb->message_queue, &current_first, queued_item));
+    // Make sure the scheduler is busy
+    sys_signal(glb);
 }
 
 enum SendMessageResult globalcontext_post_message_from_task(GlobalContext *glb, int32_t process_id, Message *message)
 {
-    return globalcontext_send_message_from_task_common(glb, process_id, &message->base, NormalMessage, term_nil());
+    globalcontext_queue_message_from_task(glb, process_id, &message->base);
+    return SEND_MESSAGE_OK;
 }
 
 void globalcontext_send_message_from_task(GlobalContext *glb, int32_t process_id, enum MessageType type, term t)
 {
-    globalcontext_send_message_from_task_common(glb, process_id, NULL, type, t);
+    globalcontext_queue_message_from_task(glb, process_id, mailbox_message_create_from_term(type, t));
 }
 
 static inline void globalcontext_process_message_queue(GlobalContext *glb)

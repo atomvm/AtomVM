@@ -306,9 +306,9 @@ enum SendMessageResult globalcontext_post_message(GlobalContext *glb, int32_t pr
 #ifdef AVM_TASK_DRIVER_ENABLED
 /**
  * @brief Send a message to a process identified by its id. This variant is to
- * be used from task drivers. It tries to acquire the necessary locks and if it
- * fails, it enqueues the message which will be delivered on the next scheduler
- * context switch.
+ * be used from task drivers. It enqueues the message, which will be delivered on
+ * the next scheduler context switch. Messages sent by a task are delivered in
+ * the order they were sent.
  *
  * @details Safely send a message to the process, doing nothing if the process
  * cannot be found.
