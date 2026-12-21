@@ -393,7 +393,8 @@ ets_result_t ets_update_counter_maybe_gc(
         }
 
         avm_int_t new_value;
-        if (BUILTIN_ADD_OVERFLOW_INT(term_to_int(value), term_to_int(op), &new_value)) {
+        if (BUILTIN_ADD_OVERFLOW_INT(term_to_int(value), term_to_int(op), &new_value)
+            || new_value < MIN_NOT_BOXED_INT || new_value > MAX_NOT_BOXED_INT) {
             result = EtsOverflow;
             goto cleanup;
         }
@@ -990,6 +991,10 @@ static ets_result_t apply_op(term tuple, term op, avm_int_t *ret, size_t key_ind
         if ((delta >= 0 && new_value > thresh) || (delta < 0 && new_value < thresh)) {
             new_value = setval;
         }
+    }
+
+    if (UNLIKELY(new_value < MIN_NOT_BOXED_INT || new_value > MAX_NOT_BOXED_INT)) {
+        return EtsOverflow;
     }
 
     term_put_tuple_element(tuple, index, term_from_int(new_value));
