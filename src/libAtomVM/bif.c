@@ -450,7 +450,7 @@ term bif_erlang_element_2(Context *ctx, uint32_t fail_label, term arg1, term arg
     VALIDATE_VALUE_BIF(fail_label, arg2, term_is_tuple);
 
     // indexes are 1 based
-    int elem_index = term_to_int32(arg1) - 1;
+    avm_int_t elem_index = term_to_int(arg1) - 1;
     if (LIKELY((elem_index >= 0) && (elem_index < term_get_tuple_arity(arg2)))) {
         return term_get_tuple_element(arg2, elem_index);
     } else {
