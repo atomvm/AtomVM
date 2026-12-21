@@ -252,6 +252,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a tuple with the wrong arity or wrote past the allocated heap. It now raises `badarg`
 - Fixed `binary:copy/2` writing past the end of the new binary when the size of the result
   overflows, and accepting a negative count
+- Fixed `atom_to_binary/2` with latin1 encoding writing past the heap when the atom
+  holds non-ASCII characters
 
 ## [0.7.0-beta.0] - 2026-09-28
 
