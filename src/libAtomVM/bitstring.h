@@ -325,7 +325,7 @@ bool bitstring_insert_bigint(term dst_bin, size_t offset, const intn_digit_t big
  * @return \c true if encoding was successful, \c false if c is not a valid
  * unicode character
  */
-bool bitstring_utf8_encode(uint32_t c, uint8_t *buf, size_t *out_size);
+bool bitstring_utf8_encode(avm_int_t c, uint8_t *buf, size_t *out_size);
 
 /**
  * @brief Encode a character to UTF-16.
@@ -338,7 +338,7 @@ bool bitstring_utf8_encode(uint32_t c, uint8_t *buf, size_t *out_size);
  * @return \c true if encoding was successful, \c false if c is not a valid
  * unicode character
  */
-bool bitstring_utf16_encode(uint32_t c, uint8_t *buf, enum BitstringFlags bs_flags, size_t *out_size);
+bool bitstring_utf16_encode(avm_int_t c, uint8_t *buf, enum BitstringFlags bs_flags, size_t *out_size);
 
 /**
  * @brief Decode a character from UTF-16.
@@ -363,7 +363,7 @@ bool bitstring_utf16_decode(const uint8_t *buf, size_t len, int32_t *c, size_t *
  * @return \c true if encoding was successful, \c false if c is not a valid
  * unicode character
  */
-bool bitstring_utf32_encode(uint32_t c, uint8_t *buf, enum BitstringFlags bs_flags);
+bool bitstring_utf32_encode(avm_int_t c, uint8_t *buf, enum BitstringFlags bs_flags);
 
 /**
  * @brief Decode a character from UTF-32.
@@ -386,7 +386,7 @@ bool bitstring_utf32_decode(const uint8_t *buf, size_t len, int32_t *c, enum Bit
  * @return \c true if encoding was successful, \c false if c is not a valid
  * unicode character
  */
-static inline bool bitstring_utf8_size(uint32_t c, size_t *out_size)
+static inline bool bitstring_utf8_size(avm_int_t c, size_t *out_size)
 {
     return bitstring_utf8_encode(c, NULL, out_size);
 }
@@ -399,7 +399,7 @@ static inline bool bitstring_utf8_size(uint32_t c, size_t *out_size)
  * @return \c true if encoding was successful, \c false if c is not a valid
  * unicode character
  */
-static inline bool bitstring_utf16_size(uint32_t c, size_t *out_size)
+static inline bool bitstring_utf16_size(avm_int_t c, size_t *out_size)
 {
     return bitstring_utf16_encode(c, NULL, BigEndianInteger, out_size);
 }
@@ -414,7 +414,7 @@ static inline bool bitstring_utf16_size(uint32_t c, size_t *out_size)
  * @return \c true if encoding was successful, \c false if c is not a valid
  * unicode character
  */
-bool bitstring_insert_utf8(term dst_bin, size_t offset, uint32_t c, size_t *out_size);
+bool bitstring_insert_utf8(term dst_bin, size_t offset, avm_int_t c, size_t *out_size);
 
 /**
  * @brief Match a character in UTF-8 format
@@ -439,7 +439,7 @@ bool bitstring_match_utf8(term src_bin, size_t offset, uint32_t *c, size_t *out_
  * @return \c true if encoding was successful, \c false if c is not a valid
  * unicode character
  */
-bool bitstring_insert_utf16(term dst_bin, size_t offset, uint32_t c, enum BitstringFlags bs_flags, size_t *out_size);
+bool bitstring_insert_utf16(term dst_bin, size_t offset, avm_int_t c, enum BitstringFlags bs_flags, size_t *out_size);
 
 /**
  * @brief Match a character in UTF-16 format
@@ -464,7 +464,7 @@ bool bitstring_match_utf16(term src_bin, size_t offset, int32_t *c, size_t *out_
  * @return \c true if encoding was successful, \c false if c is not a valid
  * unicode character
  */
-bool bitstring_insert_utf32(term dst_bin, size_t offset, uint32_t c, enum BitstringFlags bs_flags);
+bool bitstring_insert_utf32(term dst_bin, size_t offset, avm_int_t c, enum BitstringFlags bs_flags);
 
 /**
  * @brief Match a character in UTF-32 format
