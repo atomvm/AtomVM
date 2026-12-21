@@ -1025,7 +1025,7 @@ ModuleNativeEntryPoint sys_map_native_code(const uint8_t *code, size_t code_size
         spi_flash_mmap_handle_t ibus_handle;
         if (spi_flash_mmap(phys_page_base, map_size, SPI_FLASH_MMAP_INST, &ibus_ptr, &ibus_handle) != ESP_OK) {
             pthread_mutex_unlock(&s_xtensa_part_mutex);
-            ESP_LOGE(TAG, "spi_flash_mmap(INST) failed for 0x%" PRIx32 " (%" PRIu32 " free pages)",
+            ESP_LOGE(TAG, "spi_flash_mmap(INST) failed for 0x%" PRIx32 " (largest free block: %" PRIu32 " pages)",
                 (uint32_t) addr, (uint32_t) spi_flash_mmap_get_free_pages(SPI_FLASH_MMAP_INST));
             return NULL;
         }
