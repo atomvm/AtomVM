@@ -150,6 +150,7 @@ start() ->
     ),
     ok = test_external_function(),
     ok = test_function(),
+    ok = test_function_of_missing_module(),
 
     {32768, 6} = erlang:binary_to_term(<<131, 98, 0, 0, 128, 0, 127>>, [used]),
     test_catenate_and_split([foo, bar, 128, {foo, bar}, [a, b, c, {d}]]),
@@ -1460,6 +1461,40 @@ decode_with_minimum_heap(Bin) ->
         receive
             {'DOWN', Ref, process, Pid, Reason} -> Reason
         after 10000 -> timeout
+        end,
+    ok.
+
+%% A fun of a module that is not loaded keeps the module name, the arity and
+%% the old index and uniq in the fun itself, instead of a pointer to the module
+test_function_of_missing_module() ->
+    Bin =
+        <<131, 112, 87:32, 0, 0:128, 0:32, 0:32, 119, 24, "test_binary_to_term_none", 97, 7, 97, 9,
+            88, 119, 13, "nonode@nohost", 0:96>>,
+    Fun = binary_to_term(?MODULE:id(Bin)),
+    Other = binary_to_term(?MODULE:id(Bin)),
+    true = is_function(Fun),
+    true = ?MODULE:apply(fun erlang:is_function/2, [Fun, 0]),
+    false = ?MODULE:apply(fun erlang:is_function/2, [Fun, 1]),
+    ok =
+        case ?MODULE:id(Fun) of
+            F when is_function(F, 0) -> ok;
+            _ -> not_arity_0
+        end,
+    {module, test_binary_to_term_none} = erlang:fun_info(Fun, module),
+    {name, []} = erlang:fun_info(Fun, name),
+    {arity, 0} = erlang:fun_info(Fun, arity),
+    "#Fun<test_binary_to_term_none.7.9>" = erlang:fun_to_list(Fun),
+    true = Fun == Other,
+    Local = fun() -> ok end,
+    true = Local < Fun,
+    false = Fun < Local,
+    Bin = term_to_binary(Fun),
+    ok =
+        case erlang:system_info(machine) of
+            "BEAM" ->
+                ok;
+            _ ->
+                expect_badarg(fun() -> spawn_opt(Fun, []) end)
         end,
     ok.
 
