@@ -168,6 +168,7 @@ start() ->
     ok = test_encode_process_ref(),
     ok = test_zero_length_list_ext(),
     ok = test_empty_string_ext(),
+    ok = test_long_byte_list(),
     ok = test_deeply_nested(),
     ok = test_term_to_binary_options(),
     ok = test_map_ext_small_key_order(),
@@ -1382,6 +1383,20 @@ test_empty_string_ext() ->
     {[], [], 1} = binary_to_term(<<131, 104, 3, 107, 0, 0, 107, 0, 0, 97, 1>>),
     [[] | 2] = binary_to_term(<<131, 108, 0, 0, 0, 1, 107, 0, 0, 97, 2>>),
     #{a := []} = binary_to_term(<<131, 116, 0, 0, 0, 1, 119, 1, $a, 107, 0, 0>>),
+    ok.
+
+%% STRING_EXT has a 16 bit length, so a longer list of bytes is encoded as a
+%% LIST_EXT of SMALL_INTEGER_EXT
+test_long_byte_list() ->
+    MaxString = duplicate(65535, 0, []),
+    <<131, 107, 255, 255, 0, _/binary>> = MaxStringBin = erlang:term_to_binary(MaxString),
+    65539 = byte_size(MaxStringBin),
+    MaxString = binary_to_term(MaxStringBin),
+    LongList = [1 | MaxString],
+    <<131, 108, 0, 1, 0, 0, 97, 1, 97, 0, _/binary>> =
+        LongListBin = erlang:term_to_binary(LongList),
+    131079 = byte_size(LongListBin),
+    LongList = binary_to_term(LongListBin),
     ok.
 
 %% Regression test for C-stack exhaustion: encoding and decoding used unbounded

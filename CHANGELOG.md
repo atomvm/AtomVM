@@ -213,6 +213,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{error, {write, Reason}}`; commit failures return `{error, {flush, Reason}}`.
 - Fixed `code:load_binary/3` crashing the VM when given a binary that is not a BEAM file, such as
   the gzip-compressed output of `beam_lib:strip/1`: it now returns `{error, badfile}`
+- Fixed `term_to_binary/1,2` truncating the length of a list of more than 65535 bytes,
+  which is now encoded as `LIST_EXT` like OTP does
 
 ## [0.7.0-beta.0] - 2026-09-28
 

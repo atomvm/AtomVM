@@ -241,6 +241,21 @@ static void write_bytes(uint8_t *buf, avm_uint64_t val)
     }
 }
 
+// STRING_EXT stores the length in 16 bits, so longer lists of bytes have to
+// be encoded as LIST_EXT
+static bool is_string_ext_list(term t)
+{
+    size_t len = 0;
+    while (term_is_nonempty_list(t)) {
+        if (!term_is_uint8(term_get_list_head(t)) || len == UINT16_MAX) {
+            return false;
+        }
+        len++;
+        t = term_get_list_tail(t);
+    }
+    return term_is_nil(t);
+}
+
 static size_t serialize_simple_term(uint8_t *buf, term t, GlobalContext *glb)
 {
     if (term_is_uint8(t)) {
@@ -326,7 +341,7 @@ static size_t serialize_simple_term(uint8_t *buf, term t, GlobalContext *glb)
         }
         return 1;
 
-    } else if (term_is_string(t)) {
+    } else if (is_string_ext_list(t)) {
         if (!IS_NULL_PTR(buf)) {
             buf[0] = STRING_EXT;
         }
@@ -619,7 +634,7 @@ static size_t serialize_term(uint8_t *buf, term t, GlobalContext *glb)
                 serialize_push(&temp_stack, term_get_map_value(cur, i - 1));
                 serialize_push(&temp_stack, term_get_map_key(cur, i - 1));
             }
-        } else if (term_is_nonempty_list(cur) && !term_is_string(cur)) {
+        } else if (term_is_nonempty_list(cur) && !is_string_ext_list(cur)) {
             // Count elements and write the LIST_EXT header, then resume the cells
             // in order through a continuation.
             size_t len = 0;
