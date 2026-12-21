@@ -354,6 +354,27 @@ static int s_xtensa_part_count = 0;
 // Protects s_xtensa_part_mappings and s_xtensa_part_count. Reachable from
 // any scheduler thread via sys_open_avm_from_file / sys_map_native_code.
 static pthread_mutex_t s_xtensa_part_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+// spi_flash_mmap does not map a range that is already mapped: it returns a
+// pointer into the existing mapping and a handle that unmaps nothing.
+// Return the mapping that an instruction bus range belongs to, or NULL if it
+// is a new mapping. This matters on ESP32 only, where mappings are released.
+// The caller must hold s_xtensa_part_mutex.
+static struct xtensa_part_mapping *xtensa_part_find_ibus_mapping(uintptr_t ibus_addr, size_t size)
+{
+#if defined(CONFIG_IDF_TARGET_ESP32)
+    for (int i = 0; i < s_xtensa_part_count; i++) {
+        struct xtensa_part_mapping *mapping = &s_xtensa_part_mappings[i];
+        if (ibus_addr >= mapping->ibus_base && ibus_addr + size <= mapping->ibus_base + mapping->size) {
+            return mapping;
+        }
+    }
+#else
+    UNUSED(ibus_addr);
+    UNUSED(size);
+#endif
+    return NULL;
+}
 #endif
 
 const void *esp32_sys_mmap_partition(const char *partition_name, spi_flash_mmap_handle_t *handle, int *size)
@@ -389,17 +410,23 @@ const void *esp32_sys_mmap_partition(const char *partition_name, spi_flash_mmap_
     {
         const void *ibus_ptr;
         spi_flash_mmap_handle_t ibus_handle;
+        // The lock is held until the mapping is settled, see sys_map_native_code.
+        pthread_mutex_lock(&s_xtensa_part_mutex);
         if (esp_partition_mmap(partition, 0, partition->size, SPI_FLASH_MMAP_INST,
                 &ibus_ptr, &ibus_handle) == ESP_OK) {
-            pthread_mutex_lock(&s_xtensa_part_mutex);
             struct xtensa_part_mapping *new_mappings = realloc(s_xtensa_part_mappings,
                 (s_xtensa_part_count + 1) * sizeof(struct xtensa_part_mapping));
             if (IS_NULL_PTR(new_mappings)) {
-                pthread_mutex_unlock(&s_xtensa_part_mutex);
                 spi_flash_munmap(ibus_handle);
                 ESP_LOGW(TAG, "Failed to allocate IBUS mapping entry for %s", partition_name);
             } else {
                 s_xtensa_part_mappings = new_mappings;
+                // If the partition lies within a mapping installed on demand,
+                // that mapping must be kept for the VM lifetime as well.
+                struct xtensa_part_mapping *existing = xtensa_part_find_ibus_mapping((uintptr_t) ibus_ptr, partition->size);
+                if (existing) {
+                    existing->on_demand = false;
+                }
                 s_xtensa_part_mappings[s_xtensa_part_count].dbus_base = (uintptr_t) mapped_memory;
                 s_xtensa_part_mappings[s_xtensa_part_count].ibus_base = (uintptr_t) ibus_ptr;
                 s_xtensa_part_mappings[s_xtensa_part_count].size = partition->size;
@@ -407,11 +434,11 @@ const void *esp32_sys_mmap_partition(const char *partition_name, spi_flash_mmap_
                 s_xtensa_part_mappings[s_xtensa_part_count].on_demand = false;
                 s_xtensa_part_mappings[s_xtensa_part_count].module_count = 0;
                 s_xtensa_part_count++;
-                pthread_mutex_unlock(&s_xtensa_part_mutex);
             }
         } else {
             ESP_LOGW(TAG, "Failed to map partition %s for instruction access", partition_name);
         }
+        pthread_mutex_unlock(&s_xtensa_part_mutex);
     }
 #endif // AVM_NO_JIT
 #endif // CONFIG_IDF_TARGET_ARCH_RISCV
@@ -1002,11 +1029,25 @@ ModuleNativeEntryPoint sys_map_native_code(const uint8_t *code, size_t code_size
                 (uint32_t) addr, (uint32_t) spi_flash_mmap_get_free_pages(SPI_FLASH_MMAP_INST));
             return NULL;
         }
+        // The lookup above goes by data address, so it misses pages that were
+        // mapped for a module loaded through another data mapping of the same
+        // flash: this module is then one more user of that mapping.
+        uintptr_t ibus_addr = (uintptr_t) ibus_ptr + offset_in_page;
+        struct xtensa_part_mapping *existing = xtensa_part_find_ibus_mapping(ibus_addr, code_size);
+        if (existing) {
+            if (existing->on_demand) {
+                existing->module_count++;
+            }
+            // This only frees the handle: the pages stay mapped.
+            spi_flash_munmap(ibus_handle);
+            pthread_mutex_unlock(&s_xtensa_part_mutex);
+            return (ModuleNativeEntryPoint) ibus_addr;
+        }
         struct xtensa_part_mapping *new_mappings = realloc(s_xtensa_part_mappings,
             (s_xtensa_part_count + 1) * sizeof(struct xtensa_part_mapping));
         if (IS_NULL_PTR(new_mappings)) {
-            pthread_mutex_unlock(&s_xtensa_part_mutex);
             spi_flash_munmap(ibus_handle);
+            pthread_mutex_unlock(&s_xtensa_part_mutex);
             ESP_LOGE(TAG, "Failed to alloc IBUS mapping for embedded native code");
             return NULL;
         }
@@ -1019,7 +1060,7 @@ ModuleNativeEntryPoint sys_map_native_code(const uint8_t *code, size_t code_size
         s_xtensa_part_mappings[s_xtensa_part_count].on_demand = true;
         s_xtensa_part_mappings[s_xtensa_part_count].module_count = 1;
         s_xtensa_part_count++;
-        addr = (uintptr_t) ibus_ptr + offset_in_page;
+        addr = ibus_addr;
     }
     pthread_mutex_unlock(&s_xtensa_part_mutex);
 #endif
