@@ -242,6 +242,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lack of memory
 - Fixed a use-after-free of the exception reason when the heap shrink fails while building a raw
   stacktrace
+- Fixed `erlang:delete_element/2` accepting an index one past the end of the tuple: it
+  returned a truncated tuple, and for the empty tuple built a corrupt term. It now raises
+  `badarg`, as Erlang/OTP does
 
 ## [0.7.0-beta.0] - 2026-09-28
 

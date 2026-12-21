@@ -2388,7 +2388,7 @@ static term nif_erlang_delete_element_2(Context *ctx, int argc, term argv[])
 
     int old_tuple_size = term_get_tuple_arity(argv[1]);
 
-    if (UNLIKELY((delete_index > old_tuple_size) || (delete_index < 0))) {
+    if (UNLIKELY((delete_index >= old_tuple_size) || (delete_index < 0))) {
         RAISE_ERROR(BADARG_ATOM);
     }
 
