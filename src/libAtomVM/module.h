@@ -361,6 +361,16 @@ static inline uint32_t module_get_fun_freeze(const Module *this_module, int fun_
     return n_freeze;
 }
 
+static inline uint32_t module_get_funs_count(const Module *this_module)
+{
+    // a module without funs has no FunT chunk
+    if (IS_NULL_PTR(this_module->fun_table)) {
+        return 0;
+    }
+    const uint8_t *table_data = (const uint8_t *) this_module->fun_table;
+    return READ_32_UNALIGNED(table_data + 8);
+}
+
 static inline void module_get_fun_arity_old_index_uniq(const Module *this_module, int fun_index, uint32_t *arity, uint32_t *index, uint32_t *uniq)
 {
     const uint8_t *table_data = (const uint8_t *) this_module->fun_table;
