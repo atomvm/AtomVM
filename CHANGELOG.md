@@ -213,6 +213,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{error, {write, Reason}}`; commit failures return `{error, {flush, Reason}}`.
 - Fixed `code:load_binary/3` crashing the VM when given a binary that is not a BEAM file, such as
   the gzip-compressed output of `beam_lib:strip/1`: it now returns `{error, badfile}`
+- Fixed `gen_tcp:recv/2,3` with the inet backend on generic_unix aborting the VM on a negative
+  length: it now returns `{error, badarg}`, as does `gen_udp:recv/2,3`
 
 ## [0.7.0-beta.0] - 2026-09-28
 
