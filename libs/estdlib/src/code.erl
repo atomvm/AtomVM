@@ -75,15 +75,16 @@ load_abs(_Filename) ->
 %% @param   Module      name of the module to load
 %% @param   Filename    path to the beam (unused)
 %% @param   Binary      binary of the module to load
-%% @returns A tuple with the name of the module
+%% @returns A tuple with the name of the module, `{error, badfile}' if
+%% `Binary' is not a BEAM file, or `error' if the module cannot be registered
 %% @doc     Load a module from a binary.
-%% Error return result type is different from Erlang/OTP.
-%% Also unlike Erlang/OTP, no check is performed to verify that `Module'
-%% matches the name of the loaded module.
+%% Unlike Erlang/OTP, `error' is returned if the module cannot be registered,
+%% and no check is performed to verify that `Module' matches the name of the
+%% loaded module.
 %% @end
 %%-----------------------------------------------------------------------------
 -spec load_binary(Module :: module(), Filename :: string(), Binary :: binary()) ->
-    error | {module, module()}.
+    error | {error, badfile} | {module, module()}.
 load_binary(_Module, _Filename, _Binary) ->
     erlang:nif_error(undefined).
 
