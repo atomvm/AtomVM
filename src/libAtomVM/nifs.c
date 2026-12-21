@@ -3821,12 +3821,15 @@ static term nif_binary_copy(Context *ctx, int argc, term argv[])
 
     if (argc == 2) {
         term count_term = argv[1];
-        VALIDATE_VALUE(count_term, term_is_integer);
+        VALIDATE_VALUE(count_term, term_is_non_neg_int);
         count = term_to_int(count_term);
     }
 
     size_t size = term_binary_size(bin_term);
-    size_t dest_size = size * count;
+    size_t dest_size;
+    if (UNLIKELY(__builtin_mul_overflow(size, count, &dest_size) || dest_size > TERM_MAX_BINARY_SIZE)) {
+        RAISE_ERROR(SYSTEM_LIMIT_ATOM);
+    }
 
     size_t alloc_heap_size = term_binary_heap_size(dest_size);
     if (UNLIKELY(memory_ensure_free_with_roots(ctx, alloc_heap_size, 1, &bin_term, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
@@ -3834,6 +3837,9 @@ static term nif_binary_copy(Context *ctx, int argc, term argv[])
     }
 
     term result = term_create_uninitialized_binary(dest_size, &ctx->heap, ctx->global);
+    if (UNLIKELY(term_is_invalid_term(result))) {
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+    }
     uint8_t *dest = (uint8_t *) term_binary_data(result);
     const void *src = (const void *) term_binary_data(bin_term);
     for (size_t i = 0; i < count; i++) {
