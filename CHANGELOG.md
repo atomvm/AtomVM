@@ -216,6 +216,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `erlang:binary_to_integer/1,2` and `erlang:list_to_integer/1,2` accepting a lone
   `-` or `+`: in base 10 it read past the end of the input, and in other bases it returned
   `0`. They now raise `badarg`, as Erlang/OTP does
+- Fixed `erlang:list_to_integer/1,2` ignoring everything after a `0` in the list:
+  `list_to_integer([$1, 0, $2])` returned `1` instead of raising `badarg`
 
 ## [0.7.0-beta.0] - 2026-09-28
 

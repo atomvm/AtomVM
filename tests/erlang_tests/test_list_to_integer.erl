@@ -32,7 +32,10 @@ start() ->
         safe_list_to_integer("") - 5 +
         safe_list_to_integer("0a", 16) - 10 +
         safe_list_to_integer("-0a", 16) + 10 +
-        safe_list_to_integer("1010", 2) - 10.
+        safe_list_to_integer("1010", 2) - 10 +
+        safe_list_to_integer([$1, 0, $2]) - 5 +
+        safe_list_to_integer([$1, 0]) - 5 +
+        safe_list_to_integer([$1, 0, $2], 16) - 5.
 
 append_0(L) ->
     L ++ "0".
