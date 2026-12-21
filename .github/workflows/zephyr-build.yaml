@@ -331,9 +331,6 @@ jobs:
 
       - name: Run Zephyr simulator tests
         working-directory: ./
-        env:
-          ASAN_OPTIONS: detect_leaks=0
-          LSAN_OPTIONS: exitcode=0
         run: |
           west twister -T src/platforms/zephyr/tests -p qemu_x86_64 -p native_sim/native/64 --inline-logs -W
 
