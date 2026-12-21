@@ -26,7 +26,19 @@
 #include <trace.h>
 
 #include <zephyr/kernel.h>
+#if defined(CONFIG_MMU)
+#include <zephyr/kernel/mm.h>
+#include <zephyr/sys/util.h>
+#endif
+#if defined(CONFIG_SOC_FAMILY_ESPRESSIF_ESP32)
+#include <soc/soc.h>
+#include <spi_flash_mmap.h>
+#if SOC_DROM_LOW != SOC_IROM_LOW
+#define AVM_ZEPHYR_ESP32_INSTRUCTION_MAPPING 1
+#endif
+#endif
 #include <stdlib.h>
+#include <string.h>
 #include "zephyros_sys.h"
 #include "avm_log.h"
 #include "platform_atomic.h"
@@ -832,5 +844,188 @@ mbedtls_ctr_drbg_context *sys_mbedtls_get_ctr_drbg_context_lock(GlobalContext *g
 void sys_mbedtls_ctr_drbg_context_unlock(GlobalContext *global)
 {
     UNUSED(global);
+}
+#endif
+
+#ifndef AVM_NO_JIT
+#if defined(CONFIG_MMU)
+struct NativeCodeMappingHeader
+{
+    size_t mapping_size;
+};
+#elif defined(AVM_ZEPHYR_ESP32_INSTRUCTION_MAPPING)
+struct ESP32NativeCodeMapping
+{
+    struct ESP32NativeCodeMapping *next;
+    size_t phys_start;
+    uintptr_t vaddr_start;
+    size_t size;
+    spi_flash_mmap_handle_t handle;
+    unsigned int refcount;
+};
+
+static K_MUTEX_DEFINE(esp32_native_code_lock);
+static struct ESP32NativeCodeMapping *esp32_native_code_mappings;
+
+static ModuleNativeEntryPoint esp32_map_native_code(const uint8_t *code, size_t code_size)
+{
+    uintptr_t addr = (uintptr_t) code;
+    if (addr < SOC_DROM_LOW || addr >= SOC_DROM_HIGH) {
+        // Already in executable RAM or instruction memory.
+        return (ModuleNativeEntryPoint) code;
+    }
+    if (code_size == 0) {
+        return NULL;
+    }
+
+    size_t phys_addr = spi_flash_cache2phys(code);
+    if (phys_addr == SPI_FLASH_CACHE2PHYS_FAIL) {
+        AVM_LOGE(TAG, "Unable to translate native code address %p to flash", (const void *) code);
+        return NULL;
+    }
+
+    size_t page_size = SPI_FLASH_MMU_PAGE_SIZE;
+    size_t phys_start = phys_addr & ~(page_size - 1);
+    size_t phys_end = (phys_addr + code_size + page_size - 1) & ~(page_size - 1);
+    size_t map_size = phys_end - phys_start;
+
+    k_mutex_lock(&esp32_native_code_lock, K_FOREVER);
+    for (struct ESP32NativeCodeMapping *mapping = esp32_native_code_mappings; mapping != NULL; mapping = mapping->next) {
+        if (mapping->phys_start <= phys_start && mapping->phys_start + mapping->size >= phys_end) {
+            mapping->refcount++;
+            uintptr_t vaddr = mapping->vaddr_start + (phys_addr - mapping->phys_start);
+            k_mutex_unlock(&esp32_native_code_lock);
+            return (ModuleNativeEntryPoint) vaddr;
+        }
+    }
+
+    const void *mapped = NULL;
+    spi_flash_mmap_handle_t handle = 0;
+    esp_err_t mmap_result = spi_flash_mmap(phys_start, map_size, SPI_FLASH_MMAP_INST, &mapped, &handle);
+    if (mmap_result != ESP_OK || mapped == NULL) {
+        k_mutex_unlock(&esp32_native_code_lock);
+        AVM_LOGE(TAG, "Unable to map native code flash offset 0x%zx (%zu bytes): %d", phys_start, map_size, mmap_result);
+        return NULL;
+    }
+
+    struct ESP32NativeCodeMapping *mapping = malloc(sizeof(*mapping));
+    if (mapping == NULL) {
+        k_mutex_unlock(&esp32_native_code_lock);
+        spi_flash_munmap(handle);
+        AVM_LOGE(TAG, "Unable to allocate native code mapping record");
+        return NULL;
+    }
+    mapping->next = esp32_native_code_mappings;
+    mapping->phys_start = phys_start;
+    mapping->vaddr_start = (uintptr_t) mapped;
+    mapping->size = map_size;
+    mapping->handle = handle;
+    mapping->refcount = 1;
+    esp32_native_code_mappings = mapping;
+    k_mutex_unlock(&esp32_native_code_lock);
+
+    return (ModuleNativeEntryPoint) (mapping->vaddr_start + (phys_addr - phys_start));
+}
+
+static void esp32_release_native_code(ModuleNativeEntryPoint entry_point)
+{
+    uintptr_t addr = (uintptr_t) entry_point;
+    k_mutex_lock(&esp32_native_code_lock, K_FOREVER);
+    struct ESP32NativeCodeMapping **prev = &esp32_native_code_mappings;
+    while (*prev != NULL) {
+        struct ESP32NativeCodeMapping *mapping = *prev;
+        if (addr >= mapping->vaddr_start && addr < mapping->vaddr_start + mapping->size) {
+            if (--mapping->refcount == 0) {
+                *prev = mapping->next;
+                spi_flash_mmap_handle_t handle = mapping->handle;
+                free(mapping);
+                k_mutex_unlock(&esp32_native_code_lock);
+                spi_flash_munmap(handle);
+                return;
+            }
+            k_mutex_unlock(&esp32_native_code_lock);
+            return;
+        }
+        prev = &mapping->next;
+    }
+    k_mutex_unlock(&esp32_native_code_lock);
+}
+#endif
+
+ModuleNativeEntryPoint sys_map_native_code(const uint8_t *code, size_t code_size)
+{
+#if defined(CONFIG_MMU)
+    // The pack is not executable on MMU targets, so map a copy with execute permission.
+    size_t mapping_size = ROUND_UP(sizeof(struct NativeCodeMappingHeader) + code_size, CONFIG_MMU_PAGE_SIZE);
+    struct NativeCodeMappingHeader *header = k_mem_map(mapping_size, K_MEM_PERM_RW | K_MEM_PERM_EXEC);
+    if (header == NULL) {
+        AVM_LOGE(TAG, "Failed to map executable memory for native code (%zu bytes)", mapping_size);
+        return NULL;
+    }
+    header->mapping_size = mapping_size;
+    uint8_t *mapped_code = (uint8_t *) (header + 1);
+    memcpy(mapped_code, code, code_size);
+#if defined(__riscv)
+    __asm__ volatile("fence.i" ::: "memory");
+#else
+    __builtin___clear_cache((char *) mapped_code, (char *) mapped_code + code_size);
+#endif
+    return (ModuleNativeEntryPoint) mapped_code;
+#elif defined(AVM_ZEPHYR_ESP32_INSTRUCTION_MAPPING)
+    return esp32_map_native_code(code, code_size);
+#else
+    // Precompiled (AOT) native code is executed in place from the AVM pack.
+    UNUSED(code_size);
+#if defined(__riscv)
+    // The pack may have been copied to RAM after boot: make the instruction fetch see it
+    __asm__ volatile("fence.i" ::: "memory");
+#endif
+#if defined(__arm__) && defined(__thumb__)
+    // Thumb entry points need the low bit set to select Thumb state.
+    return (ModuleNativeEntryPoint) ((uintptr_t) code | 1);
+#else
+    return (ModuleNativeEntryPoint) code;
+#endif
+#endif
+}
+
+void sys_release_native_code(ModuleNativeEntryPoint entry_point)
+{
+#if defined(CONFIG_MMU)
+    struct NativeCodeMappingHeader *header = ((struct NativeCodeMappingHeader *) entry_point) - 1;
+    k_mem_unmap(header, header->mapping_size);
+#elif defined(AVM_ZEPHYR_ESP32_INSTRUCTION_MAPPING)
+    esp32_release_native_code(entry_point);
+#else
+    // Native code points into the AVM pack; nothing to free
+    UNUSED(entry_point);
+#endif
+}
+
+bool sys_get_cache_native_code(GlobalContext *global, Module *mod, uint16_t *version, ModuleNativeEntryPoint *entry_point, uint32_t *labels)
+{
+    UNUSED(global);
+    UNUSED(mod);
+    UNUSED(version);
+    UNUSED(entry_point);
+    UNUSED(labels);
+    return false;
+}
+
+void sys_set_cache_native_code(GlobalContext *global, Module *mod, uint16_t version, ModuleNativeEntryPoint entry_point, uint32_t labels)
+{
+    UNUSED(global);
+    UNUSED(mod);
+    UNUSED(version);
+    UNUSED(entry_point);
+    UNUSED(labels);
+}
+
+// No JIT stream on this port: only precompiled code is executed
+ModuleNativeEntryPoint jit_stream_entry_point(Context *ctx, term jit_stream)
+{
+    UNUSED(ctx);
+    UNUSED(jit_stream);
+    return NULL;
 }
 #endif

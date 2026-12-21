@@ -51,6 +51,11 @@ term avm_test_case(const char *test_module)
 
     Module *mod = globalcontext_load_module_from_avm(glb, test_module);
     zassert_not_null(mod, "Failed to load module %s", test_module);
+#if defined(AVM_ZEPHYR_TEST_PRECOMPILED)
+    zassert_not_null(mod->native_code, "Module %s was not loaded from native code", test_module);
+#elif !defined(AVM_NO_JIT)
+    zassert_true(mod->code != NULL || mod->native_code != NULL, "Module %s loaded without BEAM or native code", test_module);
+#endif
 
     globalcontext_insert_module(glb, mod);
 
