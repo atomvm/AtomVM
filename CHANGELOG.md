@@ -217,6 +217,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which is now encoded as `LIST_EXT` like OTP does
 - Fixed `binary_to_term/1` accepting `ATOM_UTF8_EXT` atoms longer than 255 characters,
   which created atoms with a wrong or truncated name
+- Fixed `binary_to_term/1,2` reserving too little heap for a `nonode@nohost` reference
+  that is decoded as an external reference
 
 ## [0.7.0-beta.0] - 2026-09-28
 

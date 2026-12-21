@@ -160,6 +160,7 @@ start() ->
     ok = test_atom_utf8_ext_length_limit(),
     ok = test_encode_pid(),
     ok = test_encode_reference(),
+    ok = test_nonode_reference_heap_size(),
     ok = test_encode_port(),
     ok = test_atom_encoding(),
     ok = test_encode_resource(),
@@ -1414,6 +1415,52 @@ test_long_byte_list() ->
         LongListBin = erlang:term_to_binary(LongList),
     131079 = byte_size(LongListBin),
     LongList = binary_to_term(LongListBin),
+    ok.
+
+%% A nonode@nohost reference with a creation that is not the one of this node
+%% is decoded as an external reference, which is larger than a local one. The
+%% decoding runs in a process with the minimum heap growth, so the heap is
+%% sized exactly for what binary_to_term reserved.
+test_nonode_reference_heap_size() ->
+    ok = decode_with_minimum_heap(
+        <<131, 90, 0, 2, 119, 13, "nonode@nohost", 1:32, 1:32, 2:32>>
+    ),
+    ok = decode_with_minimum_heap(
+        <<131, 90, 0, 3, 119, 13, "nonode@nohost", 1:32, 1:32, 2:32, 3:32>>
+    ),
+    ok = decode_with_minimum_heap(
+        <<131, 90, 0, 4, 119, 13, "nonode@nohost", 1:32, 1:32, 2:32, 3:32, 4:32>>
+    ),
+    ok.
+
+decode_with_minimum_heap(Bin) ->
+    Parent = self(),
+    Opts =
+        case erlang:system_info(machine) of
+            "BEAM" -> [monitor];
+            _ -> [monitor, {atomvm_heap_growth, minimum}]
+        end,
+    {Pid, Ref} = spawn_opt(
+        fun() ->
+            Decoded = binary_to_term(Bin),
+            erlang:garbage_collect(),
+            Parent ! {self(), Decoded}
+        end,
+        Opts
+    ),
+    ok =
+        receive
+            {Pid, Decoded} ->
+                true = is_reference(Decoded),
+                Bin = term_to_binary(Decoded),
+                ok
+        after 10000 -> timeout
+        end,
+    normal =
+        receive
+            {'DOWN', Ref, process, Pid, Reason} -> Reason
+        after 10000 -> timeout
+        end,
     ok.
 
 %% Regression test for C-stack exhaustion: encoding and decoding used unbounded
