@@ -134,47 +134,47 @@ jobs:
         run: |
           west build -b rpi_pico2/rp2350a/hazard3_0 -p=auto .
 
-      - name: Build for litex_vexriscv
+      - name: Build for litex_vexriscv with precompiled native code
         id: build_litex_vexriscv
         continue-on-error: true
         working-directory: ./src/platforms/zephyr
         run: |
-          west build -b litex_vexriscv -p=auto .
+          west build -b litex_vexriscv -p=auto . -- -DAVM_ZEPHYR_PRECOMPILED=ON
 
-      - name: Build Wokwi Test for ESP32
+      - name: Build Wokwi Test for ESP32 with precompiled native code
         id: build_wokwi_esp32
         continue-on-error: true
         working-directory: ./src/platforms/zephyr
         run: |
-          west build -b esp32_devkitc/esp32/procpu -p=auto -d build-esp32-test tests
+          west build -b esp32_devkitc/esp32/procpu -p=auto -d build-esp32-test tests -- -DAVM_ZEPHYR_PRECOMPILED=ON
 
-      - name: Build Wokwi Test for ESP32-C3
+      - name: Build Wokwi Test for ESP32-C3 with precompiled native code
         id: build_wokwi_esp32c3
         continue-on-error: true
         working-directory: ./src/platforms/zephyr
         run: |
-          west build -b esp32c3_devkitm/esp32c3 -p=auto -d build-esp32c3-test tests
+          west build -b esp32c3_devkitm/esp32c3 -p=auto -d build-esp32c3-test tests -- -DAVM_ZEPHYR_PRECOMPILED=ON
 
-      - name: Build Wokwi Test for ESP32-S3
+      - name: Build Wokwi Test for ESP32-S3 with precompiled native code
         id: build_wokwi_esp32s3
         continue-on-error: true
         working-directory: ./src/platforms/zephyr
         run: |
-          west build -b esp32s3_devkitc/esp32s3/procpu -p=auto -d build-esp32s3-test tests
+          west build -b esp32s3_devkitc/esp32s3/procpu -p=auto -d build-esp32s3-test tests -- -DAVM_ZEPHYR_PRECOMPILED=ON
 
-      - name: Build Wokwi Test for Pico
+      - name: Build Wokwi Test for Pico with precompiled native code
         id: build_wokwi_pico
         continue-on-error: true
         working-directory: ./src/platforms/zephyr
         run: |
-          west build -b rpi_pico/rp2040 -p=auto -d build-pico-test tests
+          west build -b rpi_pico/rp2040 -p=auto -d build-pico-test tests -- -DAVM_ZEPHYR_PRECOMPILED=ON
 
-      - name: Build Wokwi Test for Pico 2
+      - name: Build Wokwi Test for Pico 2 with precompiled native code
         id: build_wokwi_pico2
         continue-on-error: true
         working-directory: ./src/platforms/zephyr
         run: |
-          west build -b rpi_pico2/rp2350a/m33_0 -p=auto -d build-pico2-test tests
+          west build -b rpi_pico2/rp2350a/m33_0 -p=auto -d build-pico2-test tests -- -DAVM_ZEPHYR_PRECOMPILED=ON
 
       - name: Report build failures
         if: ${{ always() }}
@@ -333,6 +333,11 @@ jobs:
         working-directory: ./
         run: |
           west twister -T src/platforms/zephyr/tests -p qemu_x86_64 -p native_sim/native/64 --inline-logs -W
+
+      - name: Run Zephyr simulator tests with precompiled native code
+        working-directory: ./
+        run: |
+          west twister -T src/platforms/zephyr/tests -p qemu_x86_64 --inline-logs -W -x AVM_ZEPHYR_PRECOMPILED=ON --outdir twister-out-precompiled
 
       - name: Generate Test Summary
         if: always()
