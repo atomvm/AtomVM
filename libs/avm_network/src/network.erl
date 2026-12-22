@@ -171,8 +171,8 @@
 
 -type ap_channel_cfg() :: {ap_channel, wifi_channel()}.
 -type ap_authmode_config() :: {ap_authmode, wpa_wpa2_psk | wpa2_psk | wpa2_wpa3_psk | wpa3_psk}.
--type ap_ssid_hidden_config() :: {ap_ssid_hidden, boolean()}.
--type ap_max_connections_config() :: {ap_max_connections, non_neg_integer()}.
+-type ap_ssid_hidden_config() :: {ssid_hidden, boolean()}.
+-type ap_max_connections_config() :: {max_connections, non_neg_integer()}.
 -type ap_started_config() :: {ap_started, fun(() -> term())}.
 -type ap_sta_connected_config() :: {sta_connected, fun((mac()) -> term())}.
 -type ap_sta_disconnected_config() :: {sta_disconnected, fun((mac()) -> term())}.

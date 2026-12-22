@@ -2195,7 +2195,7 @@ The access point mode configuration supports the following options:
 | `ssid` | `string() \| binary()` | no | `atomvm-<MAC>` where `<MAC>` is the factory-assigned MAC-address of the device | WiFi AP SSID |
 | `ssid_hidden` | `boolean()` | no | `false` | Whether the AP SSID should be hidden (i.e., not broadcast) |
 | `psk` | `string() \| binary()` | yes, if network is encrypted | - | WiFi AP password.  Warning: If this option is not specified, the network will be an open network, to which anyone who knows the SSID can connect and which is not encrypted. |
-| `ap_max_connections` | `non_neg_integer()` | no | `4` | Maximum number of devices that can be connected to this AP |
+| `max_connections` | `non_neg_integer()` | no | `4` | Maximum number of devices that can be connected to this AP |
 
 If the ESP32 device starts the AP network successfully, the `ok` atom is returned; otherwise, an error is returned.
 
