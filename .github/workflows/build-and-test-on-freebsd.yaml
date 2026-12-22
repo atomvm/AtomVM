@@ -63,7 +63,9 @@ jobs:
     - name: "Install deps"
       shell: freebsd {0}
       run: |
-        pkg install -y curl cmake gperf erlang elixir rebar3 mbedtls3 ninja socat
+        # rebar3 >= 3.28 uses the CA certificates of the operating system, but
+        # the FreeBSD 14 base system has no bundle that OTP can find
+        pkg install -y ca_root_nss curl cmake gperf erlang elixir rebar3 mbedtls3 ninja socat
 
     - name: "Add hostname to /etc/hosts for distribution tests"
       shell: freebsd {0}
