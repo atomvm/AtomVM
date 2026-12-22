@@ -39,6 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        mbedtls_git_tag: [""]
         device:
           - stm32f407vgt6
           - stm32f411ceu6
@@ -64,6 +65,15 @@ jobs:
             # FinishTransmission() on the I2C slave when a STOP condition
             # occurs, causing the BME280 sensor to get stuck in Reading
             # state and ignore subsequent writes.
+            tests: "boot gpio spi crypto uart"
+          # Same board built against mbedTLS 4.1.1 (TF-PSA-Crypto):
+          # exercises the TRNG entropy callback and PSA hash/strong_rand
+          # paths under Renode.
+          - device: stm32f407vgt6
+            mbedtls_git_tag: "v4.1.1"
+            max_size: 524288
+            renode_platform: stm32f4.repl
+            avm_address: "0x08080000"
             tests: "boot gpio spi crypto uart"
           - device: stm32f411ceu6
             max_size: 393216
@@ -140,7 +150,7 @@ jobs:
       run: sudo apt update
 
     - name: "Install deps"
-      run: sudo apt install -y cmake ninja-build gperf python3-pip && pip3 install meson
+      run: sudo apt install -y cmake ninja-build gperf python3-pip python3-jinja2 python3-jsonschema && pip3 install meson
 
     - name: "Install ARM GNU Toolchain"
       run: |
@@ -155,7 +165,7 @@ jobs:
       run: git config --global --add safe.directory /__w/AtomVM/AtomVM
 
     - name: "Initialize CodeQL"
-      if: matrix.device == 'stm32f407vgt6'
+      if: matrix.device == 'stm32f407vgt6' && matrix.mbedtls_git_tag == ''
       uses: github/codeql-action/init@v4
       with:
         languages: 'cpp'
@@ -169,11 +179,11 @@ jobs:
         set -euo pipefail
         mkdir build
         cd build
-        cmake .. -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/arm-toolchain.cmake -DDEVICE=${{ matrix.device }} ${{ matrix.usb-cdc == 'ON' && '-DAVM_USB_CDC_PORT_DRIVER_ENABLED=ON' || '' }} ${{ matrix.disable-crypto == 'ON' && '-DAVM_DISABLE_MBEDTLS=ON' || '' }}
+        cmake .. -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/arm-toolchain.cmake -DDEVICE=${{ matrix.device }} ${{ matrix.usb-cdc == 'ON' && '-DAVM_USB_CDC_PORT_DRIVER_ENABLED=ON' || '' }} ${{ matrix.disable-crypto == 'ON' && '-DAVM_DISABLE_MBEDTLS=ON' || '' }} ${{ matrix.mbedtls_git_tag != '' && format('-DAVM_FETCH_MBEDTLS_GIT_TAG={0}', matrix.mbedtls_git_tag) || '' }}
         cmake --build .
 
     - name: "Perform CodeQL Analysis"
-      if: matrix.device == 'stm32f407vgt6'
+      if: matrix.device == 'stm32f407vgt6' && matrix.mbedtls_git_tag == ''
       uses: github/codeql-action/analyze@v4
 
     - name: "Check firmware size for ${{ matrix.device }}"

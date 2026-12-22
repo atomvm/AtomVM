@@ -25,6 +25,7 @@ start() ->
     ok = test_hash(),
     ok = test_crypto_one_time(),
     ok = test_available_ciphers(),
+    ok = test_hash_sha3_if_available(),
     0.
 
 test_hash() ->
@@ -176,6 +177,36 @@ test_crypto_one_time() ->
     true = is_integer(Line3),
     true = is_list(Message3),
 
+    % pkcs_padding is only supported with CBC ciphers (see estdlib
+    % crypto.erl docs). Requesting it with a stream cipher (CTR) or ECB
+    % must raise badarg on every mbedTLS version; on mbedTLS >= 4 the PSA
+    % one-shot path previously ignored padding for stream ciphers.
+    {badarg, {File4, Line4}, Message4} = get_error(fun() ->
+        crypto:crypto_one_time(
+            aes_128_ctr,
+            <<1:128>>,
+            <<0:128>>,
+            <<"Hello">>,
+            [{encrypt, true}, {padding, pkcs_padding}]
+        )
+    end),
+    true = is_list(File4),
+    true = is_integer(Line4),
+    true = is_list(Message4),
+
+    {badarg, {File5, Line5}, Message5} = get_error(fun() ->
+        crypto:crypto_one_time(
+            aes_128_ecb,
+            <<1:128>>,
+            <<>>,
+            <<"Hello">>,
+            [{encrypt, true}, {padding, pkcs_padding}]
+        )
+    end),
+    true = is_list(File5),
+    true = is_integer(Line5),
+    true = is_list(Message5),
+
     ok.
 
 test_available_ciphers() ->
@@ -201,6 +232,26 @@ test_available_ciphers() ->
     <<33, 51, 81, 23, 26, 72, 178, 26, 115, 82, 208, 26, 225, 24, 76, 247>> =
         crypto:crypto_one_time(aes_256_ecb, <<1:256>>, <<2:128>>, <<3:128>>, false),
     ok.
+
+test_hash_sha3_if_available() ->
+    %% SHA3-256("abc") and RIPEMD160("abc") reference values. These
+    %% algorithms are only available through the PSA path (mbedTLS >= 4)
+    %% in crypto:hash/2; on < 4 they raise badarg.
+    Sha3 =
+        <<58, 152, 93, 167, 79, 226, 37, 178, 4, 92, 23, 45, 107, 211, 144, 189, 133, 95, 8, 110,
+            62, 157, 82, 91, 70, 191, 226, 69, 17, 67, 21, 50>>,
+    Ripemd =
+        <<142, 178, 8, 247, 224, 93, 152, 122, 155, 4, 74, 142, 152, 198, 176, 135, 241, 90, 11,
+            252>>,
+    try crypto:hash(sha3_256, <<"abc">>) of
+        Sha3 ->
+            Ripemd = crypto:hash(ripemd160, <<"abc">>),
+            ok;
+        _ ->
+            error_expected_sha3
+    catch
+        error:badarg -> ok
+    end.
 
 get_error(F) ->
     try

@@ -31,6 +31,7 @@
     test_cmac_update_iolist/0,
     test_mac_finalN/0,
     test_mac_update_badarg/0,
+    test_mac_use_after_final/0,
     get_bad/0
 ]).
 
@@ -46,7 +47,8 @@ start() ->
             ok = mbedtls_conditional_run(test_cmac_update, 16#03000000),
             ok = mbedtls_conditional_run(test_cmac_update_iolist, 16#03000000),
             ok = mbedtls_conditional_run(test_mac_finalN, 16#03000000),
-            ok = mbedtls_conditional_run(test_mac_update_badarg, 16#03000000);
+            ok = mbedtls_conditional_run(test_mac_update_badarg, 16#03000000),
+            ok = mbedtls_conditional_run(test_mac_use_after_final, 16#03000000);
         false ->
             ok
     end,
@@ -365,6 +367,34 @@ test_mac_update_badarg() ->
         catch
             error:{badarg, {File6, Line6}, "Bad ref"} when
                 is_list(File6) and is_integer(Line6)
+            ->
+                exp_err
+        end,
+
+    ok.
+
+test_mac_use_after_final() ->
+    exp_err =
+        try
+            S1 = crypto:mac_init(hmac, sha256, <<"key">>),
+            _ = crypto:mac_update(S1, <<"Data">>),
+            _ = crypto:mac_final(S1),
+            crypto:mac_final(S1)
+        catch
+            error:{badarg, {File1, Line1}, "MAC already finalized"} when
+                is_list(File1) and is_integer(Line1)
+            ->
+                exp_err
+        end,
+
+    exp_err =
+        try
+            S2 = crypto:mac_init(hmac, sha256, <<"key">>),
+            _ = crypto:mac_final(S2),
+            crypto:mac_update(S2, <<"Data">>)
+        catch
+            error:{badarg, {File2, Line2}, "MAC already finalized"} when
+                is_list(File2) and is_integer(Line2)
             ->
                 exp_err
         end,
