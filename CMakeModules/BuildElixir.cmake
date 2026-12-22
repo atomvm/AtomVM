@@ -54,7 +54,8 @@ macro(compile_multi source_file)
         COMMAND mkdir -p
             ${CMAKE_CURRENT_BINARY_DIR}/beams
             ${CMAKE_CURRENT_BINARY_DIR}/beams.tmp.multi.${_cm_outvar}
-        COMMAND elixirc --no-docs --no-debug-info
+        COMMAND elixirc -r ${CMAKE_SOURCE_DIR}/CMakeModules/protect_elixir_modules.exs
+            --no-docs --no-debug-info
             --ignore-module-conflict
             -o ${CMAKE_CURRENT_BINARY_DIR}/beams.tmp.multi.${_cm_outvar}/
             ${CMAKE_CURRENT_SOURCE_DIR}/${source_file}
@@ -90,7 +91,7 @@ macro(pack_archive avm_name)
         add_custom_command(
             OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/beams/Elixir.${module_name}.beam
             COMMAND mkdir -p ${CMAKE_CURRENT_BINARY_DIR}/beams ${CMAKE_CURRENT_BINARY_DIR}/beams.tmp.${module_name}
-            COMMAND elixirc --no-docs --no-debug-info --ignore-module-conflict -o ${CMAKE_CURRENT_BINARY_DIR}/beams.tmp.${module_name}/ ${CMAKE_CURRENT_SOURCE_DIR}/${module_name}.ex
+            COMMAND elixirc -r ${CMAKE_SOURCE_DIR}/CMakeModules/protect_elixir_modules.exs --no-docs --no-debug-info --ignore-module-conflict -o ${CMAKE_CURRENT_BINARY_DIR}/beams.tmp.${module_name}/ ${CMAKE_CURRENT_SOURCE_DIR}/${module_name}.ex
             COMMAND sh -c "mv ${CMAKE_CURRENT_BINARY_DIR}/beams.tmp.${module_name}/Elixir.*.beam ${CMAKE_CURRENT_BINARY_DIR}/beams/"
             COMMAND rmdir ${CMAKE_CURRENT_BINARY_DIR}/beams.tmp.${module_name}
             DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${module_name}.ex
