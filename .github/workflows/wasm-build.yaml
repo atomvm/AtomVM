@@ -142,7 +142,7 @@ jobs:
   wasm_build_and_test_node:
     needs: [compile_tests, compile_tests_jit]
     runs-on: ubuntu-24.04
-    container: emscripten/emsdk
+    container: emscripten/emsdk:7.0.5
 
     strategy:
       fail-fast: false
@@ -235,7 +235,7 @@ jobs:
 
   wasm_build_web:
     runs-on: ubuntu-24.04
-    container: emscripten/emsdk
+    container: emscripten/emsdk:7.0.5
     permissions:
       actions: read
       contents: read
