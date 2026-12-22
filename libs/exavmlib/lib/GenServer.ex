@@ -20,7 +20,6 @@
 #
 
 defmodule GenServer do
-  @compile {:autoload, false}
   @moduledoc """
   A behaviour module for implementing the server of a client-server relation.
 

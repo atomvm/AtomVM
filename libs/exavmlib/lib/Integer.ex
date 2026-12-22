@@ -19,7 +19,6 @@
 #
 
 defmodule Integer do
-  @compile {:autoload, false}
   @moduledoc """
   This module provides functions for working with integers.
   This is not a full implementation of the Elixir Integer module.

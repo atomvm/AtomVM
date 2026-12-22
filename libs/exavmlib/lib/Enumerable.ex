@@ -21,7 +21,6 @@
 
 defprotocol Enumerable do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   @moduledoc """
   Enumerable protocol used by `Enum` and `Stream` modules.

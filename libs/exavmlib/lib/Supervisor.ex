@@ -20,8 +20,6 @@
 #
 
 defmodule Supervisor do
-  @compile {:autoload, false}
-
   @moduledoc ~S"""
   A behaviour module for implementing supervisors.
 

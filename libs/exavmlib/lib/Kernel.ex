@@ -22,7 +22,6 @@
 
 defmodule Kernel do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   @doc """
   Returns an integer which is the arithmetical absolute value of `number`.

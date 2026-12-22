@@ -21,7 +21,6 @@
 
 defmodule AVMPort do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
   # This avoids compiler warnings
   @compile {:no_warn_undefined, [:port]}
   @moduledoc """

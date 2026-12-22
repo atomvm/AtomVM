@@ -22,7 +22,6 @@
 
 defmodule IO do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   # Taken from Elixir io.ex
   @type chardata :: String.t() | maybe_improper_list(char | chardata, String.t() | [])

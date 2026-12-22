@@ -5,7 +5,6 @@
 
 defmodule Protocol do
   @moduledoc false
-  @compile {:autoload, false}
 
   # Runtime-only shim for AtomVM. exavmlib ships only the protocol-name
   # concatenation used by generated protocol dispatch code; protocol

@@ -20,7 +20,6 @@
 #
 
 defmodule System do
-  @compile {:autoload, false}
   @type time_unit ::
           :second
           | :millisecond

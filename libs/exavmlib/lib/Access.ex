@@ -21,7 +21,6 @@
 
 defmodule Access do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   def fetch(map, key) when is_map(map) do
     case map do

@@ -20,7 +20,6 @@
 #
 
 defmodule Supervisor.Default do
-  @compile {:autoload, false}
   @moduledoc false
 
   def init(args) do

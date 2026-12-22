@@ -21,7 +21,6 @@
 
 defmodule Map do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   @type key :: any
   @type value :: any

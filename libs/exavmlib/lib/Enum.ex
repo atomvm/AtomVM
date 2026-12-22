@@ -21,7 +21,6 @@
 
 defmodule Enum do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   @type t :: Enumerable.t()
   @type acc :: any

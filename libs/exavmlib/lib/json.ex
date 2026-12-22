@@ -26,12 +26,6 @@
 #
 
 defprotocol JSON.Encoder do
-  # Elixir < 1.18.0 doesn't have a built-in JSON.Encoder protocol,
-  # so autoload must remain enabled for defimpl to find it.
-  if Version.match?(System.version(), ">= 1.18.0") do
-    @compile {:autoload, false}
-  end
-
   @moduledoc """
   A protocol for custom JSON encoding of data structures.
   """
@@ -109,8 +103,6 @@ defimpl JSON.Encoder, for: Map do
 end
 
 defmodule JSON.DecodeError do
-  @compile {:autoload, false}
-
   @moduledoc """
   The exception raised by `JSON.decode!/1`.
   """
@@ -119,7 +111,6 @@ end
 
 defmodule JSON do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   @moduledoc ~S"""
   JSON encoding and decoding.
