@@ -35,7 +35,7 @@ test_chunk() ->
     exit(Pid, kill),
     ok.
 
-connect_client(Retries) when Retries > 0 ->
+connect_client(Retries) when Retries > 1 ->
     ConnectResult = ahttp_client:connect(http, "localhost", 8080, [{active, false}]),
     case ConnectResult of
         {ok, Conn} ->
@@ -43,6 +43,15 @@ connect_client(Retries) when Retries > 0 ->
         {error, _} = ConnectError ->
             io:format("Request failed: ~p~n", [ConnectError]),
             connect_client(Retries - 1)
+    end;
+connect_client(1) ->
+    ConnectResult = ahttp_client:connect(http, "localhost", 8080, [{active, false}]),
+    case ConnectResult of
+        {ok, Conn} ->
+            {ok, Conn};
+        {error, _} = ConnectError ->
+            io:format("Request failed: ~p~n", [ConnectError]),
+            ConnectError
     end.
 
 handle_req("GET", [], Conn) ->
