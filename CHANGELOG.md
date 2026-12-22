@@ -217,6 +217,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed building with Elixir 1.21 and later, where `elixirc` crashed while compiling exavmlib
 - Fixed emscripten builds failing with emsdk 7.0.1 or later on a new compiler warning in the
   MbedTLS test programs, which are no longer built
+- Fixed a use-after-free of the exception reason when the heap shrink fails while building a raw
+  stacktrace
 
 ## [0.7.0-beta.0] - 2026-09-28
 

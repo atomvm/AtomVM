@@ -119,13 +119,15 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
         ctx->x[0] = ctx->exception_stacktrace;
         ctx->x[1] = ctx->exception_reason;
         // NOLINT(term-use-after-gc) exception_class is always an atom
-        if (UNLIKELY(memory_ensure_free_with_roots(ctx, TUPLE_SIZE(6), 2, ctx->x, MEMORY_CAN_SHRINK)
-                != MEMORY_GC_OK)) {
+        enum MemoryGCResult gc_result = memory_ensure_free_with_roots(ctx, TUPLE_SIZE(6), 2, ctx->x, MEMORY_CAN_SHRINK);
+        // Also on failure: a collection may have moved the roots before a
+        // shrink failed.
+        ctx->exception_stacktrace = ctx->x[0];
+        ctx->exception_reason = ctx->x[1];
+        if (UNLIKELY(gc_result != MEMORY_GC_OK)) {
             fprintf(stderr, "WARNING: Unable to allocate heap space for raw stacktrace\n");
             return OUT_OF_MEMORY_ATOM;
         }
-        ctx->exception_stacktrace = ctx->x[0];
-        ctx->exception_reason = ctx->x[1];
         term built_stacktrace = ctx->exception_stacktrace;
         term stack_info = term_alloc_tuple(6, &ctx->heap);
         term_put_tuple_element(stack_info, 0, term_from_int(0));
@@ -245,11 +247,14 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
 
     ctx->x[live_x_regs - 1] = ctx->exception_reason;
     // NOLINT(term-use-after-gc) exception_class is always an atom
-    if (UNLIKELY(memory_ensure_free_with_roots(ctx, requested_size, live_x_regs, ctx->x, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
+    enum MemoryGCResult gc_result = memory_ensure_free_with_roots(ctx, requested_size, live_x_regs, ctx->x, MEMORY_CAN_SHRINK);
+    // Also on failure: a collection may have moved the roots before a shrink
+    // failed.
+    ctx->exception_reason = ctx->x[live_x_regs - 1];
+    if (UNLIKELY(gc_result != MEMORY_GC_OK)) {
         fprintf(stderr, "WARNING: Unable to allocate heap space for raw stacktrace\n");
         return OUT_OF_MEMORY_ATOM;
     }
-    ctx->exception_reason = ctx->x[live_x_regs - 1];
 
     term raw_stacktrace = term_nil();
 
