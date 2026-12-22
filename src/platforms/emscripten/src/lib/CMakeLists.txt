@@ -20,6 +20,13 @@
 
 cmake_minimum_required (VERSION 3.13)
 project (libAtomVMPlatformEmscripten)
+
+# Skip mbedTLS programs/tests: AtomVM does not use them, and since mbedTLS is
+# compiled with -Werror, a new warning in a newer emsdk is enough to break the
+# build.
+set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+
 include(FetchMbedTLS)
 
 set(HEADER_FILES
