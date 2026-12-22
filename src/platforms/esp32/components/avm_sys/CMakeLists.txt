@@ -76,6 +76,22 @@ idf_component_get_property(mbedtls_dir mbedtls COMPONENT_DIR)
 idf_component_get_property(mbedtls_include_dirs mbedtls INCLUDE_DIRS)
 list(TRANSFORM mbedtls_include_dirs PREPEND ${mbedtls_dir}/)
 
+# mbedTLS 4.x keeps its PSA headers under tf-psa-crypto/include, which the
+# component's own INCLUDE_DIRS does not carry (it arrives on the mbedtls
+# target). Without them the try-compile cannot see mbedtls/build_info.h, so
+# HAVE_PSA_CRYPTO stayed empty on IDF v6 and every PSA-backed crypto NIF
+# (crypto:hash_init/1 and friends) was compiled out.
+foreach(_dir
+    "${mbedtls_dir}/mbedtls/tf-psa-crypto/include"
+    "${mbedtls_dir}/mbedtls/tf-psa-crypto/drivers/builtin/include"
+    "${mbedtls_dir}/mbedtls/include"
+    "${mbedtls_dir}/port/include")
+    if(EXISTS "${_dir}")
+        list(APPEND mbedtls_include_dirs "${_dir}")
+    endif()
+endforeach()
+list(REMOVE_DUPLICATES mbedtls_include_dirs)
+
 set(soc_target_include_dir ${soc_dir}/${target}/include)
 list(TRANSFORM soc_include_dirs PREPEND ${soc_dir}/)
 list(TRANSFORM newlib_include_dirs PREPEND ${newlib_dir}/)
@@ -117,7 +133,7 @@ if(HAVE_SOC_CPU_CORES_NUM)
 endif()
 
 check_c_source_compiles("
-    #include <mbedtls/version.h>
+    #include <mbedtls/build_info.h>
     #ifndef MBEDTLS_PSA_CRYPTO_C
     #error PSA Crypto not available
     #endif
