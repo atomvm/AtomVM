@@ -1,0 +1,42 @@
+From d68e2d70e9a1498fc072c0ad3659f8cf59fae406 Mon Sep 17 00:00:00 2001
+From: Peter Madsen-Mygdal <petermm@gmail.com>
+Date: Sun, 13 Dec 2026 00:23:19 +0100
+Subject: [PATCH] Avoid mstatush access on ESP32-S31
+
+The S31 F extension enables Zicsr, but this does not imply Smdbltrp.
+Clearing MDT in mstatush traps on the first interrupt in esp-emulator
+1.5.0. Keep the normal handler on other targets.
+
+Signed-off-by: Peter Madsen-Mygdal <petermm@gmail.com>
+---
+ cpukit/score/cpu/riscv/riscv-exception-handler.S | 2 +-
+ spec/build/bsps/riscv/esp32/abi.yml              | 1 +
+ 2 files changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/cpukit/score/cpu/riscv/riscv-exception-handler.S b/cpukit/score/cpu/riscv/riscv-exception-handler.S
+index 017ab983f4a47b3a052858736ec91464792bc76a..a3fc1b28392ebc1c933a537348364954fda0e82e 100644
+--- a/cpukit/score/cpu/riscv/riscv-exception-handler.S
++++ b/cpukit/score/cpu/riscv/riscv-exception-handler.S
+@@ -130,7 +130,7 @@ SYM(_RISCV_Vector_table):
+ #if __riscv_xlen == 64
+ 	li	t0, MSTATUS_MDT
+ 	csrrc	zero, mstatus, t0
+-#elif __riscv_xlen == 32
++#elif __riscv_xlen == 32 && !defined(RISCV_NO_MSTATUSH)
+ 	li	t0, MSTATUSH_MDT
+ 	csrrc	zero, mstatush, t0
+ #endif
+diff --git a/spec/build/bsps/riscv/esp32/abi.yml b/spec/build/bsps/riscv/esp32/abi.yml
+index 19f542b5fe79afd465d335498595f7133cc091c2..2bbf036f2f3206e84d196e379b0f717f7c39a4aa 100644
+--- a/spec/build/bsps/riscv/esp32/abi.yml
++++ b/spec/build/bsps/riscv/esp32/abi.yml
+@@ -34,6 +34,7 @@ default:
+   value:
+   - -march=rv32imafc
+   - -mabi=ilp32f
++  - -DRISCV_NO_MSTATUSH
+ - enabled-by: true
+   value:
+   - -march=rv32imc
+-- 
+2.54.0 (Apple Git-157)

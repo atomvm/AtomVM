@@ -80,6 +80,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{inet_backend, socket}`) blocking the scheduler
   with BSD sockets (ESP32, generic_unix) while the peer did not answer: the connect is now
   non-blocking, and only the calling process waits
+- Fixed RTEMS ESP32 startup regulator initialization, sleep clock/PLL/bias retention
+  and chip-specific cache transitions, including SRAM-safe SMP parking and timeout
+  polling; corrected P4 GPIO wake configuration and enabled GPIO0-GPIO15 wakeup
+- Fixed RTEMS ESP32-H2 startup voltage/PLL initialization and light-sleep recovery,
+  including an application/BSP ABI mismatch that corrupted scheduler state
+- Fixed RTEMS ESP32-H2 GPIO wakeup masks to use physical GPIO7-GPIO14
 - Fixed maps decoded by `binary_to_term/1,2` and received over distribution keeping the
   encoder's key order, which broke `==` and made `=>` updates on an existing key produce
   duplicate keys
@@ -217,6 +223,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.7.0-beta.0] - 2026-09-28
 
 ### Added
+- Added an RTEMS 6.2 platform (`src/platforms/rtems`) with a SPARC `erc32` bring-up target and `atomvmlib-rtems`
 - Added `filename:dirname/1`, `filename:basename/1,2`, `filename:extension/1`, `filename:rootname/1,2` and `filename:join/2`
 - Added `init:get_arguments/0`
 - Added `atomvm:posix_kill/2` to send a signal to a process, typically one started with `atomvm:subprocess/4`
