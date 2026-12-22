@@ -797,7 +797,7 @@ test_encode_reference() ->
     true = Ref9 > RefA,
     true = RefA > Ref7,
 
-    % Zero-length is tolerated by AtomVM, but OTP rejects it since CVE-2026-116293 was fixed
+    % Zero-length is rejected by AtomVM, and by OTP since CVE-2026-116293 was fixed
     RefBBin = <<131, 90, 0, 0, 119, 4, "true", 1:32>>,
     case rejects_zero_length_reference() of
         false ->
@@ -1512,7 +1512,7 @@ erts_has_cve_2026_54890_fix(Version) ->
 rejects_zero_length_reference() ->
     case erlang:system_info(machine) of
         "BEAM" -> erts_has_cve_2026_116293_fix(erts_version());
-        _ -> false
+        _ -> true
     end.
 
 %% Fixed in erts 15.2.7.15 (OTP 27.3.4.20), 16.4.0.8 (OTP 28.5.0.9) and
