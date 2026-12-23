@@ -226,6 +226,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   integers whose low 32 bits are a valid codepoint, such as `16#100000041`, on 64-bit builds
 - Fixed `ets:update_counter/3,4` wrapping counters around when the result does not fit in
   an unboxed integer: it now raises `overflow`, as it already did on `avm_int_t` overflow
+- Fixed `gen_tcp:recv/2,3` with the inet backend on generic_unix aborting the VM on a negative
+  length: it now returns `{error, badarg}`, as does `gen_udp:recv/2,3`
 
 ## [0.7.0-beta.0] - 2026-09-28
 

@@ -33,7 +33,8 @@ test() ->
     ok = test_tcp_double_close(),
     case erlang:system_info(machine) of
         "ATOM" ->
-            ok = test_send_backpressure();
+            ok = test_send_backpressure(),
+            ok = test_recv_negative_length();
         "BEAM" ->
             ok
     end,
@@ -511,6 +512,19 @@ test_tcp_double_close() ->
     ok = gen_tcp:close(Socket),
     {error, closed} = gen_tcp:recv(Socket, 512, 5000),
     ok.
+
+test_recv_negative_length() ->
+    Options = [{inet_backend, inet}, binary, {active, false}],
+    {ok, ListenSocket} = gen_tcp:listen(0, Options),
+    {ok, {_Address, Port}} = inet:sockname(ListenSocket),
+    {ok, Client} = gen_tcp:connect({127, 0, 0, 1}, Port, Options),
+    {ok, Server} = gen_tcp:accept(ListenSocket),
+    ok = gen_tcp:send(Server, <<"hello">>),
+    {error, badarg} = gen_tcp:recv(Client, -1, 5000),
+    {ok, <<"hello">>} = gen_tcp:recv(Client, 5, 5000),
+    ok = gen_tcp:close(Client),
+    ok = gen_tcp:close(Server),
+    ok = gen_tcp:close(ListenSocket).
 
 %% gen_tcp:send/2 on a socket whose peer does not read blocks the sender, but
 %% not the process serving the socket: another process can still use the
