@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: 2026 AtomVM contributors
+# SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
+
+# Keep the upstream minified bundle byte-for-byte and out of line diffs.
+mermaid-*.tiny.js -text -diff linguist-vendored

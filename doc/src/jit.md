@@ -172,7 +172,7 @@ If the Erlang source was compiled with debug information and the BEAM Line chunk
 (lldb) breakpoint set -f my_module.erl -l 15
 ```
 
-```{note}
+````{note}
 Upstream LLVM LLDB 19 and Apple LLDB versions earlier than `lldb-2100` (shipped in Xcode 26.4 and later) hang when resolving pending source-line breakpoints against JIT-emitted DWARF.
 
 Workarounds without changing lldb:
@@ -193,7 +193,7 @@ Alternatively, switch the active Xcode to 26.4 or later (`sudo xcode-select -s /
 * On any platform, install upstream LLDB 20 or later with `sudo port install lldb-20` from [MacPorts](https://www.macports.org/), `brew install llvm` (Homebrew), or build from the [LLVM project source](https://github.com/llvm/llvm-project). A self-signed `lldb` binary on macOS needs a debugger entitlement.
 
 `lldb --version` reports the version: `lldb-1703.x` and earlier are affected; `lldb-2100.x` and upstream LLDB 20+ are fixed.
-```
+````
 
 ### Disassembling precompiled modules
 

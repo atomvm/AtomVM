@@ -379,7 +379,7 @@ term term_alloc_refc_binary(size_t size, bool is_const, Heap *heap, GlobalContex
  * @brief Wrap a reference-counted binary created outside of the VM into a term
  *
  * @details The non-const case of `term_alloc_refc_binary` without the
- * allocation: `refc' was created with `refc_binary_create_refc` and filled
+ * allocation: `refc` was created with `refc_binary_create_refc` and filled
  * elsewhere (for example in a driver's callback, outside of the scheduler),
  * and is not yet listed nor counted. The heap's MSO list takes it, with a
  * reference count of 1.
