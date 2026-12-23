@@ -21,7 +21,6 @@
 
 defmodule RuntimeError do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   defexception message: "runtime error"
 end

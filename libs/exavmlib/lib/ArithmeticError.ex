@@ -21,7 +21,6 @@
 
 defmodule ArithmeticError do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   defexception message: "bad argument in arithmetic expression"
 end

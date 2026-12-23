@@ -21,7 +21,6 @@
 
 defmodule MapSet do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   @moduledoc """
   Functions that work on sets.

@@ -21,7 +21,6 @@
 
 defmodule BadMapError do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   defexception [:term]
 

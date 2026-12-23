@@ -21,7 +21,6 @@
 
 defmodule Range do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   @moduledoc """
   Ranges represent a sequence of one or many, ascending

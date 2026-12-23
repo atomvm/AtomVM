@@ -21,7 +21,6 @@
 
 defmodule Exception do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   @moduledoc """
   Functions to format throw/catch/exit and exceptions.

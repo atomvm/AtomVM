@@ -21,7 +21,6 @@
 
 defmodule Process do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   @moduledoc """
   Conveniences for working with processes and the process dictionary.

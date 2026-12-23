@@ -21,7 +21,7 @@
 
 -export([start/0, compile/4, atom_resolver/1, type_resolver/1, import_resolver/2]).
 
--include_lib("jit.hrl").
+-include("jit.hrl").
 
 -include("compact_term.hrl").
 

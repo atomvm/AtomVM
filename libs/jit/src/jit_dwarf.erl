@@ -21,7 +21,7 @@
 -module(jit_dwarf).
 
 -include("jit_dwarf.hrl").
--include_lib("jit.hrl").
+-include("jit.hrl").
 
 -record(dwarf, {
     backend :: module(),

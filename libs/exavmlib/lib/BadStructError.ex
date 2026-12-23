@@ -21,7 +21,6 @@
 
 defmodule BadStructError do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   defexception [:struct, :term]
 

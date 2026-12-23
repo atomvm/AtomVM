@@ -21,7 +21,6 @@
 
 defmodule List do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   @moduledoc """
   Linked lists hold zero, one, or more elements in the chosen order.

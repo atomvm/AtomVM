@@ -90,7 +90,7 @@
 
 -compile([warnings_as_errors, nowarn_unused_type]).
 
--include_lib("jit.hrl").
+-include("jit.hrl").
 
 -include("primitives.hrl").
 -include("term.hrl").

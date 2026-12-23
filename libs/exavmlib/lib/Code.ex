@@ -19,7 +19,6 @@
 #
 
 defmodule Code do
-  @compile {:autoload, false}
   @moduledoc """
   This module is to satisfy certain code loading checks in Elixir,
   specifically with regards to protocols support.

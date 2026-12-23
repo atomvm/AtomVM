@@ -21,7 +21,6 @@
 
 defmodule Tuple do
   # This avoids crashing the compiler at build time
-  @compile {:autoload, false}
 
   @moduledoc """
   Functions for working with tuples.
