@@ -214,6 +214,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `code:load_binary/3` crashing the VM when given a binary that is not a BEAM file, such as
   the gzip-compressed output of `beam_lib:strip/1`: it now returns `{error, badfile}`
 - Fixed building with Elixir 1.21 and later, where `elixirc` crashed while compiling exavmlib
+- Fixed emscripten builds failing with emsdk 7.0.1 or later on a new compiler warning in the
+  MbedTLS test programs, which are no longer built
 
 ## [0.7.0-beta.0] - 2026-09-28
 
