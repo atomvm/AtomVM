@@ -19,12 +19,13 @@
 %
 
 -module(complex_list_match_xregs).
--export([start/0, test_a/1, list_a/0, list_b/0, list_c/0]).
+-export([start/0, test_a/1, list_a/0, list_b/0, list_c/0, swap_last/18, last/18]).
 
 start() ->
     {ok, {"first", "list"}} = ?MODULE:test_a(?MODULE:list_a()),
     {x, $o} = ?MODULE:test_a(?MODULE:list_b()),
     ok_baz = ?MODULE:test_a(?MODULE:list_c()),
+    {18, 17} = ?MODULE:swap_last(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18),
     0.
 
 test_a(["This", "is", _, _, _, _, _, "baz", "baar"]) ->
@@ -54,3 +55,10 @@ list_b() ->
 
 list_c() ->
     ["This", "is", "aaa", "bbb", "foo", "ccc", "ddd", "baz"].
+
+%% This is compiled to a swap of x16 and x17
+swap_last(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, X, Y) ->
+    ?MODULE:last(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, Y, X).
+
+last(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, X, Y) ->
+    {X, Y}.
