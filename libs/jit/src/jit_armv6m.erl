@@ -265,7 +265,7 @@
 ).
 -define(SCRATCH_REGS_MASK,
     (?REG_BIT_R7 bor ?REG_BIT_R6 bor ?REG_BIT_R5 bor ?REG_BIT_R4 bor ?REG_BIT_R3 bor
-        ?REG_BIT_R2 bor ?REG_BIT_R1 bor ?REG_BIT_R0 bor ?REG_BIT_R12)
+        ?REG_BIT_R2 bor ?REG_BIT_R1 bor ?REG_BIT_R0 bor ?REG_BIT_R12 bor ?REG_BIT_R14)
 ).
 
 -include("jit_backend_dwarf_impl.hrl").
@@ -359,7 +359,9 @@ debugger(#state{stream_module = StreamModule, stream = Stream0} = State) ->
 %% first_avail/1, mask_to_list/1, args_regs/1, prepare_call_scratch/1) is shared
 %% across the register-based backends and flows through jit_regs.
 -define(FIRST_AVAIL_REGS, [r7, r6, r5, r4, r3, r1]).
--define(MASK_TO_LIST_REGS, ?FIRST_AVAIL_REGS).
+%% lr is saved in the prolog and overwritten by the next blx, so arguments of a
+%% call can go through it when every other register is taken.
+-define(MASK_TO_LIST_REGS, [r7, r6, r5, r4, r3, r1, r14]).
 -define(JITSTATE_ARG_REG, jit_state).
 -include("jit_backend_regs_impl.hrl").
 

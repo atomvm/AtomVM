@@ -265,6 +265,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed the JIT failing to compile map updates with more than 16 live variables
 - Fixed the JIT building wrong binaries, raising `badarg` or crashing when the size or the UTF
   character of a segment was in a variable after the 16th one
+- Fixed the JIT failing to compile binaries with segments of variable size and more than 16 live
+  variables, or fewer on armv6m
 
 ## [0.7.0-beta.0] - 2026-09-28
 
