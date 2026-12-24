@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added `ap_authmode` to the network AP configuration: on the ESP32, WPA2 only, WPA2/WPA3 or WPA3
   instead of the fixed WPA/WPA2; on the Pico W, only `wpa_wpa2_psk`, as its driver cannot enforce
   WPA2 only
+- Added JIT support for binaries with segments of variable size and more than 16 live variables, or
+  fewer on armv6m: modules with them failed to load, or to be precompiled
 - Added `{mode, rs485_half_duplex}` to the ESP32 `uart` module, driving `rts` as the RS485
   transceiver's DE
 - Added Ethernet to the `network` module on ESP32 and ESP32-P4 (ESP-IDF 5.4 or newer, opt-in

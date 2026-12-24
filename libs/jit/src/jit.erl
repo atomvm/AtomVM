@@ -2353,8 +2353,8 @@ first_pass(
     {Alloc, Rest2} = decode_allocator_list(MMod, Rest1),
     {Live, Rest3} = decode_literal(Rest2),
     {_Unit, Rest4} = decode_literal(Rest3),
-    % TODO: add skip_dest and redecode when we need it
-    {MSt1, Dest, Rest5} = decode_dest(Rest4, MMod, MSt0),
+    % A pointer to Dest would take a register until the end
+    Rest5 = skip_compact_term(Rest4),
     ?TRACE("OP_BS_CREATE_BIN ~p, ~p, ~p, ~p, [", [Fail, Alloc, Live, _Unit]),
     {ListLen, Rest6} = decode_extended_list_header(Rest5),
     % Compute binary size and verify types in first iteration
@@ -2386,7 +2386,7 @@ first_pass(
             AccMSt4 = free_segment_operands([Src, Size], AccSizeReg1, MMod, AccMSt3),
             {AccRest6, AccMSt4, AccLiteralSize1, AccSizeReg1, AccState1, NewReuseSrc}
         end,
-        {Rest6, MSt1, 0, undefined, State0, false},
+        {Rest6, MSt0, 0, undefined, State0, false},
         lists:seq(1, NBSegments)
     ),
     MaxBinarySize = max_binary_size_in_bytes(MMod),
@@ -2511,10 +2511,11 @@ first_pass(
                 ])
         end,
     MSt26 = MMod:free_native_registers(MSt25, [FinalOffset]),
-    MSt27 = MMod:move_to_vm_register(MSt26, CreatedBin1, Dest),
-    MSt28 = MMod:free_native_registers(MSt27, [CreatedBin1, Dest]),
-    ?ASSERT_ALL_NATIVE_FREE(MSt28),
-    first_pass(Rest7, MMod, MSt28, State1);
+    {MSt27, Dest, Rest5} = decode_dest(Rest4, MMod, MSt26),
+    MSt28 = MMod:move_to_vm_register(MSt27, CreatedBin1, Dest),
+    MSt29 = MMod:free_native_registers(MSt28, [CreatedBin1, Dest]),
+    ?ASSERT_ALL_NATIVE_FREE(MSt29),
+    first_pass(Rest7, MMod, MSt29, State1);
 % 178
 first_pass(<<?OP_CALL_FUN2, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -2817,9 +2818,9 @@ first_pass_bs_create_bin_compute_size(
     AtomType, Src, Size, SegmentUnit, Fail, AccLiteralSize0, AccSizeReg0, MMod, MSt0, State0
 ) when AtomType =:= binary orelse AtomType =:= append orelse AtomType =:= private_append ->
     MSt1 = verify_is_bitstring(Src, Fail, MMod, MSt0),
-    {MSt2, Reg0} = MMod:copy_to_native_register(MSt1, Size),
-    {MSt3, Reg1} = MMod:copy_to_native_register(MSt2, Src),
-    {MSt4, Reg2} = term_bit_size({free, Reg1}, MMod, MSt3),
+    {MSt2, Reg1} = MMod:copy_to_native_register(MSt1, Src),
+    {MSt3, Reg2} = term_bit_size({free, Reg1}, MMod, MSt2),
+    {MSt4, Reg0} = MMod:copy_to_native_register(MSt3, Size),
     MSt5 = MMod:if_block(MSt4, {{free, Reg0}, '!=', ?ALL_ATOM}, fun(BSt0) ->
         {BSt1, SizeReg} = term_to_int(Size, Fail, MMod, BSt0),
         BSt3 = scale_size_by_unit_raising(SizeReg, SegmentUnit, Fail, MMod, BSt1),
