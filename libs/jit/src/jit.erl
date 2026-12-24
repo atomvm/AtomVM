@@ -116,10 +116,16 @@ tail_cache_find(Key, TC) ->
 tail_cache_store(_Key, _Value, disabled) -> disabled;
 tail_cache_store(Key, Value, TC) -> TC#{Key => Value}.
 
-%%-define(ASSERT_ALL_NATIVE_FREE(St), MMod:assert_all_native_free(St)).
-%%-define(ASSERT(Expr), true = Expr).
+-ifdef(JIT_ASSERT).
+% wasm32 has as many locals as it needs, and does not always free them
+-define(ASSERT_ALL_NATIVE_FREE(St),
+    MMod =:= jit_wasm32 orelse MMod:assert_all_native_free(St)
+).
+-define(ASSERT(Expr), true = Expr).
+-else.
 -define(ASSERT_ALL_NATIVE_FREE(St), ok).
 -define(ASSERT(Expr), ok).
+-endif.
 
 %%-----------------------------------------------------------------------------
 %% @param   LabelsCount number of labels
@@ -899,9 +905,10 @@ first_pass(<<?OP_SELECT_VAL, Rest0/binary>>, MMod, MSt0, State0) ->
         lists:seq(0, (ListSize div 2) - 1)
     ),
     ?TRACE("\n", []),
-    MSt3 = MMod:jump_to_label(MSt2, DefaultLabel),
-    ?ASSERT_ALL_NATIVE_FREE(MSt3),
-    first_pass(Rest4, MMod, MSt3, State0);
+    MSt3 = MMod:free_native_registers(MSt2, [SrcValue]),
+    MSt4 = MMod:jump_to_label(MSt3, DefaultLabel),
+    ?ASSERT_ALL_NATIVE_FREE(MSt4),
+    first_pass(Rest4, MMod, MSt4, State0);
 % 60
 first_pass(<<?OP_SELECT_TUPLE_ARITY, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -2543,10 +2550,11 @@ first_pass(
     {MSt1, Src, Rest3} = decode_compact_term(Rest2, MMod, MSt0, State0),
     {MSt2, SrcReg} = MMod:move_to_native_register(MSt1, Src),
     {MSt3, SrcReg} = MMod:and_(MSt2, {free, SrcReg}, ?TERM_PRIMARY_CLEAR_MASK),
-    {MSt4, Dest, Rest4} = decode_dest(Rest3, MMod, MSt3),
+    % A pointer to Dest would take a register until the end
+    Rest4 = skip_compact_term(Rest3),
     {ListLen, Rest5} = decode_extended_list_header(Rest4),
-    ?TRACE("OP_UPDATE_RECORD ~p, ~p, ~p, ~p, [", [Hint, Size, Src, Dest]),
-    {MSt5, DestReg} = MMod:call_primitive(MSt4, ?PRIM_TERM_ALLOC_TUPLE, [ctx, Size]),
+    ?TRACE("OP_UPDATE_RECORD ~p, ~p, ~p, [", [Hint, Size, Src]),
+    {MSt5, DestReg} = MMod:call_primitive(MSt3, ?PRIM_TERM_ALLOC_TUPLE, [ctx, Size]),
     {MSt6, DestReg} = MMod:and_(MSt5, {free, DestReg}, ?TERM_PRIMARY_CLEAR_MASK),
     {MSt7, ReuseReg} = MMod:move_to_native_register(
         MSt6,
@@ -2595,8 +2603,9 @@ first_pass(
         lists:seq(1, ListLen div 2)
     ),
     ?TRACE("]\n", []),
-    MSt10 = MMod:if_else_block(
-        MSt9,
+    {MSt10, Dest, Rest4} = decode_dest(Rest3, MMod, MSt9),
+    MSt11 = MMod:if_else_block(
+        MSt10,
         {'(bool)', {free, ReuseReg}, '!=', false},
         fun(BSt0) ->
             BSt1 = MMod:or_(BSt0, SrcReg, ?TERM_PRIMARY_BOXED),
@@ -2607,9 +2616,9 @@ first_pass(
             MMod:move_to_vm_register(BSt1, DestReg, Dest)
         end
     ),
-    MSt11 = MMod:free_native_registers(MSt10, [DestReg, SrcReg]),
-    ?ASSERT_ALL_NATIVE_FREE(MSt11),
-    first_pass(Rest6, MMod, MSt11, State0);
+    MSt12 = MMod:free_native_registers(MSt11, [DestReg, SrcReg, Dest]),
+    ?ASSERT_ALL_NATIVE_FREE(MSt12),
+    first_pass(Rest6, MMod, MSt12, State0);
 % 182
 first_pass(<<?OP_BS_MATCH, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -4242,9 +4251,10 @@ verify_is_boxed_with_tag(Label, Arg1, BoxedMask, BoxedTag, MMod, MSt1) ->
     MSt3 = verify_is_boxed(MMod, MSt2, Reg, Label),
     {MSt4, Reg} = MMod:and_(MSt3, {free, Reg}, ?TERM_PRIMARY_CLEAR_MASK),
     MSt5 = MMod:move_array_element(MSt4, Reg, 0, Reg),
-    cond_raise_badarg_or_jump_to_fail_label(
+    MSt6 = cond_raise_badarg_or_jump_to_fail_label(
         {{free, Reg}, '&', BoxedMask, '!=', BoxedTag}, Label, MMod, MSt5
-    ).
+    ),
+    MMod:free_native_registers(MSt6, [Arg1]).
 
 verify_is_boxed(MMod, MSt0, Reg) ->
     verify_is_boxed(MMod, MSt0, Reg, 0).

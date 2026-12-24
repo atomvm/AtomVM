@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Added JIT support for exchanging variables after the 16th one: native code crashed
 - Added `gen:start/5,6`, used by Elixir's `GenServer`
+- Added JIT support for more tests of variables after the 16th one: modules with several of them
+  failed to load, or to be precompiled
 - Added ML-KEM-768 (FIPS 203) key encapsulation to `crypto`, requiring libsodium >= 1.0.22
 - Added `AVM_STATIC_LIBSODIUM` CMake option to statically link libsodium
 - Added `ATOMVM_VERSION_SUFFIX` CMake option, appended to the version, to tell apart builds of the
