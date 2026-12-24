@@ -261,6 +261,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed the JIT corrupting the heap when a binary was built or matched, or a map was updated, with
   more than 16 live variables
 - Fixed the JIT crashing when two variables after the 16th one were exchanged
+- Fixed the JIT failing to compile functions with several tests of variables after the 16th one
 
 ## [0.7.0-beta.0] - 2026-09-28
 
