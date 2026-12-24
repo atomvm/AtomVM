@@ -240,6 +240,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   decoding a fun with an index that the module does not have
 - Fixed a VM abort when raising again an exception whose stacktrace could not be allocated for
   lack of memory
+- Fixed a use-after-free of the exception reason when the heap shrink fails while building a raw
+  stacktrace
 
 ## [0.7.0-beta.0] - 2026-09-28
 
