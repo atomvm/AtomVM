@@ -29,29 +29,56 @@
 #include "sys.h"
 #include "utils.h"
 
+#ifndef AVM_NO_SMP
+// How long the polling scheduler sleeps at most while other schedulers are
+// busy. They run the processes they make ready themselves, without waking it,
+// but they cannot while they are in a native function that blocks.
+#define BUSY_POLL_TIMEOUT_MS 10
+
+// How many time slices in a row must end with other processes left in the ready
+// queue before another scheduler is woken up to run them. A process that is
+// scheduled out just after it sent a message leaves the receiver in the queue,
+// but not for long: moving either to another scheduler would only slow them down.
+#define BACKLOG_SLICES_BEFORE_WAKE 8
+
+// How many time slices can end without polling events nor firing timers when all
+// the schedulers are busy.
+#define MAX_UNPOLLED_SLICES 16
+#endif
+
 static void scheduler_timeout_callback(struct TimerListItem *it);
 static void scheduler_make_ready(Context *ctx);
 #ifdef AVM_TASK_DRIVER_ENABLED
 static void scheduler_make_ready_from_task(Context *ctx);
 #endif
 
-static int update_timer_list(GlobalContext *global)
+// Called with timer_spinlock held. Fires the timers that expired.
+static void update_timer_list(GlobalContext *global)
 {
     struct TimerList *tw = &global->timer_list;
-    if (timer_list_is_empty(tw)) {
-        // Do not fetch the current date if there is no timer
-        return -1;
+    // Do not fetch the current date if there is no timer
+    if (!timer_list_is_empty(tw)) {
+        timer_list_next(tw, sys_monotonic_time_u64(), scheduler_timeout_callback);
+    }
+}
+
+// Called with timer_spinlock held, by the scheduler that is going to poll
+// events. Returns how long it can sleep, in milliseconds, or -1 if it can sleep
+// until it is signaled. max_sleep_ms is -1 if there is no maximum.
+static int get_poller_timeout(GlobalContext *global, int max_sleep_ms)
+{
+    struct TimerList *tw = &global->timer_list;
+    if (timer_list_is_empty(tw) || tw->next_timer == 0) {
+        return max_sleep_ms;
     }
     uint64_t native_now = sys_monotonic_time_u64();
-    timer_list_next(tw, native_now, scheduler_timeout_callback);
-    if (tw->next_timer == 0) {
-        return -1;
-    }
     if (native_now >= tw->next_timer) {
         return 0;
     }
-    uint64_t wait_timeout = tw->next_timer - native_now;
-    uint64_t wait_timeout_ms = sys_monotonic_time_u64_to_ms(wait_timeout);
+    uint64_t wait_timeout_ms = sys_monotonic_time_u64_to_ms(tw->next_timer - native_now);
+    if (max_sleep_ms >= 0 && wait_timeout_ms > (uint64_t) max_sleep_ms) {
+        return max_sleep_ms;
+    }
     if (wait_timeout_ms > INT_MAX) {
         wait_timeout_ms = INT_MAX;
     }
@@ -153,6 +180,83 @@ static void scheduler_process_native_signal_messages(Context *ctx)
     }
 }
 
+// Caller must hold processes_spinlock. Returns the first process of the ready
+// queue that a scheduler can run right now, or NULL. An entry that is also
+// flagged Running is a signaled context that is still executing on another
+// scheduler.
+static Context *scheduler_find_runnable_ready(GlobalContext *global)
+{
+    struct ListHead *item;
+    LIST_FOR_EACH (item, &global->ready_processes) {
+        Context *ctx = GET_LIST_ENTRY(item, Context, processes_list_head);
+        if (!context_get_flags(ctx, Running)) {
+            return ctx;
+        }
+    }
+    return NULL;
+}
+
+// Caller must hold processes_spinlock.
+static void scheduler_mark_running(GlobalContext *global, Context *ctx)
+{
+    list_remove(&ctx->processes_list_head);
+    context_update_flags(ctx, ~Ready, Running);
+    if (ctx->native_handler) {
+        // Native handlers are marked as waiting
+        list_append(&global->waiting_processes, &ctx->processes_list_head);
+    } else {
+        list_append(&global->running_processes, &ctx->processes_list_head);
+    }
+#ifndef AVM_NO_SMP
+    if (list_is_empty(&global->ready_processes)) {
+        global->backlog_slices = 0;
+    }
+#endif
+}
+
+static Context *scheduler_first_runnable_ready(GlobalContext *global)
+{
+    SMP_SPINLOCK_LOCK(&global->processes_spinlock);
+    Context *result = scheduler_find_runnable_ready(global);
+    if (result) {
+        scheduler_mark_running(global, result);
+    }
+    SMP_SPINLOCK_UNLOCK(&global->processes_spinlock);
+    return result;
+}
+
+#ifndef AVM_NO_SMP
+// Caller must hold schedulers_mutex. Starts a scheduler if none is polling
+// events nor is about to: there should always be one, to fire the timers and to
+// run the ready processes that the other schedulers are too busy to run.
+static void scheduler_ensure_poller(GlobalContext *global)
+{
+    if (!global->waiting_scheduler
+        && global->parked_schedulers == 0
+        && global->running_schedulers > 0
+        && global->running_schedulers < global->online_schedulers
+        && !global->scheduler_stop_all) {
+        global->running_schedulers++;
+        smp_scheduler_start(global);
+    }
+}
+
+// Get another scheduler to look at the ready queue, if one is idle or can be
+// started. The caller must not hold processes_spinlock and must have released it
+// after changing the queue: a scheduler sets waiting_scheduler before it looks
+// at the queue, so either it saw the change or it is seen here.
+static void scheduler_wake_another(GlobalContext *global)
+{
+    if (global->waiting_scheduler) {
+        sys_signal(global);
+    } else if (global->running_schedulers < global->online_schedulers
+        && SMP_MUTEX_TRYLOCK(global->schedulers_mutex)) {
+        scheduler_ensure_poller(global);
+        SMP_MUTEX_UNLOCK(global->schedulers_mutex);
+    }
+}
+#endif
+
 static Context *scheduler_run0(GlobalContext *global)
 {
     // This function should return a new process to run.
@@ -210,64 +314,79 @@ static Context *scheduler_run0(GlobalContext *global)
                 return NULL;
             }
             if (!is_waiting) {
-                // Before entering the condition variable, signal the poll events
-                // so the thread polling on events can check the ready queue.
-                sys_signal(global);
+                // If a process is ready, process it instead of waking up
+                // the poller scheduler
+                result = scheduler_first_runnable_ready(global);
+                if (result != NULL) {
+                    break;
+                }
+
+                // Do not signal the poller: the ready queue was just checked,
+                // and a scheduler that adds to it from now on also checks it.
+                // Waking the poller here would let it take a process that was
+                // about to be run by the scheduler that made it ready, which
+                // would then have nothing to run, and so on.
+                global->parked_schedulers++;
                 smp_condvar_wait(global->schedulers_cv, global->schedulers_mutex);
+                global->parked_schedulers--;
                 is_waiting = !global->waiting_scheduler;
                 if (is_waiting) {
                     global->waiting_scheduler = true;
                 }
             }
         } while (!is_waiting);
+        // While this scheduler polls, the others can only become idle.
+        bool others_busy = global->running_schedulers - global->parked_schedulers > 1;
+        int max_sleep_ms = others_busy ? BUSY_POLL_TIMEOUT_MS : -1;
         SMP_MUTEX_UNLOCK(global->schedulers_mutex);
 #else
+        const bool is_waiting = true;
+        const int max_sleep_ms = -1;
         if (global->scheduler_stop_all) {
             return NULL;
         }
 #endif
-        // Only one scheduler is running in this section, using the
-        // condition variable. It nevertheless needs to wait on the timer_mutex
-        // as the timer wheel can be modified by another process.
+        // Any scheduler can fire the timers, but only the poller sleeps until
+        // the next one.
+        int wait_timeout = 0;
         SMP_SPINLOCK_LOCK(&global->timer_spinlock);
-        int32_t wait_timeout = update_timer_list(global);
+        update_timer_list(global);
+        if (is_waiting) {
+            wait_timeout = get_poller_timeout(global, max_sleep_ms);
+        }
         SMP_SPINLOCK_UNLOCK(&global->timer_spinlock);
 
-        SMP_SPINLOCK_LOCK(&global->processes_spinlock);
-        // Pick first ready which is not running.
-        struct ListHead *next_ready = list_first(&global->ready_processes);
-        while (next_ready != &global->ready_processes) {
-            result = GET_LIST_ENTRY(next_ready, Context, processes_list_head);
-            if (!(result->flags & Running)) {
-                list_remove(next_ready);
-                context_update_flags(result, ~Ready, Running);
-                if (result->native_handler) {
-                    // Native handlers are marked as waiting
-                    list_append(&global->waiting_processes, next_ready);
-                } else {
-                    list_append(&global->running_processes, next_ready);
-                }
-                break;
-            }
-            next_ready = next_ready->next;
-            result = NULL;
+        if (result == NULL) {
+            result = scheduler_first_runnable_ready(global);
         }
-        SMP_SPINLOCK_UNLOCK(&global->processes_spinlock);
 
-        if (result == NULL && !global->scheduler_stop_all) {
-            sys_poll_events(global, wait_timeout);
-        } else {
-            sys_poll_events(global, SYS_POLL_EVENTS_DO_NOT_WAIT);
-        }
+        // Only the poller scheduler drives the event loop.
+        if (is_waiting) {
+            if (result == NULL && !global->scheduler_stop_all) {
+                // The poller may block waiting for events.
+                sys_poll_events(global, wait_timeout);
+            } else {
+                sys_poll_events(global, SYS_POLL_EVENTS_DO_NOT_WAIT);
+            }
 #ifdef AVM_TASK_DRIVER_ENABLED
-        globalcontext_process_task_driver_queues(global);
+            // Two schedulers doing this at the same time could each take some of
+            // the messages of a task and deliver them in the wrong order.
+            globalcontext_process_task_driver_queues(global);
 #endif
+        }
         SMP_MUTEX_LOCK(global->schedulers_mutex);
     } while (result == NULL);
 
 #ifndef AVM_NO_SMP
-    global->waiting_scheduler = false;
-    smp_condvar_signal(global->schedulers_cv);
+    // Only the polling scheduler relinquishes the poller role.
+    if (is_waiting) {
+        global->waiting_scheduler = false;
+        // A single scheduler is enough until a second process is made ready.
+        if (global->running_schedulers > 1) {
+            scheduler_ensure_poller(global);
+        }
+        smp_condvar_signal(global->schedulers_cv);
+    }
     SMP_MUTEX_UNLOCK(global->schedulers_mutex);
 #endif
 
@@ -336,15 +455,64 @@ Context *scheduler_run(GlobalContext *global)
     return result;
 }
 
+#ifndef AVM_NO_SMP
+// Caller must hold processes_spinlock. A scheduler can switch to another process
+// without going through scheduler_run if it does not have to exit and if the
+// timers and the events are taken care of: by the poller or, when all the
+// schedulers are busy, by going through scheduler_run from time to time.
+static bool scheduler_can_switch_directly(GlobalContext *global)
+{
+    if (global->scheduler_stop_all || global->running_schedulers > global->online_schedulers) {
+        return false;
+    }
+    if (global->waiting_scheduler) {
+        return true;
+    }
+    if (++global->unpolled_slices < MAX_UNPOLLED_SLICES) {
+        return true;
+    }
+    global->unpolled_slices = 0;
+    return false;
+}
+#endif
+
 Context *scheduler_next(GlobalContext *global, Context *c)
 {
+    SMP_SPINLOCK_LOCK(&global->processes_spinlock);
+#ifndef AVM_NO_SMP
+    // c is still flagged Running, so this is another process
+    Context *next = scheduler_find_runnable_ready(global);
+    bool switch_directly = (next == NULL || !next->native_handler) && scheduler_can_switch_directly(global);
+    if (next == NULL && switch_directly) {
+        // Keep running c. It could be in ready queue, if it received a message.
+        scheduler_mark_running(global, c);
+        SMP_SPINLOCK_UNLOCK(&global->processes_spinlock);
+        return c;
+    }
+    bool wake_another = next != NULL && ++global->backlog_slices >= BACKLOG_SLICES_BEFORE_WAKE;
+    if (wake_another) {
+        global->backlog_slices = 0;
+    }
+#endif
     // Remove c from running and append it at the end of ready list
     // c could already be in ready queue, if it received a message.
-    SMP_SPINLOCK_LOCK(&global->processes_spinlock);
     list_remove(&c->processes_list_head);
     list_append(&global->ready_processes, &c->processes_list_head);
     context_update_flags(c, ~Running, NoFlags);
+#ifndef AVM_NO_SMP
+    if (switch_directly) {
+        scheduler_mark_running(global, next);
+    }
+#endif
     SMP_SPINLOCK_UNLOCK(&global->processes_spinlock);
+#ifndef AVM_NO_SMP
+    if (wake_another) {
+        scheduler_wake_another(global);
+    }
+    if (switch_directly) {
+        return next;
+    }
+#endif
 
     // Schedule.
     return scheduler_run(global);
@@ -360,17 +528,18 @@ static void scheduler_make_ready(Context *ctx)
     }
     list_remove(&ctx->processes_list_head);
 #ifndef AVM_NO_SMP
-    if (SMP_MUTEX_TRYLOCK(global->schedulers_mutex)) {
-        // Start a new scheduler if none are going to take this process.
-        if (!global->waiting_scheduler
-            && global->running_schedulers > 0
-            && global->running_schedulers < global->online_schedulers
-            && !context_get_flags(ctx, Running)) {
-            global->running_schedulers++;
-            smp_scheduler_start(global);
-        }
-        SMP_MUTEX_UNLOCK(global->schedulers_mutex);
-    }
+    // The readying scheduler will pick up this process itself (directly before
+    // parking, or on its next reschedule), so only wake another scheduler when
+    // there is already a *runnable* backlog to parallelize. If it is kept busy
+    // instead, scheduler_next or BUSY_POLL_TIMEOUT_MS get the process to run.
+    // ctx is not in ready_processes yet (it was just removed), and entries
+    // flagged Running are signaled contexts no scheduler can dispatch, so
+    // neither inflates the count.
+    bool ready_backlog = scheduler_find_runnable_ready(global) != NULL;
+    // If ctx is running, there is nothing new to run: it stays on its scheduler.
+    // Once in the queue and unlocked, ctx can be run and freed by another
+    // scheduler, so its flags cannot be read later.
+    bool is_running = context_get_flags(ctx, Running);
 #endif
     // Move to ready queue (from waiting or running)
     // The process may be running (it would be signaled), so mark it
@@ -379,13 +548,8 @@ static void scheduler_make_ready(Context *ctx)
     list_append(&global->ready_processes, &ctx->processes_list_head);
     SMP_SPINLOCK_UNLOCK(&global->processes_spinlock);
 #ifndef AVM_NO_SMP
-    if (SMP_MUTEX_TRYLOCK(global->schedulers_mutex)) {
-        if (global->waiting_scheduler) {
-            sys_signal(global);
-        }
-        SMP_MUTEX_UNLOCK(global->schedulers_mutex);
-    } else {
-        sys_signal(global);
+    if (!is_running && (ready_backlog || !global->waiting_scheduler)) {
+        scheduler_wake_another(global);
     }
 #elif defined(AVM_TASK_DRIVER_ENABLED)
     sys_signal(global);

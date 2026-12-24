@@ -135,6 +135,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a 64-bit magnitude, such as `(1 bsl 63) rem 7`
 - Fixed `rem` crashing the VM when the most negative boxed integer is divided by `-1`, such as
   `-(1 bsl 63) rem -1` on x86_64
+- Fixed a lock never released when a driver task sends a message to a process that is dead, which could
+  block the creation and the termination of processes
 - Fixed the xtensa JIT losing a value held across a call when few registers were free, for
   example corrupting a binary built with a `little` utf16 segment followed by other segments
 - Fixed `erlang:list_to_binary/1`, `erlang:iolist_to_binary/1`, `erlang:iolist_size/1` and the
@@ -323,6 +325,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TERM_BOXED_REFERENCE_MAX_SIZE` to fit any reference. `REF_SIZE` still expands to the short
   reference size, but now emits a compiler warning
 - On ESP32 platform, when starting wifi as a station (client), disable wifi power save so TCP servers are reachable
+- Improved SMP scheduler performance; resources stopped with `ERL_NIF_SELECT_STOP_SCHEDULED` are
+  now released asynchronously by the polling scheduler, as the `enif_select` specification allows
 
 ### Removed
 - Removed `ahttp_client` support for obsolete line folding (RFC 9112 §5.2); folded header and
