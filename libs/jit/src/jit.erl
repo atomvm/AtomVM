@@ -2221,10 +2221,11 @@ first_pass(<<?OP_SWAP, Rest0/binary>>, MMod, MSt0, State) ->
     {MSt1, ArgA, Rest1} = decode_dest(Rest0, MMod, MSt0),
     {MSt2, ArgB, Rest2} = decode_dest(Rest1, MMod, MSt1),
     ?TRACE("OP_SWAP ~p, ~p\n", [ArgA, ArgB]),
-    {MSt3, Reg} = MMod:move_to_native_register(MSt2, ArgA),
+    % ArgA is written after it is read, so its pointer has to be kept
+    {MSt3, Reg} = MMod:copy_to_native_register(MSt2, ArgA),
     MSt4 = MMod:move_to_vm_register(MSt3, ArgB, ArgA),
     MSt5 = MMod:move_to_vm_register(MSt4, Reg, ArgB),
-    MSt6 = MMod:free_native_registers(MSt5, [Reg]),
+    MSt6 = MMod:free_native_registers(MSt5, [Reg, ArgA, ArgB]),
     ?ASSERT_ALL_NATIVE_FREE(MSt6),
     first_pass(Rest2, MMod, MSt6, State);
 % 170
