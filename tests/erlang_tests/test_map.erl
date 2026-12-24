@@ -20,7 +20,7 @@
 
 -module(test_map).
 
--export([start/0]).
+-export([start/0, update_assoc/18, update_exact/18, last/18]).
 
 start() ->
     ok = test_is_map_bif(),
@@ -31,6 +31,7 @@ start() ->
     ok = test_extend_map(),
     ok = test_large_integer_value(),
     ok = test_exact_map(),
+    ok = test_update_with_many_registers(),
     ok = test_generate_map(),
     ok = test_compare(),
     ok = test_match_case(),
@@ -215,6 +216,40 @@ test_exact_map_missing_key(Map, Key) ->
         error:{badkey, Key} ->
             ok
     end.
+
+test_update_with_many_registers() ->
+    #{{k, 1} := 17, {k, 2} := 18, {k, 3} := 16#123456789AB} =
+        M = ?MODULE:update_assoc(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18),
+    3 = map_size(M),
+    #{{k, 1} := x, {k, 2} := 16#23456789ABC, {k, 3} := 16#123456789AB} =
+        N = ?MODULE:update_exact(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, x, M),
+    3 = map_size(N),
+    ok =
+        try
+            ?MODULE:update_exact(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, x, #{
+                {k, 1} => 1
+            }),
+            fail
+        catch
+            error:{badkey, {k, 2}} -> ok
+        end,
+    ok.
+
+%% The last arguments, and the destinations, are in x16 and x17
+update_assoc(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, X, Y) ->
+    ?MODULE:last(
+        A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, Y, #{
+            {k, 1} => X, {k, 2} => Y, {k, 3} => 16#123456789AB
+        }
+    ).
+
+update_exact(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, X, M) ->
+    ?MODULE:last(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, a, M#{
+        {k, 1} := X, {k, 2} := 16#23456789ABC
+    }).
+
+last(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, _, M) ->
+    M.
 
 test_generate_map() ->
     ok = test_entries([]),

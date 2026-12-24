@@ -2002,6 +2002,28 @@ add_label_reference_test() ->
     _Offset = ?BACKEND:offset(State3),
     ok.
 
+%% The register after the last one, that keeps a term during garbage collection
+extra_x_register_test() ->
+    Code = fun(Fun) ->
+        State0 = ?BACKEND:new(0, jit_stream_binary, jit_stream_binary:new(0)),
+        State1 = ?BACKEND:jump_table(State0, 1),
+        State2 = Fun(?BACKEND:add_label(State1, 0)),
+        ?BACKEND:stream(?BACKEND:return_labels_and_lines(State2, []))
+    end,
+    Read = fun(XReg) ->
+        Code(fun(State0) ->
+            {State1, Local} = ?BACKEND:move_to_native_register(State0, {x_reg, XReg}),
+            ?BACKEND:free_native_registers(State1, [Local])
+        end)
+    end,
+    Write = fun(XReg) ->
+        Code(fun(State) -> ?BACKEND:move_to_vm_register(State, 42, {x_reg, XReg}) end)
+    end,
+    ?assertEqual(Read(16), Read(extra)),
+    ?assertEqual(Write(16), Write(extra)),
+    ?assertNotEqual(Read(15), Read(extra)),
+    ?assertNotEqual(Write(15), Write(extra)).
+
 call_primitive_with_cp_test() ->
     State0 = ?BACKEND:new(0, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 1),

@@ -726,6 +726,8 @@ move_to_vm_register(State0, Value, {ptr, Local}) ->
         (jit_wasm32_asm:i32_store(2, 0))/binary
     >>,
     emit(State0, Code);
+move_to_vm_register(State0, Value, {x_reg, extra}) ->
+    move_to_vm_register(State0, Value, {x_reg, ?MAX_REG});
 move_to_vm_register(State0, Value, {x_reg, N}) ->
     %% Store value to ctx->x[N]
     %% ctx->x is at CTX_X_OFFSET, each x register is 4 bytes (word_size)
@@ -1437,6 +1439,8 @@ emit_value_to_stack({free, Local}) when is_atom(Local) ->
     jit_wasm32_asm:local_get(Local);
 emit_value_to_stack({free, Imm}) when is_integer(Imm) ->
     jit_wasm32_asm:i32_const(to_i32(Imm));
+emit_value_to_stack({x_reg, extra}) ->
+    emit_value_to_stack({x_reg, ?MAX_REG});
 emit_value_to_stack({x_reg, N}) ->
     %% Load ctx->x[N]
     Offset = ?CTX_X_OFFSET + N * 4,
