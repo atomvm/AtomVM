@@ -228,6 +228,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an unboxed integer: it now raises `overflow`, as it already did on `avm_int_t` overflow
 - Fixed `gen_tcp:recv/2,3` with the inet backend on generic_unix aborting the VM on a negative
   length: it now returns `{error, badarg}`, as does `gen_udp:recv/2,3`
+- Fixed `term_to_binary/1,2` truncating the length of a list of more than 65535 bytes,
+  which is now encoded as `LIST_EXT` like OTP does
+- Fixed `binary_to_term/1` accepting `ATOM_UTF8_EXT` atoms longer than 255 characters,
+  which created atoms with a wrong or truncated name
+- Fixed `binary_to_term/1,2` reserving too little heap for a `nonode@nohost` reference
+  that is decoded as an external reference
+- Fixed crashes when `is_function/2`, `erlang:fun_info/2`, `erlang:fun_to_list/1`,
+  comparisons or `spawn/1` were used on a fun decoded while its module was not loaded
+- Fixed `binary_to_term/1,2` reading past the funs table of a loaded module when
+  decoding a fun with an index that the module does not have
 
 ## [0.7.0-beta.0] - 2026-09-28
 

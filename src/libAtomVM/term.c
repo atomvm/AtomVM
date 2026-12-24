@@ -47,6 +47,38 @@ _Static_assert(
 // Make sure avm_int_t can always fit into size_t
 _Static_assert(SIZE_MAX >= AVM_INT_MAX, "SIZE_MAX < AVM_INT_MAX is an unsupported configuration.");
 
+// Fields of a local fun. A fun decoded by binary_to_term when its module was
+// not loaded keeps the module name, arity, old index and old uniq in the fun,
+// followed by the free variables, instead of a pointer to the module.
+struct LocalFun
+{
+    term module_name;
+    uint32_t index;
+    uint32_t old_index;
+    uint32_t old_uniq;
+    uint32_t num_freeze;
+    const term *freeze;
+};
+
+static void term_get_local_fun(const term *boxed_value, struct LocalFun *fun)
+{
+    fun->index = term_to_int32(boxed_value[2]);
+    if (term_is_atom(boxed_value[1])) {
+        fun->module_name = boxed_value[1];
+        fun->old_index = term_to_int32(boxed_value[4]);
+        fun->old_uniq = term_to_int32(boxed_value[5]);
+        fun->num_freeze = term_get_size_from_boxed_header(boxed_value[0]) - 5;
+        fun->freeze = boxed_value + 6;
+    } else {
+        const Module *fun_module = (const Module *) boxed_value[1];
+        uint32_t arity;
+        fun->module_name = module_get_name(fun_module);
+        module_get_fun_arity_old_index_uniq(fun_module, fun->index, &arity, &fun->old_index, &fun->old_uniq);
+        fun->num_freeze = module_get_fun_freeze(fun_module, fun->index);
+        fun->freeze = boxed_value + 3;
+    }
+}
+
 enum TermTypeIndex
 {
     TERM_TYPE_INDEX_INVALID = 0,
@@ -263,17 +295,14 @@ int term_funprint(PrinterFun *fun, term t, const GlobalContext *global)
             return ret;
 
         } else {
-            Module *fun_module = (Module *) boxed_value[1];
+            struct LocalFun local_fun;
+            term_get_local_fun(boxed_value, &local_fun);
 
-            term module_name_atom = module_get_name(fun_module);
-            atom_index_t module_atom_index = term_to_atom_index(module_name_atom);
+            atom_index_t module_atom_index = term_to_atom_index(local_fun.module_name);
             size_t module_name_len;
             const uint8_t *module_name = atom_table_get_atom_string(global->atom_table, module_atom_index, &module_name_len);
-            uint32_t fun_index = term_to_int32(boxed_value[2]);
-            uint32_t arity, old_index, old_uniq;
-            module_get_fun_arity_old_index_uniq(fun_module, fun_index, &arity, &old_index, &old_uniq);
             int ret = fun->print(fun, "#Fun<%.*s.%" PRIu32 ".%" PRIu32 ">", (int) module_name_len,
-                module_name, old_index, old_uniq);
+                module_name, local_fun.old_index, local_fun.old_uniq);
             return ret;
         }
 
@@ -896,15 +925,13 @@ TermCompareResult term_compare(term t, term other, TermCompareOpts opts, GlobalC
                             t = module_atom;
                             other = other_module_atom;
                         } else if (!term_is_external_fun(t) && !term_is_external_fun(other)) {
-                            const term *boxed_value = term_to_const_term_ptr(t);
-                            Module *fun_module = (Module *) boxed_value[1];
-                            term module_name_atom = module_get_name(fun_module);
-                            atom_index_t module_atom_index = term_to_atom_index(module_name_atom);
+                            struct LocalFun local_fun;
+                            term_get_local_fun(term_to_const_term_ptr(t), &local_fun);
+                            atom_index_t module_atom_index = term_to_atom_index(local_fun.module_name);
 
-                            const term *other_boxed_value = term_to_const_term_ptr(other);
-                            Module *other_fun_module = (Module *) other_boxed_value[1];
-                            term other_module_name_atom = module_get_name(other_fun_module);
-                            atom_index_t other_module_atom_index = term_to_atom_index(other_module_name_atom);
+                            struct LocalFun other_local_fun;
+                            term_get_local_fun(term_to_const_term_ptr(other), &other_local_fun);
+                            atom_index_t other_module_atom_index = term_to_atom_index(other_local_fun.module_name);
 
                             int module_cmp_result = atom_table_cmp_using_atom_index(
                                 global->atom_table, module_atom_index, other_module_atom_index);
@@ -914,26 +941,24 @@ TermCompareResult term_compare(term t, term other, TermCompareOpts opts, GlobalC
                                 goto unequal;
                             }
 
-                            uint32_t fun_index = term_to_int32(boxed_value[2]);
-                            uint32_t other_fun_index = term_to_int32(other_boxed_value[2]);
+                            uint32_t fun_index = local_fun.index;
+                            uint32_t other_fun_index = other_local_fun.index;
 
                             if (fun_index != other_fun_index) {
                                 result = (fun_index > other_fun_index) ? TermGreaterThan : TermLessThan;
                                 goto unequal;
                             }
 
-                            uint32_t arity, old_index, old_uniq;
-                            module_get_fun_arity_old_index_uniq(fun_module, fun_index, &arity, &old_index, &old_uniq);
-                            uint32_t other_arity, other_old_index, other_old_uniq;
-                            module_get_fun_arity_old_index_uniq(other_fun_module, other_fun_index, &other_arity, &other_old_index, &other_old_uniq);
+                            uint32_t old_uniq = local_fun.old_uniq;
+                            uint32_t other_old_uniq = other_local_fun.old_uniq;
 
                             if (old_uniq != other_old_uniq) {
                                 result = (old_uniq > other_old_uniq) ? TermGreaterThan : TermLessThan;
                                 goto unequal;
                             }
 
-                            uint32_t num_freeze = module_get_fun_freeze(fun_module, fun_index);
-                            uint32_t other_num_freeze = module_get_fun_freeze(other_fun_module, other_fun_index);
+                            uint32_t num_freeze = local_fun.num_freeze;
+                            uint32_t other_num_freeze = other_local_fun.num_freeze;
 
                             if (num_freeze != other_num_freeze) {
                                 result = (num_freeze > other_num_freeze) ? TermGreaterThan : TermLessThan;
@@ -941,16 +966,15 @@ TermCompareResult term_compare(term t, term other, TermCompareOpts opts, GlobalC
                             } else if (num_freeze == 0) {
                                 CMP_POP_AND_CONTINUE();
                             } else {
-                                uint32_t freeze_base = 3;
                                 for (uint32_t i = num_freeze - 1; i >= 1; i--) {
-                                    if (temp_stack_push(&temp_stack, boxed_value[i + freeze_base]) != TempStackOk
-                                        || temp_stack_push(&temp_stack, other_boxed_value[i + freeze_base]) != TempStackOk) {
+                                    if (temp_stack_push(&temp_stack, local_fun.freeze[i]) != TempStackOk
+                                        || temp_stack_push(&temp_stack, other_local_fun.freeze[i]) != TempStackOk) {
                                         return TermCompareMemoryAllocFail;
                                     }
                                 }
 
-                                t = boxed_value[freeze_base];
-                                other = other_boxed_value[freeze_base];
+                                t = local_fun.freeze[0];
+                                other = other_local_fun.freeze[0];
                             }
 
                         } else {
@@ -1214,6 +1238,19 @@ void term_get_function_mfa(term fun, term *m, term *f, term *a)
         }
         if (f != NULL) {
             *f = boxed_value[2];
+        }
+        if (a != NULL) {
+            *a = boxed_value[3];
+        }
+        return;
+    }
+    if (term_is_atom(boxed_value[1])) {
+        // fun decoded when its module was not loaded, its name is not known
+        if (m != NULL) {
+            *m = boxed_value[1];
+        }
+        if (f != NULL) {
+            *f = term_nil();
         }
         if (a != NULL) {
             *a = boxed_value[3];

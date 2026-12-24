@@ -1280,22 +1280,30 @@ first_pass(<<?OP_IS_FUNCTION2, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt4, Arity} = term_to_int(ArityTerm, Label, MMod, MSt3),
     {MSt5, ModuleReg} = MMod:get_array_element(MSt4, FuncPtr, 1),
     {MSt6, IndexOrModuleReg} = MMod:get_array_element(MSt5, FuncPtr, 2),
+    ArityInFun = fun(BSt0) ->
+        BSt1 = MMod:free_native_registers(BSt0, [IndexOrModuleReg]),
+        {BSt2, FunArity} = MMod:get_array_element(BSt1, FuncPtr, 3),
+        {BSt3, FunArityReg} = MMod:shift_right(BSt2, {free, FunArity}, 4),
+        cond_jump_to_label({'(int)', {free, FunArityReg}, '!=', Arity}, Label, MMod, BSt3)
+    end,
     MSt7 = MMod:if_else_block(
         MSt6,
         {IndexOrModuleReg, '&', ?TERM_IMMED2_TAG_MASK, '!=', ?TERM_IMMED2_ATOM},
         fun(BSt0) ->
-            {BSt1, IndexReg} = MMod:shift_right(BSt0, {free, IndexOrModuleReg}, 4),
-            {BSt2, FunArity} = MMod:call_primitive(BSt1, ?PRIM_MODULE_GET_FUN_ARITY, [
-                ModuleReg, {free, IndexReg}
-            ]),
-            cond_jump_to_label({'(int)', {free, FunArity}, '!=', Arity}, Label, MMod, BSt2)
+            MMod:if_else_block(
+                BSt0,
+                {ModuleReg, '&', ?TERM_IMMED2_TAG_MASK, '!=', ?TERM_IMMED2_ATOM},
+                fun(CSt0) ->
+                    {CSt1, IndexReg} = MMod:shift_right(CSt0, {free, IndexOrModuleReg}, 4),
+                    {CSt2, FunArity} = MMod:call_primitive(CSt1, ?PRIM_MODULE_GET_FUN_ARITY, [
+                        ModuleReg, {free, IndexReg}
+                    ]),
+                    cond_jump_to_label({'(int)', {free, FunArity}, '!=', Arity}, Label, MMod, CSt2)
+                end,
+                ArityInFun
+            )
         end,
-        fun(BSt0) ->
-            BSt1 = MMod:free_native_registers(BSt0, [IndexOrModuleReg]),
-            {BSt2, FunArity} = MMod:get_array_element(BSt1, FuncPtr, 3),
-            {BSt3, FunArityReg} = MMod:shift_right(BSt2, {free, FunArity}, 4),
-            cond_jump_to_label({'(int)', {free, FunArityReg}, '!=', Arity}, Label, MMod, BSt3)
-        end
+        ArityInFun
     ),
     MSt8 = MMod:free_native_registers(MSt7, [FuncPtr, ModuleReg, Arity]),
     ?ASSERT_ALL_NATIVE_FREE(MSt8),
