@@ -25,6 +25,8 @@ set(HEADER_FILES
     otp_socket_platform.h
     generic_unix_sys.h
     mapped_file.h
+    memory_limit.h
+    memory_limit_wrap.h
     platform_defaultatoms.def
     platform_defaultatoms.h
     ../../../libAtomVM/otp_net.h
@@ -34,6 +36,7 @@ set(HEADER_FILES
 set(SOURCE_FILES
     otp_socket_platform.c
     mapped_file.c
+    memory_limit.c
     platform_defaultatoms.c
     platform_nifs.c
     smp.c
