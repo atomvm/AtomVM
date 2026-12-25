@@ -2320,7 +2320,7 @@ static term nif_erlang_make_tuple_2(Context *ctx, int argc, term argv[])
 
     avm_int_t count_elem = term_to_int(argv[0]);
 
-    if (UNLIKELY(count_elem < 0)) {
+    if (UNLIKELY(count_elem < 0 || count_elem > TUPLE_MAX_ARITY)) {
         RAISE_ERROR(BADARG_ATOM);
     }
 
@@ -2388,7 +2388,7 @@ static term nif_erlang_delete_element_2(Context *ctx, int argc, term argv[])
 
     int old_tuple_size = term_get_tuple_arity(argv[1]);
 
-    if (UNLIKELY((delete_index > old_tuple_size) || (delete_index < 0))) {
+    if (UNLIKELY((delete_index >= old_tuple_size) || (delete_index < 0))) {
         RAISE_ERROR(BADARG_ATOM);
     }
 
@@ -2698,10 +2698,14 @@ static term nif_erlang_atom_to_binary(Context *ctx, int argc, term argv[])
         }
         return term_from_const_binary(atom_data, atom_len, &ctx->heap, glb);
     } else {
-        if (UNLIKELY(memory_ensure_free_opt(ctx, term_binary_heap_size(atom_len), MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
+        // Even if the UTF-8 name is long enough to be a refc binary, the
+        // latin1 result may be short enough to be a heap binary, which may
+        // take more heap in certain situations. So reserve for the latin1
+        // length, not the UTF-8 one.
+        size_t encoded_len = unicode_buf_utf8_len(atom_data, atom_len);
+        if (UNLIKELY(memory_ensure_free_opt(ctx, term_binary_heap_size(encoded_len), MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
             RAISE_ERROR(OUT_OF_MEMORY_ATOM);
         }
-        size_t encoded_len = unicode_buf_utf8_len(atom_data, atom_len);
         term binary = term_create_uninitialized_binary(encoded_len, &ctx->heap, glb);
         char *binary_data = (char *) term_binary_data(binary);
         size_t in_pos = 0;
@@ -3821,12 +3825,15 @@ static term nif_binary_copy(Context *ctx, int argc, term argv[])
 
     if (argc == 2) {
         term count_term = argv[1];
-        VALIDATE_VALUE(count_term, term_is_integer);
+        VALIDATE_VALUE(count_term, term_is_non_neg_int);
         count = term_to_int(count_term);
     }
 
     size_t size = term_binary_size(bin_term);
-    size_t dest_size = size * count;
+    size_t dest_size;
+    if (UNLIKELY(__builtin_mul_overflow(size, count, &dest_size) || dest_size > TERM_MAX_BINARY_SIZE)) {
+        RAISE_ERROR(SYSTEM_LIMIT_ATOM);
+    }
 
     size_t alloc_heap_size = term_binary_heap_size(dest_size);
     if (UNLIKELY(memory_ensure_free_with_roots(ctx, alloc_heap_size, 1, &bin_term, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
@@ -3834,6 +3841,9 @@ static term nif_binary_copy(Context *ctx, int argc, term argv[])
     }
 
     term result = term_create_uninitialized_binary(dest_size, &ctx->heap, ctx->global);
+    if (UNLIKELY(term_is_invalid_term(result))) {
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+    }
     uint8_t *dest = (uint8_t *) term_binary_data(result);
     const void *src = (const void *) term_binary_data(bin_term);
     for (size_t i = 0; i < count; i++) {
