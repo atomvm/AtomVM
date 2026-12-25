@@ -240,6 +240,70 @@ call_primitive_extended_regs_test() ->
     >>,
     ?assertStream(riscv32, Dump, Stream).
 
+% The register of a pointer must not be used to load the address of the primitive
+call_primitive_no_free_regs_kept_ptr_test() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    {State1, RegA} = ?BACKEND:call_primitive(State0, ?PRIM_EXTENDED_REGISTER_PTR, [ctx, 19]),
+    {State2, LastReg} = lists:foldl(
+        fun(X, {AccState, _Reg}) -> ?BACKEND:move_to_native_register(AccState, {x_reg, X}) end,
+        {State1, undefined},
+        lists:seq(1, 6)
+    ),
+    {State3, _ResultReg} = ?BACKEND:call_primitive(State2, ?PRIM_PUT_LIST, [
+        ctx, {ptr, RegA}, {free, LastReg}
+    ]),
+    Stream = ?BACKEND:stream(State3),
+    Dump = <<
+        "   0:  04862f83            lw  t6,72(a2)\n"
+        "   4:  1141                addi  sp,sp,-16\n"
+        "   6:  c006                sw  ra,0(sp)\n"
+        "   8:  c22a                sw  a0,4(sp)\n"
+        "   a:  c42e                sw  a1,8(sp)\n"
+        "   c:  c632                sw  a2,12(sp)\n"
+        "   e:  45cd                li  a1,19\n"
+        "  10:  9f82                jalr  t6\n"
+        "  12:  8faa                mv  t6,a0\n"
+        "  14:  4082                lw  ra,0(sp)\n"
+        "  16:  4512                lw  a0,4(sp)\n"
+        "  18:  45a2                lw  a1,8(sp)\n"
+        "  1a:  4632                lw  a2,12(sp)\n"
+        "  1c:  0141                addi  sp,sp,16\n"
+        "  1e:  01c52f03            lw  t5,28(a0)\n"
+        "  22:  02052e83            lw  t4,32(a0)\n"
+        "  26:  02452e03            lw  t3,36(a0)\n"
+        "  2a:  02852383            lw  t2,40(a0)\n"
+        "  2e:  02c52303            lw  t1,44(a0)\n"
+        "  32:  03052283            lw  t0,48(a0)\n"
+        "  36:  fd010113            addi  sp,sp,-48\n"
+        "  3a:  c006                sw  ra,0(sp)\n"
+        "  3c:  c22a                sw  a0,4(sp)\n"
+        "  3e:  c42e                sw  a1,8(sp)\n"
+        "  40:  c632                sw  a2,12(sp)\n"
+        "  42:  c87e                sw  t6,16(sp)\n"
+        "  44:  ca7a                sw  t5,20(sp)\n"
+        "  46:  cc76                sw  t4,24(sp)\n"
+        "  48:  ce72                sw  t3,28(sp)\n"
+        "  4a:  d01e                sw  t2,32(sp)\n"
+        "  4c:  d21a                sw  t1,36(sp)\n"
+        "  4e:  03462f03            lw  t5,52(a2)\n"
+        "  52:  000fa583            lw  a1,0(t6)\n"
+        "  56:  8616                mv  a2,t0\n"
+        "  58:  9f02                jalr  t5\n"
+        "  5a:  82aa                mv  t0,a0\n"
+        "  5c:  4082                lw  ra,0(sp)\n"
+        "  5e:  4512                lw  a0,4(sp)\n"
+        "  60:  45a2                lw  a1,8(sp)\n"
+        "  62:  4632                lw  a2,12(sp)\n"
+        "  64:  4fc2                lw  t6,16(sp)\n"
+        "  66:  4f52                lw  t5,20(sp)\n"
+        "  68:  4ee2                lw  t4,24(sp)\n"
+        "  6a:  4e72                lw  t3,28(sp)\n"
+        "  6c:  5382                lw  t2,32(sp)\n"
+        "  6e:  5312                lw  t1,36(sp)\n"
+        "  70:  03010113            addi  sp,sp,48"
+    >>,
+    ?assertStream(riscv32, Dump, Stream).
+
 call_primitive_few_free_regs_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, t6} = ?BACKEND:move_to_native_register(State0, 1),
