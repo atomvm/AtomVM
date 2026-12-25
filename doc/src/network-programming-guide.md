@@ -659,8 +659,8 @@ AtomVM provides a minimal subset of the OTP [`ssl`](./apidocs/erlang/estdlib/ssl
 API, for TLS client and server connections. On WiFi devices, establish network connectivity
 before opening a TLS connection. Start the SSL service with `ssl:start/0`. For a client
 connection, use `ssl:connect/3`, `ssl:send/2`, `ssl:recv/2`, and `ssl:close/1`. Connections
-are passive unless `{active, true}` or `{active, once}` is given, and the certificate
-verification option supported for a client is `{verify, verify_none}`.
+are active by default, as in OTP: pass `{active, false}` to read with `ssl:recv/2`, and the
+certificate verification option supported for a client is `{verify, verify_none}`.
 
 ```{warning}
 `verify_none` disables server certificate verification. The connection is encrypted,
@@ -744,12 +744,11 @@ unsupported option makes `ssl:listen/2` and `ssl:handshake/3` return `{error, {o
 
 ### Socket modes
 
-Accepted server sockets are **active by default**, as in OTP: application data is
-delivered to the process that performed the handshake as `{ssl, Socket, Data}` messages,
-one per TLS record.  With the `{active, false}` option, accepted sockets are passive and
-application data is read synchronously with `ssl:recv/2`, which returns `{ok, Data}` or
-`{error, Reason}`.  Client sockets created with `ssl:connect/3` are passive unless
-`{active, true}` or `{active, once}` is given.
+TLS sockets are **active by default**, as in OTP: application data is delivered to the
+process that created the socket (the caller of `ssl:connect/3` or `ssl:handshake/1,2,3`) as
+`{ssl, Socket, Data}` messages, one per TLS record.  With the `{active, false}` option, a
+socket is passive and application data is read synchronously with `ssl:recv/2`, which
+returns `{ok, Data}` or `{error, Reason}`.
 
 Active mode is requested with the `{active, true}` and `{active, once}` options of
 `ssl:connect/3` and `ssl:listen/2` (or with `ssl:setopts/2` on active sockets), and passive
@@ -778,8 +777,8 @@ In practice:
 - Passive sockets (`{active, false}`) read data with `ssl:recv/2`, not with a `receive` loop.
 - Active sockets read data in a `receive` loop matching `{ssl, Socket, Data}`,
   `{ssl_closed, Socket}` and `{ssl_error, Socket, Reason}`.
-- Clients and servers pass the active mode options to `ssl:connect/3` and `ssl:listen/2`
-  (`ahttp_client:connect/4` defaults to `{active, true}`, as OTP does).
+- Clients and servers are active by default, as in OTP; pass `{active, false}` to read with
+  `ssl:recv/2` (`ahttp_client:connect/4` also defaults to `{active, true}`).
 
 ```{seealso}
 For the OTP `ssl` module documentation, see

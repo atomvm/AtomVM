@@ -65,6 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   single-process access of the ssl module
 
 ### Changed
+- `ssl:connect/3` now defaults to active mode, as in OTP: applications that read from a client
+  socket with `ssl:recv/2` must pass `{active, false}`
 - With BSD sockets (generic_unix, ESP32), `socket:connect/2` returns the reason a connect failed,
   as OTP does (`{error, econnrefused}`, `{error, etimedout}`, `{error, ehostunreach}`...), instead
   of `{error, closed}`. On ESP32, Wi-Fi down gives `{error, ehostunreach}`, and a refused port gives

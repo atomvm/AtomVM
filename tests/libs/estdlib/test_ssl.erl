@@ -238,6 +238,7 @@ test_server_tls() ->
             ok = test_server_nodelay(),
             ok = test_mode_list(),
             ok = test_active(),
+            ok = test_client_active_default(),
             ok = test_active_once(),
             ok = test_active_setopts_false(),
             ok = test_active_controlling_process(),
@@ -642,6 +643,43 @@ test_active() ->
     %% crashing, and close/1 is idempotent.
     {error, closed} = ssl:send(ServerSocket, <<"ping">>),
     {error, closed} = ssl:recv(ServerSocket, 0),
+    ok = ssl:close(ServerSocket),
+    ok = ssl:close(ListenSocket),
+    ok.
+
+%% Client sockets are active by default, as in OTP: ssl:connect/3 with no
+%% {active, ...} option delivers application data as {ssl, Socket, Data}
+%% messages, and recv/2 returns {error, einval} on the active socket.
+test_client_active_default() ->
+    Port = 18470,
+    {ok, ListenSocket} = ssl:listen(Port, server_options() ++ [{mode, list}]),
+    Parent = self(),
+    spawn(fun() ->
+        Result =
+            try
+                {ok, ClientSocket} = ssl:connect(
+                    {127, 0, 0, 1}, Port, [{verify, verify_none}, {mode, list}]
+                ),
+                receive
+                    {ssl, ClientSocket, "ping"} -> ok
+                after 5000 ->
+                    error(client_default_active_timeout)
+                end,
+                {error, einval} = ssl:recv(ClientSocket, 0),
+                ok = ssl:send(ClientSocket, <<"pong">>),
+                ok = ssl:close(ClientSocket),
+                ok
+            catch
+                Class:Reason:Stacktrace ->
+                    {error, {Class, Reason, Stacktrace}}
+            end,
+        Parent ! {client_result, Result}
+    end),
+    {ok, ServerSocket0} = ssl:transport_accept(ListenSocket, 5000),
+    {ok, ServerSocket} = ssl:handshake(ServerSocket0, 5000),
+    ok = ssl:send(ServerSocket, <<"ping">>),
+    {ok, "pong"} = ssl:recv(ServerSocket, 4),
+    ok = assert_client_result(),
     ok = ssl:close(ServerSocket),
     ok = ssl:close(ListenSocket),
     ok.

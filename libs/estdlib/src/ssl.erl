@@ -26,27 +26,26 @@
 %% handshake/1,2,3), and the x509_crt_parse/1 and pk_parse_key/2 extensions
 %% (which exist because AtomVM has no public_key module).
 %%
-%% <em><b>Socket modes.</b></em> Accepted server sockets are active by
-%% default, as in OTP: application data is delivered to the process that
-%% performed the handshake as {ssl, Socket, Data} messages, one per TLS
-%% record, while {ssl_closed, Socket} and {ssl_error, Socket, Reason}
-%% messages report the end of the connection.  Client sockets created with
-%% ssl:connect/3 are passive unless {active, true} or {active, once} is
-%% given: data is read synchronously with ssl:recv/2, which returns
-%% {ok, Data} or {error, Reason}.  Data is a byte list by default, as in
-%% OTP, and a binary with the binary, {mode, binary} or {binary, true}
-%% options (the mode of the socket is fixed when it is created, as
-%% ssl:setopts/2 only switches the active mode).
+%% <em><b>Socket modes.</b></em> TLS sockets are active by default, as in
+%% OTP: application data is delivered to the process that created the
+%% socket (the caller of ssl:connect/3 or ssl:handshake/1,2,3) as
+%% {ssl, Socket, Data} messages, one per TLS record, while {ssl_closed,
+%% Socket} and {ssl_error, Socket, Reason} messages report the end of the
+%% connection.  With the {active, false} option, a socket is passive: data
+%% is read synchronously with ssl:recv/2, which returns {ok, Data} or
+%% {error, Reason}.  Data is a byte list by default, as in OTP, and a binary
+%% with the binary, {mode, binary} or {binary, true} options (the mode of
+%% the socket is fixed when it is created, as ssl:setopts/2 only switches
+%% the active mode).
 %%
-%% Active mode is requested with the {active, true} and {active, once}
-%% options of ssl:connect/3 and ssl:listen/2 (or with ssl:setopts/2 on
-%% active sockets), and passive mode with {active, false}.  As in OTP,
-%% recv/2 requires passive mode (it returns {error, einval} otherwise) and
-%% exactly one message is delivered per {active, once}.  Unlike OTP,
-%% {active, N} counts are not supported.  The owner of a socket is the
-%% process that created it; ownership can be transferred with
-%% ssl:controlling_process/2, and when the owner dies the connection is
-%% closed.
+%% The {active, true}, {active, once} and {active, false} options of
+%% ssl:connect/3 and ssl:listen/2 (and ssl:setopts/2 on active sockets)
+%% select the mode.  As in OTP, recv/2 requires passive mode (it returns
+%% {error, einval} otherwise) and exactly one message is delivered per
+%% {active, once}.  Unlike OTP, {active, N} counts are not supported.  The
+%% owner of a socket is the process that created it; ownership can be
+%% transferred with ssl:controlling_process/2, and when the owner dies the
+%% connection is closed.
 %%
 %% <em><b>How active mode is implemented.</b></em> The mbedTLS context is
 %% bound directly to the underlying socket with synchronous send/recv
@@ -278,11 +277,12 @@ terminate(_Reason, _State) ->
 
 %% @doc Connects to a TLS server and performs the TLS handshake.
 %%
-%% The socket is passive unless the {active, true} or {active, once} option
-%% is given (see the module documentation for the socket modes). Passive
-%% sockets receive data with recv/2, which returns byte lists by default, and
-%% binaries with the binary, {mode, binary} or {binary, true} options;
-%% active sockets receive it as {ssl, Socket, Data} messages.
+%% The socket is active by default, as in OTP: application data is delivered
+%% to the caller as {ssl, Socket, Data} messages (see the module
+%% documentation for the socket modes). With the {active, false} option the
+%% socket is passive and data is received with recv/2, which returns byte
+%% lists by default, and binaries with the binary, {mode, binary} or
+%% {binary, true} options.
 -spec connect(Host :: host(), Port :: inet:port_number(), TLSOptions :: [tls_client_option()]) ->
     {ok, sslsocket()} | {error, reason()}.
 connect(Hostname, Port, TLSOptions) when
@@ -326,7 +326,7 @@ connect(Addr, Port, TLSOptions) when
 -spec connect(Socket :: socket:socket(), TLSOptions :: [tls_client_option()]) ->
     {ok, sslsocket()} | {error, reason()}.
 connect(Socket, TLSOptions) ->
-    case active_option(TLSOptions, none) of
+    case active_option(TLSOptions, true) of
         {ok, Active} ->
             connect1(Socket, TLSOptions, Active);
         {error, _Reason} = Error ->
@@ -335,7 +335,8 @@ connect(Socket, TLSOptions) ->
     end.
 
 %% @private Complete the connection of a client socket.  Active is the
-%% {active, ...} option of the options, none when there is none.
+%% {active, ...} value selected by the options, none when the socket is
+%% passive.
 connect1(Socket, TLSOptions, Active) ->
     SSLContext = ?MODULE:nif_init(),
     ok = ?MODULE:nif_set_bio(SSLContext, Socket),
