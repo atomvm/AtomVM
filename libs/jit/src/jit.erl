@@ -2383,7 +2383,7 @@ first_pass(
             NewReuseSrc =
                 AccReuseSrc orelse
                     (Index =:= 1 andalso AtomType =:= private_append andalso Size =:= ?ALL_ATOM),
-            AccMSt4 = MMod:free_native_registers(AccMSt3, [Src, Size]),
+            AccMSt4 = free_segment_operands([Src, Size], AccSizeReg1, MMod, AccMSt3),
             {AccRest6, AccMSt4, AccLiteralSize1, AccSizeReg1, AccState1, NewReuseSrc}
         end,
         {Rest6, MSt1, 0, undefined, State0, false},
@@ -2490,7 +2490,7 @@ first_pass(
                 MMod,
                 AccMSt3
             ),
-            AccMSt5 = MMod:free_native_registers(AccMSt4, [Flags, Size]),
+            AccMSt5 = free_segment_operands([Flags, Size], AccOffset1, MMod, AccMSt4),
             {AccRest6, AccMSt5, AccOffset1, AccCreatedBin1}
         end,
         {Rest6, MSt23, 0, InitialCreatedBin},
@@ -3018,6 +3018,14 @@ first_pass_bs_create_bin_insert_value_increment_offset(MMod, MSt0, Offset, Size,
     MSt1 = MMod:add(MSt0, Offset, Size),
     MSt2 = MMod:free_native_registers(MSt1, [Size]),
     {MSt2, Offset}.
+
+%% Operands are converted in place, so the register of one of them may now hold
+%% the total size or the offset.
+free_segment_operands(Operands, ResultReg, MMod, MSt0) ->
+    MMod:free_native_registers(MSt0, [
+        Operand
+     || Operand <- Operands, Operand =/= ResultReg, Operand =/= {ptr, ResultReg}
+    ]).
 
 first_pass_bs_match(_Fail, MatchState, _BSBinaryReg, BSOffsetReg, 0, Rest, _MMod, MSt, _State) ->
     {MSt, Rest, MatchState, BSOffsetReg};
