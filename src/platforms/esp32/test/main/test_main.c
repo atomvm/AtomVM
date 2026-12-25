@@ -604,6 +604,30 @@ TEST_CASE("test_select", "[test_run]")
     TEST_ASSERT(ret_value == OK_ATOM);
 }
 
+TEST_CASE("test_select_dead_process", "[test_run]")
+{
+    esp_vfs_t pipefs = {
+        .flags = ESP_VFS_FLAG_DEFAULT,
+        .write = &pipefs_write,
+        .open = &pipefs_open,
+        .read = &pipefs_read,
+        .close = &pipefs_close,
+        .start_select = &pipefs_start_select,
+        .end_select = &pipefs_end_select,
+    };
+    pipefs_global_ctx.has_byte = false;
+    pipefs_global_ctx.is_select = false;
+    pipefs_global_ctx.max_fd = 0;
+
+    ESP_ERROR_CHECK(esp_vfs_register("/pipe", &pipefs, NULL));
+
+    term ret_value = avm_test_case("test_select_dead_process.beam");
+
+    esp_vfs_unregister("/pipe");
+
+    TEST_ASSERT(ret_value == OK_ATOM);
+}
+
 TEST_CASE("test_time_and_processes", "[test_run]")
 {
     term ret_value = avm_test_case("test_time_and_processes.beam");
@@ -637,6 +661,35 @@ TEST_CASE("atomvm_smp_0", "[smp]")
 }
 #endif
 
+#if !defined(AVM_NO_SMP) && defined(AVM_TASK_DRIVER_ENABLED)
+TEST_CASE("globalcontext_send_message_from_task_dead_process", "[globalcontext]")
+{
+    GlobalContext *glb = globalcontext_new();
+    TEST_ASSERT(glb != NULL);
+
+    Context *dead = context_new(glb);
+    TEST_ASSERT(dead != NULL);
+    int32_t dead_process_id = dead->process_id;
+    Context *live = context_new(glb);
+    TEST_ASSERT(live != NULL);
+    context_destroy(dead);
+
+    Message *message = mailbox_message_create_normal_message_from_term(OK_ATOM);
+    TEST_ASSERT(message != NULL);
+    enum SendMessageResult result = globalcontext_post_message_from_task(glb, dead_process_id, message);
+    if (result != SEND_MESSAGE_OK) {
+        mailbox_message_dispose_unsent(message, glb, false);
+    }
+    TEST_ASSERT_EQUAL(SEND_MESSAGE_PROCESS_NOT_FOUND, result);
+
+    Context *next = context_new(glb);
+    TEST_ASSERT(next != NULL);
+    context_destroy(next);
+    context_destroy(live);
+    globalcontext_destroy(glb);
+}
+#endif
+
 #if CONFIG_ETH_USE_OPENETH
 static volatile bool network_got_ip = false;
 
@@ -662,6 +715,41 @@ TEST_CASE("test_net", "[test_run]")
     term ret_value = avm_test_case("test_net.beam");
 
     ESP_LOGI(TAG, "Stopping network\n");
+    eth_stop(eth_netif);
+
+    TEST_ASSERT(ret_value == OK_ATOM);
+}
+
+// Runs in the lwIP thread: the DNS servers belong to it. Swaps the servers in
+// ctx with the ones lwIP has.
+static esp_err_t swap_dns(void *ctx)
+{
+    ip_addr_t *servers = ctx;
+    for (int i = 0; i < 2; i++) {
+        ip_addr_t previous = *dns_getserver(i);
+        dns_setserver(i, &servers[i]);
+        servers[i] = previous;
+    }
+    return ESP_OK;
+}
+
+TEST_CASE("test_net_slow_dns", "[test_run]")
+{
+    // esp_netif_init() was called by network_driver_init
+    network_got_ip = false;
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, &got_ip_event_handler, NULL));
+    esp_netif_t *eth_netif = eth_start();
+
+    while (!network_got_ip) {
+        vTaskDelay(1);
+    }
+
+    // Documentation addresses (RFC 5737): nothing answers there
+    ip_addr_t servers[2] = { IPADDR4_INIT_BYTES(192, 0, 2, 53), IPADDR4_INIT_BYTES(198, 51, 100, 53) };
+    TEST_ASSERT(esp_netif_tcpip_exec(swap_dns, servers) == ESP_OK);
+    term ret_value = avm_test_case("test_net_slow_dns.beam");
+    TEST_ASSERT(esp_netif_tcpip_exec(swap_dns, servers) == ESP_OK);
+
     eth_stop(eth_netif);
 
     TEST_ASSERT(ret_value == OK_ATOM);
@@ -810,6 +898,12 @@ TEST_CASE("test_wifi_teardown", "[test_run]")
 TEST_CASE("test_wifi_scan", "[test_run]")
 {
     term ret_value = avm_test_case("test_wifi_scan.beam");
+    TEST_ASSERT(ret_value == OK_ATOM);
+}
+
+TEST_CASE("test_wifi_scan_dead_process", "[test_run]")
+{
+    term ret_value = avm_test_case("test_wifi_scan_dead_process.beam");
     TEST_ASSERT(ret_value == OK_ATOM);
 }
 #endif
