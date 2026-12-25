@@ -258,6 +258,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   encoding and non-ASCII characters
 - Fixed instructions that may collect garbage writing their result to freed memory when its register
   is the 17th or a later one
+- Fixed the JIT corrupting the heap when a binary was built or matched, or a map was updated, with
+  more than 16 live variables
 
 ## [0.7.0-beta.0] - 2026-09-28
 

@@ -20,7 +20,7 @@
 
 -module(test_bs).
 
--export([start/0, ext_id/1, join/2]).
+-export([start/0, ext_id/1, join/2, add_byte/18, add_key/18, last_two/18]).
 
 start() ->
     test_pack_small_ints({2, 61, 20}, <<23, 180>>),
@@ -54,6 +54,7 @@ start() ->
     ok = test_create_with_invalid_binary_size(),
     ok = test_create_with_binary_size_out_of_range(),
     ok = test_create_with_unsupported_binary_unit(),
+    ok = test_create_with_18_live_registers(),
 
     15 = get_integer_big_unsigned(<<16#F>>, 8),
     128 = get_integer_big_unsigned(<<16#80>>, 8),
@@ -1214,6 +1215,25 @@ float_unit64(N, B) ->
         <<X:N/float-unit:64, _/binary>> -> X;
         _ -> nope
     end.
+
+%% Only 16 registers are in the array that is passed to the garbage collector
+test_create_with_18_live_registers() ->
+    Bin = id(<<"ab">>),
+    Map = id(#{k => v}),
+    {<<"ab", 1>>, #{k := v}} =
+        ?MODULE:add_byte(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, Bin, Map),
+    {<<"ab">>, #{k := 1}} =
+        ?MODULE:add_key(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, Bin, Map),
+    ok.
+
+add_byte(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Bin, Map) ->
+    ?MODULE:last_two(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, <<Bin/binary, A>>, Map).
+
+add_key(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Bin, Map) ->
+    ?MODULE:last_two(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Bin, Map#{k := A}).
+
+last_two(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, Bin, Map) ->
+    {Bin, Map}.
 
 id(X) -> ?MODULE:ext_id(X).
 

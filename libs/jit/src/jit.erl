@@ -2432,7 +2432,7 @@ first_pass(
         end,
     {MSt20, MemoryEnsureFreeReg} = MMod:call_primitive(
         MSt19, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-            ctx, jit_state, {free, AllocSize}, Live, ?MEMORY_CAN_SHRINK
+            ctx, jit_state, {free, AllocSize}, min(Live, ?MAX_REG), ?MEMORY_CAN_SHRINK
         ]
     ),
     MSt21 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt20),
@@ -4552,9 +4552,10 @@ bif_faillabel_test(0, MMod, MSt0, {free, ResultReg}, {free, Dest}) ->
     MSt2 = MMod:move_to_vm_register(MSt1, ResultReg, Dest),
     MMod:free_native_registers(MSt2, [ResultReg, Dest]).
 
+%% The registers from x16 are always roots, and are not in ctx->x
 memory_ensure_free_with_extra_root({x_reg, N} = ExtraRoot, Live, Size, MMod, MSt0) when N < Live ->
     {MSt1, MemoryEnsureFreeReg} = MMod:call_primitive(MSt0, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live, ?MEMORY_CAN_SHRINK
+        ctx, jit_state, Size, min(Live, ?MAX_REG), ?MEMORY_CAN_SHRINK
     ]),
     MSt2 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt1),
     {MSt2, ExtraRoot};
@@ -4569,7 +4570,7 @@ memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) when is_at
     MSt1 = MMod:move_to_vm_register(MSt0, ExtraRoot, ExtraRootXReg),
     MSt2 = MMod:free_native_registers(MSt1, [ExtraRoot]),
     {MSt3, MemoryEnsureFreeReg} = MMod:call_primitive(MSt2, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live + 1, ?MEMORY_CAN_SHRINK
+        ctx, jit_state, Size, min(Live, ?MAX_REG) + 1, ?MEMORY_CAN_SHRINK
     ]),
     MSt4 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt3),
     MMod:move_to_native_register(MSt4, ExtraRootXReg);
@@ -4583,7 +4584,7 @@ memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) when is_tu
         end,
     MSt1 = MMod:move_to_vm_register(MSt0, ExtraRoot, ExtraRootXReg),
     {MSt2, MemoryEnsureFreeReg} = MMod:call_primitive(MSt1, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live + 1, ?MEMORY_CAN_SHRINK
+        ctx, jit_state, Size, min(Live, ?MAX_REG) + 1, ?MEMORY_CAN_SHRINK
     ]),
     MSt3 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt2),
     MSt4 = MMod:move_to_vm_register(MSt3, ExtraRootXReg, ExtraRoot),
