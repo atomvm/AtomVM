@@ -18,6 +18,8 @@
  * SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
  */
 
+#include <ctype.h>
+#include <errno.h>
 #include <libgen.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -37,7 +39,6 @@
 #endif
 #elif defined(__linux__)
 #define ATOMVM_HAS_EMBEDDED_AVM 1
-#include <errno.h>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -52,6 +53,7 @@
 #include "globalcontext.h"
 #include "iff.h"
 #include "mapped_file.h"
+#include "memory_limit.h"
 #include "module.h"
 #include "sys.h"
 #include "term.h"
@@ -85,12 +87,14 @@ void print_help(const char *program_name)
         "\n"
         "Syntax:\n"
         "\n"
-        "    %s [-h] [-v] <path-to-avm-or-beam-file>+\n"
+        "    %s [-h] [-v] [-m <size>] <path-to-avm-or-beam-file>+\n"
         "\n"
         "Options:\n"
         "\n"
         "    -h         Print this help and exit.\n"
         "    -v         Print the AtomVM version and exit.\n"
+        "    -m <size>  Limit the memory AtomVM can allocate to size bytes.\n"
+        "               Use the K or M suffix for KiB or MiB, e.g. 320K.\n"
         "\n"
         "Supply one or more AtomVM packbeam (.avm) files to start your application.\n"
         "\n"
@@ -99,6 +103,41 @@ void print_help(const char *program_name)
         "    $ %s /path/to/my/application.avm /path/to/atomvmlib.avm\n"
         "\n",
         program_name, program_name);
+}
+
+/**
+ * @brief Parse the argument of the option that limits memory
+ * @param str a number of bytes, or of KiB or MiB when followed by K or M
+ * @param size pointer to store the size in bytes
+ * @return true if the argument is valid, false otherwise
+ */
+static bool parse_memory_size(const char *str, size_t *size)
+{
+    // strtoull accepts leading spaces and signs
+    if (!isdigit((unsigned char) str[0])) {
+        return false;
+    }
+    char *end;
+    errno = 0;
+    unsigned long long value = strtoull(str, &end, 10);
+    if (errno != 0) {
+        return false;
+    }
+
+    size_t unit = 1;
+    if (*end == 'k' || *end == 'K') {
+        unit = 1024;
+        end++;
+    } else if (*end == 'm' || *end == 'M') {
+        unit = 1024 * 1024;
+        end++;
+    }
+    if (*end != '\0' || value == 0 || value > SIZE_MAX / unit) {
+        return false;
+    }
+
+    *size = (size_t) value * unit;
+    return true;
 }
 
 /**
@@ -167,7 +206,8 @@ int main(int argc, char **argv)
     // In embedded mode, all arguments (including -h, -v) are passed to the script
     if (!has_embedded_avm) {
         int c;
-        while ((c = getopt(argc, argv, "hv")) != -1) {
+        size_t memory_limit;
+        while ((c = getopt(argc, argv, "hvm:")) != -1) {
             switch (c) {
                 case 'h':
                     print_help(argv[0]);
@@ -177,12 +217,21 @@ int main(int argc, char **argv)
                     printf(ATOMVM_VERSION "\n");
                     return EXIT_SUCCESS;
 
-                default:
+                case 'm':
+                    if (!parse_memory_size(optarg, &memory_limit)) {
+                        fprintf(stderr, "Invalid memory size: %s\n", optarg);
+                        return EXIT_FAILURE;
+                    }
+                    memory_limit_set(memory_limit);
                     break;
+
+                default:
+                    print_help(argv[0]);
+                    return EXIT_FAILURE;
             }
         }
 
-        if (argc < 2) {
+        if (optind >= argc) {
             printf("Syntax Error!  Missing .beam or .avm files.\n");
             print_help(argv[0]);
             return EXIT_FAILURE;
@@ -190,6 +239,10 @@ int main(int argc, char **argv)
     }
 
     GlobalContext *glb = globalcontext_new();
+    if (IS_NULL_PTR(glb)) {
+        fprintf(stderr, "Failed to allocate memory to start AtomVM.\n");
+        return EXIT_FAILURE;
+    }
 
     Module *startup_module = NULL;
 
@@ -219,7 +272,7 @@ int main(int argc, char **argv)
     // Process command-line AVM/BEAM files only if not in embedded mode
     // In embedded mode, all remaining arguments are passed to the script
     if (!has_embedded_avm) {
-        for (int i = 1; i < argc; ++i) {
+        for (int i = optind; i < argc; ++i) {
             const char *ext = strrchr(argv[i], '.');
             if (ext && strcmp(ext, ".avm") == 0) {
                 struct AVMPackData *avmpack_data;
