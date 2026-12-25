@@ -1714,6 +1714,7 @@ call_func_ptr(
     }.
 
 arg_to_reg_list({free, {ptr, Reg}}) -> [Reg];
+arg_to_reg_list({ptr, Reg}) -> [Reg];
 arg_to_reg_list({free, Reg}) when is_atom(Reg) -> [Reg];
 arg_to_reg_list(Reg) when is_atom(Reg) -> [Reg];
 arg_to_reg_list(_) -> [].
