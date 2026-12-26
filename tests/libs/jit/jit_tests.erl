@@ -624,6 +624,30 @@ extended_register_not_fused_in_place_test_() ->
         Body <- Bodies
     ].
 
+%% The address of an extended register is in a native register until the element of
+%% the tuple is written there: these are too many for all to be computed first.
+many_extended_registers_test_() ->
+    IsTuple = <<57, 16#15, 16#53>>,
+    TestArity = <<58, 16#15, 16#53, 16#D0>>,
+    TestArityOtherLabel = <<58, 16#25, 16#53, 16#D0>>,
+    GetElements = <<
+        <<66, 16#53, (Element bsl 4), 16#0B, (15 + Element)>>
+     || Element <- lists:seq(1, 12)
+    >>,
+    [
+        {atom_to_list(Backend), fun() ->
+            % label 1, label 2, the instructions, return, int_call_end
+            Opcodes =
+                <<1, 16#10, 1, 16#20, IsTuple/binary, Test/binary, GetElements/binary, 19, 3>>,
+            CodeChunk = <<16:32, 0:32, 182:32, 3:32, 1:32, Opcodes/binary>>,
+            Code = compile_with_stream(jit_stream_binary, Backend, CodeChunk),
+            Stream = compile_with_stream(jit_stream_inplace_mock, Backend, CodeChunk),
+            ?assertEqual(Code, jit_stream_inplace_mock:to_binary(Stream))
+        end}
+     || Backend <- in_place_backends(),
+        Test <- [TestArity, TestArityOtherLabel]
+    ].
+
 compile_with_stream(StreamModule, Backend, CodeChunk) ->
     {ProxyModule, Stream0} = new_stream(StreamModule, Backend),
     State0 = Backend:new(?JIT_VARIANT_PIC, ProxyModule, Stream0),
@@ -688,6 +712,39 @@ extended_register_not_fused_run_test_() ->
     ].
 
 opaque(X) -> X.
+
+%% Each element goes to the x register of its number, as the tuple stays in x0
+many_extended_registers_run_test() ->
+    Tuple = list_to_tuple(lists:seq(1, 35)),
+    ?assertEqual(Tuple, elements_to_x35(?MODULE:opaque(Tuple))).
+
+%% erlfmt-ignore
+elements_to_x35({
+    X1, X2, X3, X4, X5, X6, X7,
+    X8, X9, X10, X11, X12, X13, X14,
+    X15, X16, X17, X18, X19, X20, X21,
+    X22, X23, X24, X25, X26, X27, X28,
+    X29, X30, X31, X32, X33, X34, X35
+} = Tuple) ->
+    all_x35(
+        Tuple,
+        X1, X2, X3, X4, X5, X6, X7,
+        X8, X9, X10, X11, X12, X13, X14,
+        X15, X16, X17, X18, X19, X20, X21,
+        X22, X23, X24, X25, X26, X27, X28,
+        X29, X30, X31, X32, X33, X34, X35
+    ).
+
+%% erlfmt-ignore
+all_x35(
+    Tuple,
+    1, 2, 3, 4, 5, 6, 7,
+    8, 9, 10, 11, 12, 13, 14,
+    15, 16, 17, 18, 19, 20, 21,
+    22, 23, 24, 25, 26, 27, 28,
+    29, 30, 31, 32, 33, 34, 35
+) ->
+    Tuple.
 
 %% is_tuple and test_arity of x5, then get_tuple_element from x17
 element_of_x17(_, _, _, _, _, T5, _, _, _, _, _, _, _, _, _, _, _, {_, Y}) when T5 =/= 0 ->

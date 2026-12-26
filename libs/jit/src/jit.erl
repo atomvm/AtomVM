@@ -4516,6 +4516,11 @@ verify_is_boxed(MMod, MSt0, Reg, FailLabel) ->
         {Reg, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_BOXED}, FailLabel, MMod, MSt0
     ).
 
+%% Extended registers that the get_tuple_element instructions fused with is_tuple
+%% can write to: the address of each is in a native register until its element is
+%% written, and armv6m runs out of registers with 4.
+-define(MAX_FUSED_EXTENDED_DESTS, 2).
+
 %% Fuse is_tuple + test_arity + get_tuple_element(s) on the same register.
 %% Avoids redundant register loads, tag stripping, and header loading.
 %%
@@ -4540,12 +4545,16 @@ try_fuse_tuple_ops(<<?OP_TEST_ARITY, Rest0/binary>>, Arg1, IsTupleLabel, MMod, M
 try_fuse_tuple_ops(_Rest, _Arg1, _IsTupleLabel, _MMod, _MSt) ->
     not_fused.
 
+collect_get_tuple_elements(Rest, SrcArg, MMod, MSt) ->
+    collect_get_tuple_elements(Rest, SrcArg, ?MAX_FUSED_EXTENDED_DESTS, MMod, MSt).
+
 collect_get_tuple_elements(
-    <<?OP_GET_TUPLE_ELEMENT, Rest0/binary>> = FullBin, SrcArg, MMod, MSt0
+    <<?OP_GET_TUPLE_ELEMENT, Rest0/binary>> = FullBin, SrcArg, ExtendedDests0, MMod, MSt0
 ) ->
-    case peek_vm_reg(Rest0) of
-        {SrcArg, Rest1} ->
-            {Element, Rest2} = decode_literal(Rest1),
+    case peek_get_tuple_element(Rest0) of
+        {SrcArg, _Element, extended, _Rest1} when ExtendedDests0 =:= 0 ->
+            {[], FullBin, MSt0};
+        {SrcArg, Element, DestType, Rest2} ->
             {MSt1, Dest, Rest3} = decode_dest(Rest2, MMod, MSt0),
             ?TRACE("FUSE: + get_tuple_element ~p, ~p, ~p\n", [SrcArg, Element, Dest]),
             case Dest =:= SrcArg of
@@ -4555,15 +4564,35 @@ collect_get_tuple_elements(
                     %% would read from the new value, not the original tuple.
                     {[{Element, Dest}], Rest3, MSt1};
                 false ->
+                    ExtendedDests1 =
+                        case DestType of
+                            extended -> ExtendedDests0 - 1;
+                            direct -> ExtendedDests0
+                        end,
                     {MoreElements, RestN, MStN} =
-                        collect_get_tuple_elements(Rest3, SrcArg, MMod, MSt1),
+                        collect_get_tuple_elements(Rest3, SrcArg, ExtendedDests1, MMod, MSt1),
                     {[{Element, Dest} | MoreElements], RestN, MStN}
             end;
         _ ->
             {[], FullBin, MSt0}
     end;
-collect_get_tuple_elements(Rest, _SrcArg, _MMod, MSt) ->
+collect_get_tuple_elements(Rest, _SrcArg, _ExtendedDests, _MMod, MSt) ->
     {[], Rest, MSt}.
+
+%% The source and the element of get_tuple_element, whether its destination is an
+%% extended register, and what starts with the destination, without emitting code.
+%% `none' if the source is an extended register.
+peek_get_tuple_element(Bin) ->
+    case peek_vm_reg(Bin) of
+        {Source, Rest1} ->
+            {Element, Rest2} = decode_literal(Rest1),
+            case peek_vm_reg(Rest2) of
+                {_Dest, _Rest3} -> {Source, Element, direct, Rest2};
+                none -> {Source, Element, extended, Rest2}
+            end;
+        none ->
+            none
+    end.
 
 %% The x or y register that a compact term is, and what follows it, without
 %% emitting code: `none' for an extended register, or for anything else.

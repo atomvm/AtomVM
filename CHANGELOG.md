@@ -261,6 +261,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed code compiled by the JIT at run time using a wrong value when a function matches a tuple and
   reads another one from an x register from x16 on, as can happen in functions with 16 or more
   variables
+- Fixed the JIT compiler failing on functions that match a tuple and read many of its elements into x
+  registers from x16 on, for lack of native registers: as few as 4 on armv6m, and 5 on x86_64, riscv32
+  and riscv64
 
 ## [0.7.0-beta.0] - 2026-09-28
 
