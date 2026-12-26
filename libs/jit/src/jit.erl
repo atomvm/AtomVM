@@ -3495,29 +3495,54 @@ first_pass_bs_match_equal_colon_equal(
     {Size, Rest2} = decode_literal(Rest1),
     {PatternValue, Rest3} = decode_literal(Rest2),
     ?TRACE("{'=:=',[],~p,~p},", [Size, PatternValue]),
+    MSt1 = match_literal_bits(Size, PatternValue, Fail, BSBinaryReg, BSOffsetReg, MMod, MSt0),
+    {J0 - 3, Rest3, MatchState, BSOffsetReg, MSt1}.
+
+%% Match the next Size bits with an unsigned integer, and move the offset past them.
+%%
+%% The OTP compiler splits literals in groups of at most ?LITERAL_BITS bits
+%% (bs_eq_fixup_split in beam_ssa_codegen), so that each fits in a word of a 32-bit
+%% system. Do the same if a group is larger: the integer that the primitive returns
+%% is then never boxed on a 64-bit system, and has a single word on a 32-bit one.
+-define(LITERAL_BITS, 31).
+
+%% Same limit as the interpreter
+match_literal_bits(Size, _Value, _Fail, _BSBinaryReg, _BSOffsetReg, MMod, MSt0) when Size > 64 ->
+    MMod:call_primitive_last(MSt0, ?PRIM_RAISE_ERROR, [ctx, jit_state, offset, ?BADARG_ATOM]);
+match_literal_bits(Size, Value, Fail, BSBinaryReg, BSOffsetReg, MMod, MSt0) when
+    Size > ?LITERAL_BITS
+->
+    TailSize = Size - ?LITERAL_BITS,
+    MSt1 = match_literal_bits(
+        ?LITERAL_BITS, Value bsr TailSize, Fail, BSBinaryReg, BSOffsetReg, MMod, MSt0
+    ),
+    TailValue = Value band ((1 bsl TailSize) - 1),
+    match_literal_bits(TailSize, TailValue, Fail, BSBinaryReg, BSOffsetReg, MMod, MSt1);
+match_literal_bits(Size, Value, Fail, BSBinaryReg, BSOffsetReg, MMod, MSt0) ->
     {MSt1, Result} = MMod:call_primitive(MSt0, ?PRIM_BITSTRING_EXTRACT_INTEGER, [
         ctx, jit_state, BSBinaryReg, BSOffsetReg, Size, 0
     ]),
     MSt2 = handle_error_if({Result, '==', 0}, MMod, MSt1),
     MSt3 = cond_jump_to_label({Result, '==', ?FALSE_ATOM}, Fail, MMod, MSt2),
-    MSt6 =
+    MSt4 =
         case MMod:word_size() of
-            4 when PatternValue bsr 28 > 0 ->
-                % PatternValue doesn't match on immediate integer, so unbox Result for comparison
-                MMod:if_block(
-                    MSt3, {Result, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_BOXED}, fun(BSt0) ->
-                        MMod:jump_to_label(BSt0, Fail)
-                    end
+            4 when Value > (?INT32_MAX bsr 4) ->
+                %% The value is that of a boxed integer: any other one is boxed or not
+                MSt3a = cond_jump_to_label(
+                    {Result, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_BOXED}, Fail, MMod, MSt3
                 ),
-                {MSt4, Result} = MMod:and_(MSt3, {free, Result}, ?TERM_PRIMARY_CLEAR_MASK),
-                {MSt5, IntValue} = MMod:get_array_element(MSt4, {free, Result}, 1),
-                cond_jump_to_label({{free, IntValue}, '!=', PatternValue}, Fail, MMod, MSt5);
+                {MSt3b, Result} = MMod:and_(MSt3a, {free, Result}, ?TERM_PRIMARY_CLEAR_MASK),
+                MSt3c = MMod:move_array_element(MSt3b, Result, 1, Result),
+                cond_jump_to_label({{free, Result}, '!=', Value}, Fail, MMod, MSt3c);
+            4 when (1 bsl Size) - 1 > (?INT32_MAX bsr 4) ->
+                %% The result can be boxed: compare the terms, not to take the address
+                %% for a value
+                cond_jump_to_label({{free, Result}, '!=', term_from_int(Value)}, Fail, MMod, MSt3);
             _ ->
-                {MSt4, ResultInt} = MMod:shift_right(MSt3, {free, Result}, 4),
-                cond_jump_to_label({{free, ResultInt}, '!=', PatternValue}, Fail, MMod, MSt4)
+                {MSt3a, ResultInt} = MMod:shift_right(MSt3, {free, Result}, 4),
+                cond_jump_to_label({{free, ResultInt}, '!=', Value}, Fail, MMod, MSt3a)
         end,
-    MSt7 = MMod:add(MSt6, BSOffsetReg, Size),
-    {J0 - 3, Rest3, MatchState, BSOffsetReg, MSt7}.
+    MMod:add(MSt4, BSOffsetReg, Size).
 
 first_pass_bs_match_skip(MatchState, BSOffsetReg, J0, Rest0, MMod, MSt0) ->
     {Stride, Rest1} = decode_literal(Rest0),

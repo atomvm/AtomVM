@@ -460,6 +460,7 @@ compile_erlang(test_bs_int)
 compile_erlang(test_bs_int_any_flags)
 compile_erlang(test_bs_int_unaligned)
 compile_erlang(test_bs_size_limits)
+compile_erlang(test_bs_match_literal)
 compile_erlang(test_bs_unaligned_segments)
 compile_erlang(test_bs_bigint_unaligned DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/test_bs_bigint_common.hrl)
 compile_erlang(test_bs_start_match_live)
@@ -1040,6 +1041,7 @@ set(erlang_test_beams
     test_bs_int_any_flags.beam
     test_bs_int_unaligned.beam
     test_bs_size_limits.beam
+    test_bs_match_literal.beam
     test_bs_unaligned_segments.beam
     test_bs_bigint_unaligned.beam
     test_bs_start_match_live.beam

@@ -25,6 +25,9 @@
 -endif.
 
 -include("jit/include/jit.hrl").
+-include("jit/src/term.hrl").
+-include("jit/src/default_atoms.hrl").
+-include("jit/src/primitives.hrl").
 
 %% Called with the name of the module, for the compiler not to know the result
 -export([opaque/1]).
@@ -187,7 +190,11 @@ check_lines_table(<<LinesCount:16, _Lines:(LinesCount * 6)/binary>>) -> ok.
 
 backend_to_arch(jit_x86_64) -> ?JIT_ARCH_X86_64;
 backend_to_arch(jit_aarch64) -> ?JIT_ARCH_AARCH64;
-backend_to_arch(jit_armv6m) -> ?JIT_ARCH_ARMV6M.
+backend_to_arch(jit_armv6m) -> ?JIT_ARCH_ARMV6M;
+backend_to_arch(jit_riscv32) -> ?JIT_ARCH_RISCV32;
+backend_to_arch(jit_riscv64) -> ?JIT_ARCH_RISCV64;
+backend_to_arch(jit_arm32) -> ?JIT_ARCH_ARM32;
+backend_to_arch(jit_xtensa) -> ?JIT_ARCH_XTENSA.
 
 compile_stream_for_backend(Backend, CodeChunk, AtomChunk, TypeChunk) ->
     compile_stream_for_backend(Backend, CodeChunk, AtomChunk, TypeChunk, fun(_) ->
@@ -925,3 +932,111 @@ put_record_live_x86_64_test() ->
     % mov ecx, Live
     ?assertMatch({_, _}, binary:match(Code, <<16#B9, 16:32/little>>)),
     ?assertEqual(nomatch, binary:match(Code, <<16#B9, 40:32/little>>)).
+
+%% The bits of a binary that are compared with a literal are read as an integer
+%% that, on 32 bits, is boxed from 2^27 on. The value of a boxed integer is read from
+%% memory, once it is known that the integer is boxed.
+bs_match_boxed_literal_arm32_test() ->
+    ?assertNot(checks_boxed_arm32(16#7FFFFFF)),
+    ?assert(checks_boxed_arm32(16#8000000)),
+    ?assert(checks_boxed_arm32(16#7FFFFFFF)).
+
+%% mov Mask, #3
+%% and Tag, Tag, Mask
+%% cmp Tag, #2
+checks_boxed_arm32(Literal) ->
+    Code = compile_bs_match_literals(jit_arm32, [{31, Literal}]),
+    Registers = [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, lr],
+    Checks = [
+        <<
+            (jit_arm32_asm:mov(al, Mask, 3))/binary,
+            (jit_arm32_asm:and_(al, Tag, Tag, Mask))/binary,
+            (jit_arm32_asm:cmp(al, Tag, 2))/binary
+        >>
+     || Mask <- Registers, Tag <- Registers, Mask =/= Tag
+    ],
+    binary:match(Code, Checks) =/= nomatch.
+
+%% The OTP compiler splits literals in groups of 31 bits at most: a larger one is
+%% also matched as several groups, so it needs the code of all of them.
+bs_match_large_literal_test_() ->
+    [
+        {atom_to_list(Backend), fun() ->
+            Size = fun(Literals) -> byte_size(compile_bs_match_literals(Backend, Literals)) end,
+            High = 16#7FFFFFF0,
+            Low = 16#7FFFFFF1,
+            OneGroup = Size([{31, High}]),
+            SecondGroup = Size([{31, High}, {31, Low}]) - OneGroup,
+            ?assert(Size([{62, (High bsl 31) bor Low}]) - OneGroup > SecondGroup div 2)
+        end}
+     || Backend <- [
+            jit_aarch64, jit_arm32, jit_armv6m, jit_riscv32, jit_riscv64, jit_x86_64, jit_xtensa
+        ]
+    ].
+
+%% Groups are compared in order, and the last one has the last bits
+bs_match_64_bits_literal_test() ->
+    Literal = 16#7123456789ABCDEF,
+    <<High:31, Low:31, _:2>> = <<Literal:64>>,
+    Code = compile_bs_match_literals(jit_x86_64, [{64, Literal}]),
+    LastBitFlipped = compile_bs_match_literals(jit_x86_64, [{64, Literal bxor 1}]),
+    {HighPos, 4} = binary:match(Code, <<High:32/little>>),
+    {LowPos, 4} = binary:match(Code, <<Low:32/little>>),
+    ?assert(HighPos < LowPos),
+    ?assertEqual(byte_size(Code), byte_size(LastBitFlipped)),
+    LastPos = binary:longest_common_prefix([Code, LastBitFlipped]),
+    ?assert(LowPos + 4 =< LastPos),
+    ?assertEqual({3, 2}, {binary:at(Code, LastPos), binary:at(LastBitFlipped, LastPos)}).
+
+bs_match_too_large_literal_test() ->
+    % mov ecx, badarg; jmp rax
+    Badarg = <<16#B9, ?BADARG_ATOM:32/little, 16#FF, 16#E0>>,
+    % mov r11, [rdx + primitive]
+    Extract = <<16#4C, 16#8B, 16#9A, (?PRIM_BITSTRING_EXTRACT_INTEGER * 8):32/little>>,
+    Valid = compile_bs_match_literals(jit_x86_64, [{64, 0}]),
+    TooLarge = compile_bs_match_literals(jit_x86_64, [{65, 0}]),
+    ?assertMatch({_, _}, binary:match(Valid, Extract)),
+    ?assertEqual(nomatch, binary:match(Valid, Badarg)),
+    ?assertEqual(nomatch, binary:match(TooLarge, Extract)),
+    ?assertMatch({_, _}, binary:match(TooLarge, Badarg)).
+
+-ifndef(JIT_DWARF).
+%% The number of locals does not depend on that of the literals
+bs_match_boxed_literal_wasm32_test() ->
+    Locals = fun(N) ->
+        % bs_match x0, {'=:=', nil, 31, 2^27}
+        Match = <<182, 16#15, 3, 16#17, 16#40, 16#32, 2, 8, 31, 16#58, 16#8000000:32>>,
+        Opcodes = <<1, 16, (binary:copy(Match, N))/binary, 19, 3>>,
+        CodeChunk = <<16:32, 0:32, 182:32, 2:32, 1:32, Opcodes/binary>>,
+        State0 = jit_wasm32:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+        {_LabelsCount, State1} = jit:compile(
+            CodeChunk,
+            fun(3) -> '=:=' end,
+            fun(_) -> undefined end,
+            fun(_) -> any end,
+            fun(_) -> undefined end,
+            fun(_) -> false end,
+            fun(_) -> undefined end,
+            jit_wasm32,
+            State0
+        ),
+        length(jit_wasm32:available_regs(State1))
+    end,
+    ?assertEqual(Locals(1), Locals(12)).
+-endif.
+
+%% {bs_match,{f,1},{x,0},{commands,[{'=:=',nil,Size,Literal}, ...]}}
+compile_bs_match_literals(Backend, Literals) ->
+    AtomChunk = <<-3:32/signed, 16#40, "test", 16#10, "f", 16#30, "=:=">>,
+    Commands = <<
+        case Size of
+            31 -> <<16#32, 16#02, 16#08, Size, 16#58, Literal:32>>;
+            _ -> <<16#32, 16#02, 16#08, Size, 16#D8, Literal:64>>
+        end
+     || {Size, Literal} <- Literals
+    >>,
+    % label 1, bs_match, return, int_call_end
+    Opcodes =
+        <<1, 16#10, 182, 16#15, 16#03, 16#17, (length(Literals) bsl 6), Commands/binary, 19, 3>>,
+    CodeChunk = <<16:32, 0:32, 182:32, 2:32, 1:32, Opcodes/binary>>,
+    compile_stream_for_backend(Backend, CodeChunk, AtomChunk, <<>>).
