@@ -31,7 +31,6 @@
 #include "globalcontext.h"
 #include "iff.h"
 #include "jit.h"
-#include "list.h"
 #include "nifs.h"
 #include "smp.h"
 #include "sys.h"
@@ -98,18 +97,13 @@ static bool module_are_literals_compressed(const uint8_t *litT);
 #ifdef WITH_ZLIB
 static void *module_uncompress_literals(const uint8_t *litT, int size);
 #endif
-static struct LiteralEntry *module_build_literals_table(const void *literalsBuf);
+static bool module_literals_fit_u16(const uint8_t *data, uint32_t count);
+static void module_fill_literals_table(Module *mod, uint32_t count);
 #ifndef AVM_NO_EMU
 static void module_add_label(Module *mod, int index, const uint8_t *ptr);
 #endif
 static enum ModuleLoadResult module_build_imported_functions_table(Module *this_module, uint8_t *table_data, GlobalContext *glb);
 static void module_parse_line_table(Module *mod, const uint8_t *data, size_t len);
-
-struct LineRefOffset
-{
-    struct ListHead head;
-    unsigned int offset;
-};
 
 #ifdef ENABLE_TRACE
 typedef struct
@@ -481,6 +475,21 @@ static size_t decode_nbits_integer(Context *ctx, const uint8_t *encoded, term *o
 }
 
 // About X macro: https://en.wikipedia.org/wiki/X_macro
+#define X_OPCODE(op_name, num, lower_name, signature) op_name = num,
+#define X_OPCODE_HANDLER(op_name, num, lower_name, signature) op_name = num,
+#define X_OPCODE_REMOVED(op_name, num, lower_name) op_name = num,
+#define X_OPCODE_SKIP(...)
+
+enum beam_opcodes
+{
+#include "opcodes.def"
+};
+
+#undef X_OPCODE
+#undef X_OPCODE_HANDLER
+#undef X_OPCODE_REMOVED
+#undef X_OPCODE_SKIP
+
 #define X_OPCODE(op_name, num, lower_name, signature) \
     signature,
 
@@ -531,14 +540,13 @@ static const char *const opcode_names[] = {
 
 #endif /* ENABLE_TRACE */
 
-typedef void (*label_opcode_handler_t)(Module *mod, struct ListHead *line_refs,
+typedef void (*label_opcode_handler_t)(Module *mod,
     const uint8_t **current_pc, int arg_index, uint32_t u32_arg);
 
-static void handle_fmove_opcode(Module *mod, struct ListHead *line_refs, const uint8_t **current_pc,
+static void handle_fmove_opcode(Module *mod, const uint8_t **current_pc,
     int arg_index, uint32_t u32_arg)
 {
     UNUSED(mod);
-    UNUSED(line_refs);
     UNUSED(arg_index);
     UNUSED(u32_arg);
 
@@ -561,11 +569,10 @@ static void handle_fmove_opcode(Module *mod, struct ListHead *line_refs, const u
     *current_pc = pc;
 }
 
-static void handle_bs_match_opcode(Module *mod, struct ListHead *line_refs,
+static void handle_bs_match_opcode(Module *mod,
     const uint8_t **current_pc, int arg_index, uint32_t u32_arg)
 {
     UNUSED(mod);
-    UNUSED(line_refs);
     UNUSED(u32_arg);
 
     if (arg_index != 2) {
@@ -651,28 +658,26 @@ static void handle_bs_match_opcode(Module *mod, struct ListHead *line_refs,
     *current_pc = pc;
 }
 
-static void handle_label_opcode(Module *mod, struct ListHead *line_refs, const uint8_t **current_pc,
+static void handle_label_opcode(Module *mod, const uint8_t **current_pc,
     int arg_index, uint32_t u32_arg)
 {
-    UNUSED(line_refs);
     UNUSED(arg_index);
 
     module_add_label(mod, u32_arg, *current_pc);
 }
 
-static void handle_line_opcode(Module *mod, struct ListHead *line_refs, const uint8_t **current_pc,
+static void handle_line_opcode(Module *mod, const uint8_t **current_pc,
     int arg_index, uint32_t u32_arg)
 {
+    UNUSED(mod);
     UNUSED(arg_index);
     UNUSED(u32_arg);
 
     const uint8_t *pc = *current_pc;
-    unsigned int offset = pc - mod->code->code;
     uint32_t line_ref;
     DECODE_LITERAL(line_ref, pc);
+    UNUSED(line_ref);
     *current_pc = pc;
-
-    module_insert_line_ref_offset(mod, line_refs, line_ref, offset);
 }
 
 #define X_OPCODE(op_name, num, lower_name, signature) \
@@ -697,7 +702,7 @@ static label_opcode_handler_t const opcode_handlers[] = {
 #undef X_OPCODE_REMOVED
 #undef X_OPCODE_SKIP
 
-static int parse_core_chunk(Module *mod, struct ListHead *line_refs)
+static int parse_core_chunk(Module *mod)
 {
     TRACE("-- Loading code\n");
     SMP_MODULE_LOCK(mod);
@@ -864,7 +869,7 @@ static int parse_core_chunk(Module *mod, struct ListHead *line_refs)
 
             label_opcode_handler_t opcode_handler = opcode_handlers[opcode];
             if (opcode_handler) {
-                opcode_handler(mod, line_refs, &pc, arg_index, u32_arg);
+                opcode_handler(mod, &pc, arg_index, u32_arg);
             }
 
             arg_index++;
@@ -889,12 +894,6 @@ static enum ModuleLoadResult module_populate_atoms_table(Module *this_module, ui
 
     const char *current_atom = (const char *) table_data + 12;
 
-    this_module->local_atoms_to_global_table = calloc(atoms_count + 1, sizeof(int));
-    if (IS_NULL_PTR(this_module->local_atoms_to_global_table)) {
-        fprintf(stderr, "Cannot allocate memory while loading module (line: %i).\n", __LINE__);
-        return MODULE_ERROR_FAILED_ALLOCATION;
-    }
-
     enum AtomTableEnsureAtomResult ensure_result = atom_table_ensure_atoms(
         glb->atom_table, current_atom, atoms_count, this_module->local_atoms_to_global_table + 1, ensure_opts);
     switch (ensure_result) {
@@ -914,22 +913,25 @@ static enum ModuleLoadResult module_populate_atoms_table(Module *this_module, ui
     }
 }
 
+static void module_get_imported_function_mfa(const Module *this_module, const uint8_t *table_data,
+    int index, atom_index_t *module_atom, atom_index_t *function_atom, uint32_t *arity)
+{
+    int local_module_atom_index = READ_32_UNALIGNED(table_data + index * 12 + 12);
+    int local_function_atom_index = READ_32_UNALIGNED(table_data + index * 12 + 4 + 12);
+    *module_atom = this_module->local_atoms_to_global_table[local_module_atom_index];
+    *function_atom = this_module->local_atoms_to_global_table[local_function_atom_index];
+    *arity = READ_32_UNALIGNED(table_data + index * 12 + 8 + 12);
+}
+
 static enum ModuleLoadResult module_build_imported_functions_table(Module *this_module, uint8_t *table_data, GlobalContext *glb)
 {
     int functions_count = READ_32_UNALIGNED(table_data + 8);
 
-    this_module->imported_funcs = calloc(functions_count, sizeof(struct ExportedFunction *));
-    if (IS_NULL_PTR(this_module->imported_funcs)) {
-        fprintf(stderr, "Cannot allocate memory while loading module (line: %i).\n", __LINE__);
-        return MODULE_ERROR_FAILED_ALLOCATION;
-    }
-
     for (int i = 0; i < functions_count; i++) {
-        int local_module_atom_index = READ_32_UNALIGNED(table_data + i * 12 + 12);
-        int local_function_atom_index = READ_32_UNALIGNED(table_data + i * 12 + 4 + 12);
-        atom_index_t module_atom = this_module->local_atoms_to_global_table[local_module_atom_index];
-        atom_index_t function_atom = this_module->local_atoms_to_global_table[local_function_atom_index];
-        uint32_t arity = READ_32_UNALIGNED(table_data + i * 12 + 8 + 12);
+        atom_index_t module_atom;
+        atom_index_t function_atom;
+        uint32_t arity;
+        module_get_imported_function_mfa(this_module, table_data, i, &module_atom, &function_atom, &arity);
         char mfa[MAX_MFA_NAME_LEN];
         atom_table_write_mfa(glb->atom_table, mfa, sizeof(mfa), module_atom, function_atom, arity);
 
@@ -938,21 +940,10 @@ static enum ModuleLoadResult module_build_imported_functions_table(Module *this_
         if (bif) {
             this_module->imported_funcs[i] = bif;
         } else {
-            this_module->imported_funcs[i] = &nifs_get(mfa)->base;
-        }
-
-        if (!this_module->imported_funcs[i]) {
-            struct UnresolvedFunctionCall *unresolved = malloc(sizeof(struct UnresolvedFunctionCall));
-            if (IS_NULL_PTR(unresolved)) {
-                fprintf(stderr, "Cannot allocate memory while loading module (line: %i).\n", __LINE__);
-                return MODULE_ERROR_FAILED_ALLOCATION;
-            }
-            unresolved->base.type = UnresolvedFunctionCall;
-            unresolved->module_atom_index = this_module->local_atoms_to_global_table[local_module_atom_index];
-            unresolved->function_atom_index = this_module->local_atoms_to_global_table[local_function_atom_index];
-            unresolved->arity = arity;
-
-            this_module->imported_funcs[i] = &unresolved->base;
+            const struct Nif *nif = nifs_get(mfa);
+            // NULL means unresolved. It is retried on each call until the
+            // target module can be loaded.
+            this_module->imported_funcs[i] = nif ? &nif->base : NULL;
         }
     }
 
@@ -1097,10 +1088,99 @@ term module_get_exported_functions(Module *this_module, Heap *heap)
     return result_list;
 }
 
+// Share the width decoder rather than inlining it at every interpreter jump.
+const uint8_t *module_get_label_address(const Module *mod, int label)
+{
+#ifndef AVM_NO_COMPACT_LABELS
+    if (mod->labels_is_u16) {
+        return mod->code->code + ((const uint16_t *) mod->labels)[label];
+    }
+#endif
+    return mod->code->code + ((const uint32_t *) mod->labels)[label];
+}
+
 #ifndef AVM_NO_EMU
 static void module_add_label(Module *mod, int index, const uint8_t *ptr)
 {
-    mod->labels[index] = ptr;
+    size_t offset = ptr - mod->code->code;
+#ifndef AVM_NO_COMPACT_LABELS
+    if (mod->labels_is_u16) {
+        ((uint16_t *) mod->labels)[index] = (uint16_t) offset;
+        return;
+    }
+#endif
+    ((uint32_t *) mod->labels)[index] = (uint32_t) offset;
+}
+#endif
+
+#if !defined(AVM_NO_EMU) && !defined(AVM_NO_LABEL_TABLES)
+// avmL accelerates loading trusted bytecode. Check the storage contract and
+// target bounds; proving every instruction boundary would require a full scan.
+static bool module_validate_label_table(const uint8_t *beam, size_t size,
+    const unsigned long *offsets, const unsigned long *sizes, struct AvmLabelTableHeader *header)
+{
+    _Static_assert(sizeof(struct AvmLabelTableHeader) == 8, "avmL header must be eight bytes");
+    if (!offsets[CODE] || !offsets[AVML] || size < 12) {
+        return false;
+    }
+    uint32_t iff_size = READ_32_UNALIGNED(beam + 4);
+    if (iff_size < 4 || iff_size > size - 8) {
+        return false;
+    }
+    size = (size_t) iff_size + 8;
+    const size_t code_header_size = offsetof(CodeChunk, code) - IFF_SECTION_HEADER_SIZE;
+    if (offsets[CODE] > size || size - offsets[CODE] < IFF_SECTION_HEADER_SIZE
+        || sizes[CODE] <= code_header_size || sizes[CODE] > size - offsets[CODE] - IFF_SECTION_HEADER_SIZE
+        || offsets[AVML] > size || size - offsets[AVML] < IFF_SECTION_HEADER_SIZE
+        || sizes[AVML] < sizeof(*header) || sizes[AVML] > size - offsets[AVML] - IFF_SECTION_HEADER_SIZE) {
+        return false;
+    }
+
+    const CodeChunk *code = (const CodeChunk *) (beam + offsets[CODE]);
+    uint32_t num_labels = ENDIAN_SWAP_32(code->labels);
+    memcpy(header, beam + offsets[AVML] + IFF_SECTION_HEADER_SIZE, sizeof(*header));
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    const uint16_t endian_flag = AVML_FLAG_BIG_ENDIAN;
+#else
+    const uint16_t endian_flag = 0;
+#endif
+    if ((header->flags & ~(AVML_FLAG_32BIT | AVML_FLAG_BIG_ENDIAN))
+        || (header->flags & AVML_FLAG_BIG_ENDIAN) != endian_flag
+        || num_labels == 0 || header->num_labels != num_labels
+        || ENDIAN_SWAP_32(code->info_size) != 16 || ENDIAN_SWAP_32(code->version) != 0) {
+        return false;
+    }
+#ifdef AVM_NO_COMPACT_LABELS
+    if (!(header->flags & AVML_FLAG_32BIT)) {
+        return false;
+    }
+    const size_t entry_size = sizeof(uint32_t);
+#else
+    size_t entry_size = (header->flags & AVML_FLAG_32BIT) ? sizeof(uint32_t) : sizeof(uint16_t);
+#endif
+    const uint8_t *entries = beam + offsets[AVML] + IFF_SECTION_HEADER_SIZE + sizeof(*header);
+    if (sizes[AVML] != sizeof(*header) + num_labels * entry_size
+        || (uintptr_t) entries % entry_size != 0) {
+        return false;
+    }
+    size_t opcode_size = sizes[CODE] - code_header_size;
+    if (header->end_instruction_ii != opcode_size - 1
+        || code->code[header->end_instruction_ii] != OP_INT_CALL_END) {
+        return false;
+    }
+    for (uint32_t i = 0; i < num_labels; i++) {
+#ifdef AVM_NO_COMPACT_LABELS
+        uint32_t offset = ((const uint32_t *) entries)[i];
+#else
+        uint32_t offset = entry_size == sizeof(uint16_t)
+            ? ((const uint16_t *) entries)[i]
+            : ((const uint32_t *) entries)[i];
+#endif
+        if ((i == 0 && offset != 0) || offset > header->end_instruction_ii) {
+            return false;
+        }
+    }
+    return true;
 }
 #endif
 
@@ -1112,12 +1192,75 @@ Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary
     unsigned long sizes[MAX_SIZES];
     scan_iff(beam_file, size, offsets, sizes);
 
-    Module *mod = malloc(sizeof(Module));
-    if (IS_NULL_PTR(mod)) {
-        fprintf(stderr, "Error: Failed to allocate memory: %s:%i.\n", __FILE__, __LINE__);
+    int atoms_count = READ_32_UNALIGNED(beam_file + offsets[AT8U] + 8);
+    if (atoms_count < 0) {
+        atoms_count = -atoms_count;
+    }
+    uint32_t functions_count = READ_32_UNALIGNED(beam_file + offsets[IMPT] + 8);
+
+    // Keep the pointer table aligned after the atom indices. Labels remain
+    // separately allocated below, only when interpreter code is selected.
+    if ((size_t) atoms_count > (SIZE_MAX - sizeof(Module) - (sizeof(void *) - 1)) / sizeof(atom_index_t) - 1) {
         return NULL;
     }
-    memset(mod, 0, sizeof(Module));
+    size_t atoms_table_size = size_align_up_pow2(((size_t) atoms_count + 1) * sizeof(atom_index_t), sizeof(void *));
+    if (functions_count > (SIZE_MAX - sizeof(Module) - atoms_table_size) / sizeof(struct ExportedFunction *)) {
+        return NULL;
+    }
+    size_t imported_funcs_size = (size_t) functions_count * sizeof(struct ExportedFunction *);
+    size_t total_size = sizeof(Module) + atoms_table_size + imported_funcs_size;
+
+    void *literals_data = NULL;
+    void *uncompressed_literals = NULL;
+    if (offsets[LITT]) {
+        if (!module_are_literals_compressed(beam_file + offsets[LITT])) {
+            literals_data = beam_file + offsets[LITT] + LITT_HEADER_SIZE;
+        } else {
+#ifdef WITH_ZLIB
+            uncompressed_literals = module_uncompress_literals(beam_file + offsets[LITT], sizes[LITT]);
+            if (IS_NULL_PTR(uncompressed_literals)) {
+                return NULL;
+            }
+            literals_data = uncompressed_literals;
+#else
+            fprintf(stderr, "Error: zlib required to uncompress literals.\n");
+            return NULL;
+#endif
+        }
+    } else if (offsets[LITU]) {
+        literals_data = beam_file + offsets[LITU] + IFF_SECTION_HEADER_SIZE;
+    }
+
+    uint32_t literals_count = literals_data ? READ_32_UNALIGNED(literals_data) : 0;
+    bool literals_is_u16 = literals_count > 0 && module_literals_fit_u16(literals_data, literals_count);
+    size_t literal_offset_size = literals_is_u16 ? sizeof(uint16_t) : sizeof(uint32_t);
+    if (literals_count > (SIZE_MAX - total_size) / literal_offset_size) {
+        free(uncompressed_literals);
+        return NULL;
+    }
+
+    Module *mod = malloc(total_size + literals_count * literal_offset_size);
+    if (IS_NULL_PTR(mod)) {
+        fprintf(stderr, "Error: Failed to allocate memory: %s:%i.\n", __FILE__, __LINE__);
+        free(uncompressed_literals);
+        return NULL;
+    }
+    memset(mod, 0, total_size);
+
+    uint8_t *extra = (uint8_t *) (mod + 1);
+    mod->local_atoms_to_global_table = (atom_index_t *) extra;
+    extra += atoms_table_size;
+    if (functions_count > 0) {
+        mod->imported_funcs = (void *) extra;
+    }
+    mod->literals_data = literals_data;
+    mod->free_literals_data = uncompressed_literals != NULL;
+    if (literals_count > 0) {
+        // The pointer array leaves its end aligned for either offset width.
+        mod->literals_table = extra + imported_funcs_size;
+        mod->literals_is_u16 = literals_is_u16;
+        module_fill_literals_table(mod, literals_count);
+    }
 
     mod->module_index = -1;
 
@@ -1205,52 +1348,35 @@ Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary
     if (mod->native_code == NULL) {
 #endif
 #ifndef AVM_NO_EMU
-        uint32_t num_labels = ENDIAN_SWAP_32(mod->code->labels);
-        mod->labels = calloc(num_labels, sizeof(void *));
-        if (IS_NULL_PTR(mod->labels)) {
-            fprintf(stderr, "Error: Null module labels: %s:%i.\n", __FILE__, __LINE__);
-            module_destroy(mod);
-            return NULL;
+#ifndef AVM_NO_LABEL_TABLES
+        struct AvmLabelTableHeader header;
+        if (module_validate_label_table(beam_file, size, offsets, sizes, &header)) {
+            mod->labels = beam_file + offsets[AVML] + IFF_SECTION_HEADER_SIZE + sizeof(header);
+            mod->labels_is_u16 = !(header.flags & AVML_FLAG_32BIT);
+            mod->labels_in_binary = 1;
+            mod->end_instruction_ii = header.end_instruction_ii;
+        } else {
+#endif
+            uint32_t num_labels = ENDIAN_SWAP_32(mod->code->labels);
+#ifndef AVM_NO_COMPACT_LABELS
+            mod->labels_is_u16 = ENDIAN_SWAP_32(mod->code->size) <= UINT16_MAX;
+#endif
+            size_t label_size = mod->labels_is_u16 ? sizeof(uint16_t) : sizeof(uint32_t);
+            mod->labels = calloc(num_labels, label_size);
+            if (IS_NULL_PTR(mod->labels)) {
+                fprintf(stderr, "Error: Null module labels: %s:%i.\n", __FILE__, __LINE__);
+                module_destroy(mod);
+                return NULL;
+            }
+#ifndef AVM_NO_LABEL_TABLES
         }
+#endif
 #endif
 #if !defined(AVM_NO_JIT) && !defined(AVM_NO_EMU)
     }
 #endif
 
     module_parse_line_table(mod, beam_file + offsets[LINT] + 8, sizes[LINT]);
-
-    if (offsets[LITT]) {
-        if (!module_are_literals_compressed(beam_file + offsets[LITT])) {
-            mod->literals_data = beam_file + offsets[LITT] + LITT_HEADER_SIZE;
-            mod->free_literals_data = 0;
-
-        } else {
-#ifdef WITH_ZLIB
-            mod->literals_data = module_uncompress_literals(beam_file + offsets[LITT], sizes[LITT]);
-            if (IS_NULL_PTR(mod->literals_data)) {
-                module_destroy(mod);
-                return NULL;
-            }
-            mod->free_literals_data = 1;
-#else
-            fprintf(stderr, "Error: zlib required to uncompress literals.\n");
-            module_destroy(mod);
-            return NULL;
-#endif
-        }
-
-        mod->literals_table = module_build_literals_table(mod->literals_data);
-
-    } else if (offsets[LITU]) {
-        mod->literals_data = beam_file + offsets[LITU] + IFF_SECTION_HEADER_SIZE;
-        mod->literals_table = module_build_literals_table(mod->literals_data);
-        mod->free_literals_data = 0;
-
-    } else {
-        mod->literals_data = NULL;
-        mod->literals_table = NULL;
-        mod->free_literals_data = 0;
-    }
 
     if (offsets[TYPE]) {
         mod->types_data = beam_file + offsets[TYPE] + IFF_SECTION_HEADER_SIZE;
@@ -1262,42 +1388,8 @@ Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary
     if (mod->native_code == NULL) {
 #endif
 #ifndef AVM_NO_EMU
-        struct ListHead line_refs;
-        list_init(&line_refs);
-        mod->end_instruction_ii = parse_core_chunk(mod, &line_refs);
-
-        // Create the list of offsets if the module has line informations.
-        if (mod->line_refs_table != NULL) {
-            // Compute the size of the list
-            size_t num_offsets = 0;
-            struct ListHead *item = line_refs.next;
-            while (item != &line_refs) {
-                num_offsets++;
-                item = item->next;
-            }
-            if (num_offsets > 0) {
-                mod->line_refs_offsets = malloc(num_offsets * sizeof(unsigned int));
-                if (IS_NULL_PTR(mod->line_refs_offsets)) {
-                    fprintf(stderr, "Warning: Unable to allocate space for line refs offset, module has %zu offsets.  Line information in stacktraces may be missing\n", num_offsets);
-                } else {
-                    size_t index = 0;
-                    item = line_refs.next;
-                    while (item != &line_refs) {
-                        struct LineRefOffset *offset = CONTAINER_OF(item, struct LineRefOffset, head);
-                        mod->line_refs_offsets[index] = offset->offset;
-                        index++;
-                        item = item->next;
-                    }
-                    mod->line_refs_offsets_count = num_offsets;
-                }
-            }
-        }
-        // Empty the list
-        while (!list_is_empty(&line_refs)) {
-            struct ListHead *item = line_refs.next;
-            list_remove(item);
-            struct LineRefOffset *previous_ref_offset = GET_LIST_ENTRY(item, struct LineRefOffset, head);
-            free(previous_ref_offset);
+        if (!mod->labels_in_binary) {
+            mod->end_instruction_ii = parse_core_chunk(mod);
         }
 #endif
 #ifndef AVM_NO_JIT
@@ -1314,11 +1406,9 @@ COLD_FUNC void module_destroy(Module *module)
     jit_debug_unregister_code(NULL, module);
 #endif
 
-    free(module->labels);
-    free(module->imported_funcs);
-    free(module->literals_table);
-    free(module->local_atoms_to_global_table);
-    free(module->line_refs_offsets);
+    if (!module->labels_in_binary) {
+        free(module->labels);
+    }
     if (module->free_literals_data) {
         free(module->literals_data);
     }
@@ -1375,31 +1465,40 @@ static void *module_uncompress_literals(const uint8_t *litT, int size)
 }
 #endif
 
-static struct LiteralEntry *module_build_literals_table(const void *literalsBuf)
+static bool module_literals_fit_u16(const uint8_t *data, uint32_t count)
 {
-    uint32_t terms_count = READ_32_UNALIGNED(literalsBuf);
-
-    const uint8_t *pos = (const uint8_t *) literalsBuf + sizeof(uint32_t);
-
-    struct LiteralEntry *literals_table = calloc(terms_count, sizeof(struct LiteralEntry));
-    if (IS_NULL_PTR(literals_table)) {
-        fprintf(stderr, "Failed to allocate memory: %s:%i.\n", __FILE__, __LINE__);
-        return NULL;
-    }
-    for (uint32_t i = 0; i < terms_count; i++) {
+    const uint8_t *pos = data + sizeof(uint32_t);
+    for (uint32_t i = 0; i < count; i++) {
         uint32_t term_size = READ_32_UNALIGNED(pos);
-        literals_table[i].size = term_size;
-        literals_table[i].data = pos + sizeof(uint32_t);
-
-        pos += term_size + sizeof(uint32_t);
+        pos += (size_t) term_size + sizeof(uint32_t);
     }
+    return (size_t) (pos - data) <= UINT16_MAX;
+}
 
-    return literals_table;
+static void module_fill_literals_table(Module *mod, uint32_t count)
+{
+    const uint8_t *base = mod->literals_data;
+    const uint8_t *pos = base + sizeof(uint32_t);
+    for (uint32_t i = 0; i < count; i++) {
+        size_t offset = pos - base;
+        if (mod->literals_is_u16) {
+            ((uint16_t *) mod->literals_table)[i] = (uint16_t) offset;
+        } else {
+            ((uint32_t *) mod->literals_table)[i] = (uint32_t) offset;
+        }
+        uint32_t term_size = READ_32_UNALIGNED(pos);
+        pos += (size_t) term_size + sizeof(uint32_t);
+    }
 }
 
 term module_load_literal(Module *mod, int index, Context *ctx)
 {
-    term t = external_term_from_const_literal(mod->literals_table[index].data, mod->literals_table[index].size, ctx);
+    size_t offset = mod->literals_is_u16
+        ? ((const uint16_t *) mod->literals_table)[index]
+        : ((const uint32_t *) mod->literals_table)[index];
+    const uint8_t *entry = (const uint8_t *) mod->literals_data + offset;
+    uint32_t size = READ_32_UNALIGNED(entry);
+    term t = external_term_from_const_literal(entry + sizeof(uint32_t), size, ctx);
     if (UNLIKELY(term_is_invalid_term(t))) {
         fprintf(stderr, "Either OOM or invalid term while reading literals_table[%i] from module\n", index);
     }
@@ -1674,15 +1773,20 @@ static const struct ExportedFunction *module_create_function(Module *found_modul
 #endif
 }
 
-const struct ExportedFunction *module_resolve_function0(Module *mod, int import_table_index, struct UnresolvedFunctionCall *unresolved, GlobalContext *glb)
+const struct ExportedFunction *module_resolve_function0(Module *mod, int import_table_index, GlobalContext *glb)
 {
-    Module *found_module = globalcontext_get_module(glb, unresolved->module_atom_index);
+    atom_index_t module_atom;
+    atom_index_t function_atom;
+    uint32_t arity;
+    module_get_imported_function_mfa(mod, mod->import_table, import_table_index, &module_atom, &function_atom, &arity);
+
+    Module *found_module = globalcontext_get_module(glb, module_atom);
 
     if (LIKELY(found_module != NULL)) {
-        int exported_label = module_search_exported_function(found_module, unresolved->function_atom_index, unresolved->arity);
+        int exported_label = module_search_exported_function(found_module, function_atom, arity);
         if (exported_label == 0) {
             char buf[MAX_MFA_NAME_LEN];
-            atom_table_write_mfa(glb->atom_table, buf, MAX_MFA_NAME_LEN, unresolved->module_atom_index, unresolved->function_atom_index, unresolved->arity);
+            atom_table_write_mfa(glb->atom_table, buf, MAX_MFA_NAME_LEN, module_atom, function_atom, arity);
             fprintf(stderr, "Warning: function %s cannot be resolved.\n", buf);
             return NULL;
         }
@@ -1690,12 +1794,15 @@ const struct ExportedFunction *module_resolve_function0(Module *mod, int import_
         if (IS_NULL_PTR(exported_function)) {
             return NULL;
         }
+#if defined(AVM_NO_JIT) && !defined(AVM_NO_SMP) && defined(HAVE_ATOMIC)
+        atomic_store_explicit(&mod->imported_funcs[import_table_index], exported_function, memory_order_release);
+#else
         mod->imported_funcs[import_table_index] = exported_function;
-        free(unresolved);
+#endif
         return exported_function;
     } else {
         size_t atom_string_len;
-        const uint8_t *atom_string_data = atom_table_get_atom_string(glb->atom_table, unresolved->module_atom_index, &atom_string_len);
+        const uint8_t *atom_string_data = atom_table_get_atom_string(glb->atom_table, module_atom, &atom_string_len);
         fprintf(stderr, "Warning: module %.*s cannot be resolved.\n", (int) atom_string_len, atom_string_data);
         return NULL;
     }
@@ -1966,31 +2073,6 @@ static void module_parse_line_table(Module *mod, const uint8_t *data, size_t len
     }
 }
 
-void module_insert_line_ref_offset(Module *mod, struct ListHead *line_refs, uint32_t line_ref, int offset)
-{
-    if (IS_NULL_PTR(mod->line_refs_table) || line_ref == 0) {
-        return;
-    }
-    struct LineRefOffset *ref_offset = malloc(sizeof(struct LineRefOffset));
-    if (IS_NULL_PTR(ref_offset)) {
-        size_t num_refs = 0;
-        // Empty the list
-        while (!list_is_empty(line_refs)) {
-            struct ListHead *item = line_refs->next;
-            list_remove(item);
-            struct LineRefOffset *previous_ref_offset = GET_LIST_ENTRY(item, struct LineRefOffset, head);
-            free(previous_ref_offset);
-            num_refs++;
-        }
-        fprintf(stderr, "Warning: Unable to allocate space for an additional line ref offset (we had %zu).  Line information in stacktraces may be missing\n", num_refs);
-        // Give up having line numbers for this module.
-        mod->line_refs_table = NULL;
-        return;
-    }
-    ref_offset->offset = offset;
-    list_append(line_refs, &ref_offset->head);
-}
-
 static bool module_find_line_ref(Module *mod, uint16_t line_ref, uint32_t *line, size_t *filename_len, const uint8_t **filename)
 {
     uint16_t location_ix;
@@ -2000,11 +2082,179 @@ static bool module_find_line_ref(Module *mod, uint16_t line_ref, uint32_t *line,
     return module_get_location(mod, location_ix, filename_len, filename);
 }
 
+#ifndef AVM_NO_EMU
+// Walk the same operand signatures as the loader, without populating labels or
+// allocating line metadata. Offsets refer to the operand following OP_LINE.
+COLD_FUNC static bool module_find_line_ref_by_scan(Module *mod, size_t target_offset, uint32_t *out_line_ref)
+{
+    if (IS_NULL_PTR(mod->line_refs_table) || mod->line_refs_count == 0) {
+        return false;
+    }
+
+    const uint8_t *code = mod->code->code;
+    const uint8_t *pc = code;
+    uint32_t last_line_ref = 0;
+    bool has_line_ref = false;
+
+    while (1) {
+        uint8_t opcode = *pc++;
+        if (UNLIKELY(opcode >= OPCODE_SIGNATURES_LEN || opcode_signatures[opcode] == NULL)) {
+            return false;
+        }
+        const char *signature = opcode_signatures[opcode];
+
+        if (opcode == OP_LINE) {
+            size_t ref_offset = pc - code;
+            if (target_offset < ref_offset) {
+                break;
+            }
+            uint32_t line_ref;
+            DECODE_LITERAL(line_ref, pc);
+            // Match the loader's treatment of undefined line references: these
+            // do not replace a preceding source location.
+            if (line_ref != 0) {
+                last_line_ref = line_ref;
+                has_line_ref = true;
+            }
+            if (target_offset == ref_offset) {
+                break;
+            }
+            continue;
+        }
+
+        int arg_index = 0;
+        int list_remaining = 0;
+        int loop_start = 0;
+        while (signature[arg_index]) {
+            switch (signature[arg_index]) {
+                case '[': {
+                    DECODE_EXTENDED_LIST_TAG(pc);
+                    DECODE_LITERAL(list_remaining, pc);
+                    arg_index++;
+                    loop_start = arg_index;
+                    int body_len = 0;
+                    while (signature[arg_index + body_len] != ']') {
+                        body_len++;
+                    }
+                    if (list_remaining == 0) {
+                        arg_index += body_len + 1;
+                    }
+                    continue;
+                }
+                case ']': {
+                    if (list_remaining > 0) {
+                        arg_index = loop_start;
+                    } else {
+                        arg_index++;
+                    }
+                    continue;
+                }
+                case 's':
+                case 'c': {
+                    term t;
+                    DECODE_COMPACT_TERM(t, pc);
+                    UNUSED(t);
+                    break;
+                }
+                case 'd':
+                case 'S': {
+                    DEST_REGISTER(dreg);
+                    DECODE_DEST_REGISTER(dreg, pc);
+                    break;
+                }
+                case 'x': {
+                    uint32_t reg;
+                    DECODE_XREG(reg, pc);
+                    UNUSED(reg);
+                    break;
+                }
+                case 'y': {
+                    uint32_t reg;
+                    DECODE_YREG(reg, pc);
+                    UNUSED(reg);
+                    break;
+                }
+                case 'a': {
+                    term atom;
+                    DECODE_ATOM(atom, pc);
+                    UNUSED(atom);
+                    break;
+                }
+                case 'j':
+                case 'f': {
+                    uint32_t label;
+                    DECODE_LABEL(label, pc);
+                    UNUSED(label);
+                    break;
+                }
+                case 'm': {
+                    term atom;
+                    uint32_t label = 0;
+                    DECODE_ATOM_OR_LABEL(atom, label, pc);
+                    UNUSED(atom);
+                    UNUSED(label);
+                    break;
+                }
+                case 't':
+                case 'I':
+                case 'A':
+                case 'P':
+                case 'Q':
+                case 'e':
+                case 'b':
+                case 'F': {
+                    uint32_t arg;
+                    DECODE_LITERAL(arg, pc);
+                    UNUSED(arg);
+                    break;
+                }
+                case 'l': {
+                    uint32_t reg;
+                    DECODE_FP_REGISTER(reg, pc);
+                    UNUSED(reg);
+                    break;
+                }
+                case 'z': {
+                    uint32_t need;
+                    DECODE_ALLOCATOR_LIST(need, pc);
+                    UNUSED(need);
+                    break;
+                }
+                case '$': {
+                    if (has_line_ref) {
+                        *out_line_ref = last_line_ref;
+                    }
+                    return has_line_ref;
+                }
+                case '-': {
+                    if (opcode == OP_FMOVE) {
+                        handle_fmove_opcode(mod, &pc, arg_index, 0);
+                    }
+                    break;
+                }
+                default:
+                    return false;
+            }
+            list_remaining--;
+            if (opcode == OP_BS_MATCH) {
+                handle_bs_match_opcode(mod, &pc, arg_index, 0);
+            }
+            arg_index++;
+        }
+    }
+
+    if (has_line_ref) {
+        *out_line_ref = last_line_ref;
+    }
+    return has_line_ref;
+}
+#endif
+
 bool module_find_line(Module *mod, size_t offset, uint32_t *line, size_t *filename_len, const uint8_t **filename)
 {
-    size_t i;
 #ifndef AVM_NO_JIT
     if (mod->native_code) {
+        size_t i;
 #ifdef JIT_JUMPTABLE_IS_DATA
         // WASM: lines data is stored in the JITWasmHeader metadata.
         // Both line offsets and query offsets use label * JTE_SIZE format.
@@ -2074,30 +2324,10 @@ bool module_find_line(Module *mod, size_t offset, uint32_t *line, size_t *filena
 #endif
 #ifndef AVM_NO_EMU
         uint32_t line_ref;
-        unsigned int ref_offset;
-        const uint8_t *ref_pc;
-        if (IS_NULL_PTR(mod->line_refs_offsets) || UNLIKELY(mod->line_refs_offsets_count == 0)) {
+        if (!module_find_line_ref_by_scan(mod, offset, &line_ref)) {
             return false;
         }
-        for (i = 0; i < mod->line_refs_offsets_count; i++) {
-            ref_offset = mod->line_refs_offsets[i];
-            if (offset == ref_offset) {
-                ref_pc = &mod->code->code[ref_offset];
-                DECODE_LITERAL(line_ref, ref_pc);
-                return module_find_line_ref(mod, line_ref, line, filename_len, filename);
-            } else if (i == 0 && offset < ref_offset) {
-                return false;
-            } else if (offset < ref_offset) {
-                ref_offset = mod->line_refs_offsets[i - 1];
-                ref_pc = &mod->code->code[ref_offset];
-                DECODE_LITERAL(line_ref, ref_pc);
-                return module_find_line_ref(mod, line_ref, line, filename_len, filename);
-            }
-        }
-        ref_offset = mod->line_refs_offsets[i - 1];
-        ref_pc = &mod->code->code[ref_offset];
-        DECODE_LITERAL(line_ref, ref_pc);
-        return module_find_line_ref(mod, line_ref, line, filename_len, filename);
+        return module_find_line_ref(mod, (uint16_t) line_ref, line, filename_len, filename);
 #endif
 #ifndef AVM_NO_JIT
     }
@@ -2179,12 +2409,11 @@ COLD_FUNC void module_cp_to_label_offset(term cp, Module **cp_mod, int *label, s
     } else {
 #endif
 #ifndef AVM_NO_EMU
-        uint8_t *code = &mod->code->code[0];
         int labels_count = ENDIAN_SWAP_32(mod->code->labels);
 
         int i = 1;
-        const uint8_t *l = mod->labels[1];
-        while (mod_offset > (size_t) (l - code)) {
+        uint32_t label_offset = module_label_code_offset(mod, 1);
+        while (mod_offset > label_offset) {
             i++;
             if (i >= labels_count) {
                 // last label + 1 is reserved for end of module.
@@ -2196,14 +2425,14 @@ COLD_FUNC void module_cp_to_label_offset(term cp, Module **cp_mod, int *label, s
                 }
                 return;
             }
-            l = mod->labels[i];
+            label_offset = module_label_code_offset(mod, i);
         }
 
         if (label) {
             *label = i - 1;
         }
         if (l_off) {
-            *l_off = mod_offset - (mod->labels[i - 1] - code);
+            *l_off = mod_offset - module_label_code_offset(mod, i - 1);
         }
 #endif
 #ifndef AVM_NO_JIT
@@ -2241,8 +2470,12 @@ uint32_t module_label_code_offset(Module *mod, int label)
 #endif
     } else {
 #endif
-        uint8_t *code = &mod->code->code[0];
-        return mod->labels[label] - code;
+#ifndef AVM_NO_COMPACT_LABELS
+        if (mod->labels_is_u16) {
+            return ((const uint16_t *) mod->labels)[label];
+        }
+#endif
+        return ((const uint32_t *) mod->labels)[label];
 #ifndef AVM_NO_JIT
     }
 #endif

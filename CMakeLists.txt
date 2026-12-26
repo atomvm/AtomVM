@@ -44,6 +44,19 @@ option(AVM_PRINT_PROCESS_CRASH_DUMPS "Print crash reports when processes die wit
 option(AVM_USE_LIBSODIUM "Enable optional libsodium backend for Ed25519 curve" OFF)
 option(AVM_STATIC_LIBSODIUM "Static link libsodium." OFF)
 option(AVM_MINIMAL_OPCODES "Reduce VM size by excluding opcodes that only legacy compiler options emit (no_bs_create_bin, no_bs_match, no_ssa_opt_bs_ensure)" OFF)
+option(AVM_COMPACT_ATOM_INDICES "Use 16-bit atom indices (at most 65535 atoms)" OFF)
+option(AVM_DEFAULT_ATOMS_IN_RAM "Index default atoms in RAM instead of using the flash registry" ON)
+option(AVM_COMPACT_LABELS "Use 16-bit code offsets when the module fits" ON)
+option(AVM_USE_LABEL_TABLES "Use validated avmL chunks instead of scanning bytecode" ON)
+option(AVM_GENERATE_LABEL_TABLES "Generate avmL chunks when packing archives" OFF)
+
+set(AVM_PACKBEAM_LABEL_ARGS "")
+if(AVM_GENERATE_LABEL_TABLES)
+    set(AVM_PACKBEAM_LABEL_ARGS --avm-labels)
+    if(AVM_COMPACT_LABELS)
+        list(APPEND AVM_PACKBEAM_LABEL_ARGS --avm-label-width auto)
+    endif()
+endif()
 
 # JIT & execution of precompiled code
 if(NOT Erlang_VERSION VERSION_GREATER_EQUAL "28")
