@@ -49,13 +49,12 @@ test_badarg() ->
         [{ipv4, {{10, 0, 2, 42}, {0, 0, 0, 0}, {0, 0, 0, 0}}}]
     ]).
 
+%% Monitoring after network:start/1 returns is too late: the server may already
+%% have stopped, and the monitor then reports noproc.
 expect_badarg(EthConfig) ->
-    {ok, Pid} = network:start([{eth, EthConfig}]),
-    Monitor = monitor(process, Pid),
-    receive
-        {'DOWN', Monitor, process, Pid, {start_port_failed, badarg}} -> ok;
-        {'DOWN', Monitor, process, Pid, Other} -> error({unexpected, EthConfig, Other})
-    after 5000 -> error({timeout, EthConfig})
+    case network:wait_for_eth(EthConfig, 5000) of
+        {error, badarg} -> ok;
+        Other -> error({unexpected, EthConfig, Other})
     end.
 
 %% wait_for_eth/2 returns the driver's reason, not a timeout, and leaves no
