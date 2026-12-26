@@ -26,6 +26,9 @@
 
 -include("jit/include/jit.hrl").
 
+%% Called with the name of the module, for the compiler not to know the result
+-export([opaque/1]).
+
 -define(CODE_CHUNK_0,
     <<0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 177, 0, 0, 0, 7, 0, 0, 0, 3, 1, 16, 153, 16, 2, 18, 34, 0,
         1, 32, 64, 50, 3, 19, 1, 48, 153, 0, 2, 18, 66, 0, 1, 64, 64, 18, 3, 78, 16, 0, 1, 80, 153,
@@ -588,6 +591,119 @@ byte_size_inline_binary_x86_64_test() ->
     <<16#FF, 16#FF, 16#FF, 16#FE, 16#A0, 16#74, 16#65, 16#73, 16#74, 16#5F, 16#66, 16#75, 16#73,
         16#65, 16#35, 16#10, 16#66>>
 ).
+
+%% Code that is compiled at run time, with a stream that changes in place, has to be
+%% the same as the one that is compiled before. Decoding an extended register, like
+%% x17 here, emits code: the compiler must not do it for the instructions that it
+%% looks at but does not fuse.
+extended_register_not_fused_in_place_test_() ->
+    IsTuple = <<57, 16#15, 16#53>>,
+    IsTupleX17 = <<57, 16#15, 16#0B, 17>>,
+    TestArity = <<58, 16#15, 16#53, 16#20>>,
+    TestArityX17 = <<58, 16#15, 16#0B, 17, 16#20>>,
+    GetElementX17 = <<66, 16#0B, 17, 16#10, 16#03>>,
+    GetElementX17X17 = <<66, 16#0B, 17, 16#10, 16#0B, 17>>,
+    GetElementX3X17 = <<66, 16#33, 16#10, 16#0B, 17>>,
+    Bodies = [
+        <<IsTuple/binary, TestArityX17/binary>>,
+        <<IsTuple/binary, TestArity/binary, GetElementX17/binary>>,
+        <<IsTuple/binary, TestArity/binary, GetElementX3X17/binary>>,
+        % Here x17 is not the same tuple after the first get_tuple_element
+        <<IsTupleX17/binary, TestArityX17/binary, GetElementX17X17/binary, GetElementX17/binary>>
+    ],
+    [
+        {atom_to_list(Backend), fun() ->
+            % label 1, the instructions, return, int_call_end
+            Opcodes = <<1, 16#10, Body/binary, 19, 3>>,
+            CodeChunk = <<16:32, 0:32, 182:32, 2:32, 1:32, Opcodes/binary>>,
+            Code = compile_with_stream(jit_stream_binary, Backend, CodeChunk),
+            Stream = compile_with_stream(jit_stream_inplace_mock, Backend, CodeChunk),
+            ?assertEqual(Code, jit_stream_inplace_mock:to_binary(Stream))
+        end}
+     || Backend <- in_place_backends(),
+        Body <- Bodies
+    ].
+
+compile_with_stream(StreamModule, Backend, CodeChunk) ->
+    {ProxyModule, Stream0} = new_stream(StreamModule, Backend),
+    State0 = Backend:new(?JIT_VARIANT_PIC, ProxyModule, Stream0),
+    {_LabelsCount, State1} = jit:compile(
+        CodeChunk,
+        fun(_) -> undefined end,
+        fun(_) -> undefined end,
+        fun(_) -> any end,
+        fun(_) -> undefined end,
+        fun(_) -> false end,
+        fun(_) -> undefined end,
+        Backend,
+        State0
+    ),
+    proxied_stream(Backend:stream(State1)).
+
+-ifdef(JIT_DWARF).
+%% The wasm32 backend has no debug information
+in_place_backends() ->
+    [jit_aarch64, jit_arm32, jit_armv6m, jit_riscv32, jit_riscv64, jit_x86_64, jit_xtensa].
+
+new_stream(StreamModule, Backend) ->
+    {jit_dwarf, jit_dwarf:new(Backend, test_module, StreamModule, 0)}.
+
+proxied_stream(Stream) -> jit_dwarf:stream(Stream).
+-else.
+in_place_backends() ->
+    [
+        jit_aarch64,
+        jit_arm32,
+        jit_armv6m,
+        jit_riscv32,
+        jit_riscv64,
+        jit_wasm32,
+        jit_x86_64,
+        jit_xtensa
+    ].
+
+new_stream(StreamModule, _Backend) ->
+    {StreamModule, StreamModule:new(0)}.
+
+proxied_stream(Stream) -> Stream.
+-endif.
+
+%% The same with code that runs. This module is compiled at run time when AtomVM
+%% runs these tests with just in time compilation. T5, that is in x5, is already in
+%% a native register for the second test, and T17, that is in x17, is read after it.
+extended_register_not_fused_run_test_() ->
+    A = ?MODULE:opaque({a, 5}),
+    B = ?MODULE:opaque({b, 42}),
+    C = ?MODULE:opaque({c, 42, extra}),
+    [
+        ?_assertEqual(
+            42, element_of_x17(0, 1, 2, 3, 4, A, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, B)
+        ),
+        ?_assertEqual(
+            42, arity_of_x17(0, 1, 2, 3, 4, A, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, B)
+        ),
+        ?_assertEqual(
+            {other, C}, arity_of_x17(0, 1, 2, 3, 4, A, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, C)
+        )
+    ].
+
+opaque(X) -> X.
+
+%% is_tuple and test_arity of x5, then get_tuple_element from x17
+element_of_x17(_, _, _, _, _, T5, _, _, _, _, _, _, _, _, _, _, _, {_, Y}) when T5 =/= 0 ->
+    case T5 of
+        {_, _} -> Y;
+        _ -> {other, T5}
+    end.
+
+%% is_tuple of x5, then test_arity of x17
+arity_of_x17(_, _, _, _, _, T5, _, _, _, _, _, _, _, _, _, _, _, T17) when
+    is_tuple(T17), T5 =/= 0, is_tuple(T5)
+->
+    case T17 of
+        {_, Y} -> Y;
+        _ -> {other, T17}
+    end.
 
 fuse_tuple_single_get_x86_64_test() ->
     CompiledCode = compile_stream_for_backend(
