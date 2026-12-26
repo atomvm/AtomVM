@@ -116,7 +116,7 @@ struct Module
 #endif
 
 #if defined(AVM_NO_JIT) && !defined(AVM_NO_SMP) && defined(HAVE_ATOMIC)
-    const struct ExportedFunction * ATOMIC * imported_funcs;
+    const struct ExportedFunction *ATOMIC *imported_funcs;
 #else
     const struct ExportedFunction **imported_funcs;
 #endif
