@@ -127,12 +127,33 @@ static void scheduler_process_native_signal_messages(Context *ctx)
                 }
                 break;
             }
+            case MonitorDownSignal: {
+                struct TermSignal *monitor_down_signal = CONTAINER_OF(signal_message, struct TermSignal, base);
+                term monitor_ref = term_get_tuple_element(monitor_down_signal->signal_term, 1);
+                if (term_is_local_reference(monitor_ref)) {
+                    uint64_t ref_ticks = term_to_ref_ticks(monitor_ref);
+                    bool is_monitoring = false;
+                    term monitored = context_get_monitor_pid(ctx, ref_ticks, &is_monitoring);
+                    if (!term_is_invalid_term(monitored) && is_monitoring) {
+                        context_demonitor(ctx, ref_ticks);
+                        if (ctx->driver_process_exit != NULL) {
+                            ErlDrvMonitor monitor = {
+                                .ref_ticks = ref_ticks,
+                                .process_id = term_to_local_process_id(term_get_tuple_element(monitor_down_signal->signal_term, 3))
+                            };
+                            if (ctx->driver_process_exit(ctx, &monitor) == NativeTerminate) {
+                                context_update_flags(ctx, ~NoFlags, Killed);
+                            }
+                        }
+                    }
+                }
+                break;
+            }
             case GCSignal: // ports don't GC
             case TrapAnswerSignal: // ports cannot be trapped
             case TrapExceptionSignal: // id.
             case FlushMonitorSignal: // ports cannot monitor
             case FlushInfoMonitorSignal: // id.
-            case MonitorDownSignal: // id
             case SetGroupLeaderSignal: // ports can't be group leaders
             case UnlinkRemoteIDSignal: // ports can't be part of distributed links
             case UnlinkRemoteIDAckSignal: // id.
@@ -350,13 +371,12 @@ Context *scheduler_next(GlobalContext *global, Context *c)
     return scheduler_run(global);
 }
 
-static void scheduler_make_ready(Context *ctx)
+// Must be called with processes_spinlock held.
+static bool scheduler_make_ready_locked(Context *ctx)
 {
     GlobalContext *global = ctx->global;
-    SMP_SPINLOCK_LOCK(&global->processes_spinlock);
     if (context_get_flags(ctx, Killed | Spawning)) {
-        SMP_SPINLOCK_UNLOCK(&global->processes_spinlock);
-        return;
+        return false;
     }
     list_remove(&ctx->processes_list_head);
 #ifndef AVM_NO_SMP
@@ -377,7 +397,11 @@ static void scheduler_make_ready(Context *ctx)
     // as ready
     context_update_flags(ctx, ~NoFlags, Ready);
     list_append(&global->ready_processes, &ctx->processes_list_head);
-    SMP_SPINLOCK_UNLOCK(&global->processes_spinlock);
+    return true;
+}
+
+static void scheduler_wake_schedulers(GlobalContext *global)
+{
 #ifndef AVM_NO_SMP
     if (SMP_MUTEX_TRYLOCK(global->schedulers_mutex)) {
         if (global->waiting_scheduler) {
@@ -389,7 +413,20 @@ static void scheduler_make_ready(Context *ctx)
     }
 #elif defined(AVM_TASK_DRIVER_ENABLED)
     sys_signal(global);
+#else
+    UNUSED(global);
 #endif
+}
+
+static void scheduler_make_ready(Context *ctx)
+{
+    GlobalContext *global = ctx->global;
+    SMP_SPINLOCK_LOCK(&global->processes_spinlock);
+    bool ready = scheduler_make_ready_locked(ctx);
+    SMP_SPINLOCK_UNLOCK(&global->processes_spinlock);
+    if (ready) {
+        scheduler_wake_schedulers(global);
+    }
 }
 
 #ifdef AVM_TASK_DRIVER_ENABLED
@@ -411,8 +448,14 @@ static void scheduler_make_ready_from_task(Context *ctx)
 
 void scheduler_init_ready(Context *ctx)
 {
+    GlobalContext *global = ctx->global;
+    SMP_SPINLOCK_LOCK(&global->processes_spinlock);
     context_update_flags(ctx, ~Spawning, NoFlags);
-    scheduler_make_ready(ctx);
+    bool ready = scheduler_make_ready_locked(ctx);
+    SMP_SPINLOCK_UNLOCK(&global->processes_spinlock);
+    if (ready) {
+        scheduler_wake_schedulers(global);
+    }
 }
 
 void scheduler_signal_message(Context *c)

@@ -173,6 +173,8 @@ struct SocketResource
     uint64_t socket_ref_ticks;
     struct SocketSelect read_select;
     struct SocketSelect write_select;
+    int32_t owner_process_id;
+    ErlNifMonitor owner_monitor;
     size_t buf_size;
 #ifndef AVM_NO_SMP
     RWLock *socket_lock;
@@ -191,6 +193,8 @@ struct SocketResource
     struct SocketSelect read_select;
     // Also used to trap the process waiting for a connect to complete.
     struct SocketSelect write_select;
+    int32_t owner_process_id;
+    ErlNifMonitor owner_monitor;
     bool linger_on;
     int linger_sec;
     size_t pos;
@@ -256,6 +260,7 @@ static void socket_lwip_release(GlobalContext *global, struct SocketResource *rs
 
 static const char *const addr_atom = ATOM_STR("\x4", "addr");
 static const char *const any_atom = ATOM_STR("\x3", "any");
+static const char *const invalid_atom = ATOM_STR("\x7", "invalid");
 static const char *const invalid_option_atom = ATOM_STR("\xE", "invalid_option");
 static const char *const invalid_value_atom = ATOM_STR("\xD", "invalid_value");
 static const char *const linger_atom = ATOM_STR("\x6", "linger");
@@ -266,6 +271,9 @@ static const char *const rcvbuf_atom = ATOM_STR("\x6", "rcvbuf");
 static const char *const reuseaddr_atom = ATOM_STR("\x9", "reuseaddr");
 static const char *const type_atom = ATOM_STR("\x4", "type");
 static const char *const add_membership_atom = ATOM_STR("\xE", "add_membership");
+static const char *const controlling_process_atom = ATOM_STR("\x13", "controlling_process");
+static const char *const socket_option_atom = ATOM_STR("\xD", "socket_option");
+static const char *const not_owner_atom = ATOM_STR("\x9", "not_owner");
 
 #define CLOSED_FD 0
 
@@ -397,12 +405,20 @@ static void socket_select_init(struct SocketSelect *select)
     select->ref_ticks = 0;
 }
 
+static void socket_owner_init(struct SocketResource *rsrc_obj)
+{
+    rsrc_obj->owner_process_id = INVALID_PROCESS_ID;
+    rsrc_obj->owner_monitor.ref_ticks = 0;
+    rsrc_obj->owner_monitor.resource_type = NULL;
+}
+
 // Must be used for every socket resource, whatever way it was created, so that
 // a new field cannot be left uninitialized on one of the creation paths.
-static void socket_init_select_state(struct SocketResource *rsrc_obj)
+static void socket_init_state(struct SocketResource *rsrc_obj)
 {
     socket_select_init(&rsrc_obj->read_select);
     socket_select_init(&rsrc_obj->write_select);
+    socket_owner_init(rsrc_obj);
 }
 
 static struct SocketSelect *socket_get_select(struct SocketResource *rsrc_obj, enum ErlNifSelectFlags direction)
@@ -429,6 +445,58 @@ static void socket_select_disown(ErlNifEnv *env, struct SocketResource *rsrc_obj
     select->process_id = INVALID_PROCESS_ID;
 }
 
+static int socket_close_locked(ErlNifEnv *env, struct SocketResource *rsrc_obj, int32_t caller_process_id);
+
+// Forget the owning process, demonitoring it.
+static void socket_owner_disown(ErlNifEnv *env, struct SocketResource *rsrc_obj)
+{
+    if (rsrc_obj->owner_process_id == INVALID_PROCESS_ID) {
+        return;
+    }
+    if (rsrc_obj->owner_monitor.resource_type != NULL) {
+        if (LIKELY(enif_demonitor_process(env, rsrc_obj, &rsrc_obj->owner_monitor) == 0)) {
+            // decrement ref count as we are demonitoring
+            refc_binary_decrement_refcount(refc_binary_from_data(rsrc_obj), env->global);
+        }
+        rsrc_obj->owner_monitor.resource_type = NULL;
+    }
+    rsrc_obj->owner_process_id = INVALID_PROCESS_ID;
+}
+
+// Must be called with socket_lock held.
+// Returns enif_monitor_process result: 0 on success, > 0 if the process is not alive, < 0 on error.
+static int socket_owner_set(struct SocketResource *rsrc_obj, Context *ctx, int32_t new_owner_process_id)
+{
+    ErlNifEnv *env = erl_nif_env_from_context(ctx);
+    ErlNifMonitor new_monitor;
+    int monitor_res = enif_monitor_process(env, rsrc_obj, &new_owner_process_id, &new_monitor);
+    if (UNLIKELY(monitor_res != 0)) {
+        return monitor_res;
+    }
+    struct RefcBinary *rsrc_refc = refc_binary_from_data(rsrc_obj);
+    // increment ref count so the resource doesn't go away while the new monitor is active
+    refc_binary_increment_refcount(rsrc_refc);
+    if (rsrc_obj->owner_monitor.resource_type != NULL) {
+        if (LIKELY(enif_demonitor_process(env, rsrc_obj, &rsrc_obj->owner_monitor) == 0)) {
+            refc_binary_decrement_refcount(rsrc_refc, ctx->global);
+        }
+    }
+    rsrc_obj->owner_monitor = new_monitor;
+    rsrc_obj->owner_process_id = new_owner_process_id;
+    return 0;
+}
+
+// Tie the socket to the process that created it, as on the BEAM.
+static int socket_owner_monitor(struct SocketResource *rsrc_obj, Context *ctx)
+{
+    if (UNLIKELY(socket_owner_set(rsrc_obj, ctx, ctx->process_id) != 0)) {
+        rsrc_obj->owner_monitor.resource_type = NULL;
+        rsrc_obj->owner_process_id = INVALID_PROCESS_ID;
+        return -1;
+    }
+    return 0;
+}
+
 #if OTP_SOCKET_BSD
 static void socket_stop(ErlNifEnv *caller_env, void *obj, ErlNifEvent event, int is_direct_call)
 {
@@ -446,8 +514,6 @@ static void socket_stop(ErlNifEnv *caller_env, void *obj, ErlNifEvent event, int
 
 static void socket_down(ErlNifEnv *caller_env, void *obj, ErlNifPid *pid, ErlNifMonitor *mon)
 {
-    UNUSED(pid);
-
     struct SocketResource *rsrc_obj = (struct SocketResource *) obj;
 
 #if OTP_SOCKET_BSD
@@ -458,6 +524,33 @@ static void socket_down(ErlNifEnv *caller_env, void *obj, ErlNifPid *pid, ErlNif
 
     struct RefcBinary *rsrc_refc = refc_binary_from_data(rsrc_obj);
     SMP_RWLOCK_WRLOCK(rsrc_obj->socket_lock);
+
+    if (rsrc_obj->owner_process_id != INVALID_PROCESS_ID
+        && rsrc_obj->owner_monitor.ref_ticks == mon->ref_ticks) {
+        // The owning process exited: close the socket, as on the BEAM.
+        rsrc_obj->owner_process_id = INVALID_PROCESS_ID;
+        rsrc_obj->owner_monitor.resource_type = NULL;
+        if (UNLIKELY(socket_close_locked(caller_env, rsrc_obj, *pid) < 0)) {
+#if OTP_SOCKET_BSD
+            if (rsrc_obj->fd != CLOSED_FD) {
+                close(rsrc_obj->fd);
+                rsrc_obj->fd = CLOSED_FD;
+            }
+#elif OTP_SOCKET_LWIP
+            if ((rsrc_obj->socket_state & SocketStateTCP) && rsrc_obj->tcp_pcb != NULL) {
+                LWIP_BEGIN();
+                socket_tcp_detach_callbacks(rsrc_obj->tcp_pcb, rsrc_obj->socket_state);
+                tcp_abort(rsrc_obj->tcp_pcb);
+                rsrc_obj->tcp_pcb = NULL;
+                rsrc_obj->socket_state = SocketStateClosed;
+                LWIP_END();
+            }
+#endif
+        }
+        SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+        refc_binary_decrement_refcount(rsrc_refc, caller_env->global);
+        return;
+    }
 
     // Only the direction owned by the dead process is cleared. The monitor
     // identifies it: if none matches, the owner was already replaced or
@@ -768,7 +861,7 @@ static term nif_socket_open(Context *ctx, int argc, term argv[])
         return make_errno_tuple(ctx);
     } else {
         TRACE("nif_socket_open: Created socket fd=%i\n", rsrc_obj->fd);
-        socket_init_select_state(rsrc_obj);
+        socket_init_state(rsrc_obj);
 
         // Every socket is non-blocking from the start: a TCP connect then
         // returns EINPROGRESS instead of holding the scheduler, and
@@ -803,7 +896,7 @@ static term nif_socket_open(Context *ctx, int argc, term argv[])
         enif_release_resource(rsrc_obj);
         RAISE_ERROR(OUT_OF_MEMORY_ATOM);
     } else {
-        socket_init_select_state(rsrc_obj);
+        socket_init_state(rsrc_obj);
         rsrc_obj->linger_on = false;
         rsrc_obj->linger_sec = 0;
         rsrc_obj->pos = 0;
@@ -823,6 +916,10 @@ static term nif_socket_open(Context *ctx, int argc, term argv[])
         }
 #endif
         rsrc_obj->buf_size = DEFAULT_BUFFER_SIZE;
+        if (UNLIKELY(socket_owner_monitor(rsrc_obj, ctx) != 0)) {
+            enif_release_resource(rsrc_obj);
+            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+        }
 
         if (UNLIKELY(memory_ensure_free(ctx, TERM_BOXED_REFERENCE_RESOURCE_SIZE) != MEMORY_GC_OK)) {
             AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.", __FILE__, __LINE__);
@@ -879,30 +976,33 @@ bool term_is_otp_socket(term socket_term)
 // close
 //
 
-static int send_closed_notification(Context *ctx, term socket_term, int32_t selecting_process_id, struct SocketResource *rsrc_obj, enum ErlNifSelectFlags direction)
-{
-    // send a {'$socket', Socket, abort, {Ref | undefined, closed}} message to the pid
-    if (UNLIKELY(memory_ensure_free_with_roots(ctx, TUPLE_SIZE(4) + TUPLE_SIZE(2) + TERM_BOXED_REFERENCE_SHORT_SIZE, 1, &socket_term, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
-        AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.", __FILE__, __LINE__);
-        return -1;
-    }
+#define SOCKET_ABORT_NOTIFICATION_SIZE (TUPLE_SIZE(4) + 2 * TUPLE_SIZE(2) + 2 * TERM_BOXED_REFERENCE_SHORT_SIZE + TERM_BOXED_REFERENCE_RESOURCE_SIZE + 2)
 
-    term socket_tuple = term_alloc_tuple(4, &ctx->heap);
+// send a {'$socket', Socket, abort, {Ref | undefined, closed}} message to the pid
+static void send_closed_notification(GlobalContext *global, int32_t selecting_process_id, struct SocketResource *rsrc_obj, enum ErlNifSelectFlags direction)
+{
+    BEGIN_WITH_STACK_HEAP(SOCKET_ABORT_NOTIFICATION_SIZE, heap)
+    term socket_tuple = term_alloc_tuple(4, &heap);
     term_put_tuple_element(socket_tuple, 0, DOLLAR_SOCKET_ATOM);
-    term_put_tuple_element(socket_tuple, 1, socket_term);
+
+    term resource_tuple = term_alloc_tuple(2, &heap);
+    term_put_tuple_element(resource_tuple, 0, term_from_resource(rsrc_obj, &heap));
+    uint64_t socket_ref_ticks = rsrc_obj->socket_ref_ticks;
+    term socket_ref = (socket_ref_ticks == 0) ? UNDEFINED_ATOM : term_from_ref_ticks(socket_ref_ticks, &heap);
+    term_put_tuple_element(resource_tuple, 1, socket_ref);
+    term_put_tuple_element(socket_tuple, 1, resource_tuple);
     term_put_tuple_element(socket_tuple, 2, ABORT_ATOM);
 
-    term error_tuple = term_alloc_tuple(2, &ctx->heap);
+    term error_tuple = term_alloc_tuple(2, &heap);
     uint64_t select_ref_ticks = socket_get_select(rsrc_obj, direction)->ref_ticks;
-    term ref = (select_ref_ticks == 0) ? UNDEFINED_ATOM : term_from_ref_ticks(select_ref_ticks, &ctx->heap);
+    term ref = (select_ref_ticks == 0) ? UNDEFINED_ATOM : term_from_ref_ticks(select_ref_ticks, &heap);
     term_put_tuple_element(error_tuple, 0, ref);
     term_put_tuple_element(error_tuple, 1, CLOSED_ATOM);
     term_put_tuple_element(socket_tuple, 3, error_tuple);
 
-    TRACE("nif_socket_close: Sending msg to process %i, rsrc_obj = %p\n", (int) selecting_process_id, (void *) rsrc_obj);
-    globalcontext_send_message(ctx->global, selecting_process_id, socket_tuple);
-
-    return 0;
+    TRACE("Sending abort notification to process %i, rsrc_obj = %p\n", (int) selecting_process_id, (void *) rsrc_obj);
+    globalcontext_send_message(global, selecting_process_id, socket_tuple);
+    END_WITH_STACK_HEAP(heap, global)
 }
 
 #if OTP_SOCKET_LWIP
@@ -912,42 +1012,30 @@ static void finalize_close_hander(struct LWIPEvent *event)
 }
 #endif
 
-static term nif_socket_close(Context *ctx, int argc, term argv[])
+// Close a socket resource. Must be called with socket_lock held.
+static int socket_close_locked(ErlNifEnv *env, struct SocketResource *rsrc_obj, int32_t caller_process_id)
 {
-    TRACE("nif_socket_close\n");
-    UNUSED(argc);
-
-    VALIDATE_VALUE(argv[0], term_is_otp_socket);
-
-    struct SocketResource *rsrc_obj;
-    if (UNLIKELY(!term_to_otp_socket(argv[0], &rsrc_obj, ctx))) {
-        RAISE_ERROR(BADARG_ATOM);
-    }
-
-    SMP_RWLOCK_WRLOCK(rsrc_obj->socket_lock);
-
 #if OTP_SOCKET_BSD
-    if (rsrc_obj->fd) {
+    if (rsrc_obj->fd != CLOSED_FD) {
         // In POSIX with BSD sockets, if a file descriptor being monitored by
         // select() is closed in another thread, the result is unspecified.
         // select may continue.
         //
         // However, in Erlang, asynchronous sockets support closing from another
         // process, as documented in specification of the abort message.
-
+        //
         // So we handle closing a socket while another process is selecting
         if (rsrc_obj->read_select.process_id != INVALID_PROCESS_ID || rsrc_obj->write_select.process_id != INVALID_PROCESS_ID) {
             // Save the owners as socket_stop may be called by enif_select.
             int32_t read_process_id = rsrc_obj->read_select.process_id;
             int32_t write_process_id = rsrc_obj->write_select.process_id;
             // Another process is selecting, therefore ref_count >= 2
-            // 1. this caller's context heap (parameter to close)
+            // 1. this caller's context
             // 2. select
 
             // Cancel each direction first: only a select that is still pending
             // needs to be told that the socket is gone. A select that already
             // fired has delivered its notification.
-            ErlNifEnv *env = erl_nif_env_from_context(ctx);
             bool read_pending = false;
             bool write_pending = false;
             if (read_process_id != INVALID_PROCESS_ID) {
@@ -962,8 +1050,7 @@ static term nif_socket_close(Context *ctx, int argc, term argv[])
             // Stop selecting.
             int stop_res = enif_select(env, rsrc_obj->fd, ERL_NIF_SELECT_STOP, rsrc_obj, NULL, term_nil());
             if (UNLIKELY(stop_res < 0)) {
-                SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
-                RAISE_ERROR(BADARG_ATOM);
+                return -1;
             }
             // If there are selecting processes who may be waiting on select,
             // send a closed notification to each of them, so that they can
@@ -971,19 +1058,11 @@ static term nif_socket_close(Context *ctx, int argc, term argv[])
             //
             // When using asynchronous API, the selecting process can be the
             // calling process. In this case we don't send any notification.
-            //
-            // send a {'$socket', Socket, abort, {Ref | undefined, closed}} message to the pid
-            if (read_pending && read_process_id != ctx->process_id) {
-                if (UNLIKELY(send_closed_notification(ctx, argv[0], read_process_id, rsrc_obj, ERL_NIF_SELECT_READ) < 0)) {
-                    SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
-                    RAISE_ERROR(OUT_OF_MEMORY_ATOM);
-                }
+            if (read_pending && read_process_id != caller_process_id) {
+                send_closed_notification(env->global, read_process_id, rsrc_obj, ERL_NIF_SELECT_READ);
             }
-            if (write_pending && write_process_id != ctx->process_id) {
-                if (UNLIKELY(send_closed_notification(ctx, argv[0], write_process_id, rsrc_obj, ERL_NIF_SELECT_WRITE) < 0)) {
-                    SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
-                    RAISE_ERROR(OUT_OF_MEMORY_ATOM);
-                }
+            if (write_pending && write_process_id != caller_process_id) {
+                send_closed_notification(env->global, write_process_id, rsrc_obj, ERL_NIF_SELECT_WRITE);
             }
 
             // Now, ref_count >= 1 only.
@@ -1001,22 +1080,15 @@ static term nif_socket_close(Context *ctx, int argc, term argv[])
 #elif OTP_SOCKET_LWIP
     // If the socket is being selected by other processes, send a closed
     // notification to the owner of each direction being selected.
-    // send a {'$socket', Socket, abort, {Ref | undefined, closed}} message to the pid
     if ((rsrc_obj->socket_state & SocketStateSelectingRead)
         && rsrc_obj->read_select.process_id != INVALID_PROCESS_ID
-        && rsrc_obj->read_select.process_id != ctx->process_id) {
-        if (UNLIKELY(send_closed_notification(ctx, argv[0], rsrc_obj->read_select.process_id, rsrc_obj, ERL_NIF_SELECT_READ) < 0)) {
-            SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
-            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
-        }
+        && rsrc_obj->read_select.process_id != caller_process_id) {
+        send_closed_notification(env->global, rsrc_obj->read_select.process_id, rsrc_obj, ERL_NIF_SELECT_READ);
     }
     if ((rsrc_obj->socket_state & SocketStateSelectingWrite)
         && rsrc_obj->write_select.process_id != INVALID_PROCESS_ID
-        && rsrc_obj->write_select.process_id != ctx->process_id) {
-        if (UNLIKELY(send_closed_notification(ctx, argv[0], rsrc_obj->write_select.process_id, rsrc_obj, ERL_NIF_SELECT_WRITE) < 0)) {
-            SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
-            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
-        }
+        && rsrc_obj->write_select.process_id != caller_process_id) {
+        send_closed_notification(env->global, rsrc_obj->write_select.process_id, rsrc_obj, ERL_NIF_SELECT_WRITE);
     }
     if (rsrc_obj->socket_state == SocketStateClosed) {
         TRACE("Double close on pcb\n");
@@ -1040,8 +1112,7 @@ static term nif_socket_close(Context *ctx, int argc, term argv[])
             LWIP_END();
             if (UNLIKELY(err != ERR_OK)) {
                 AVM_LOGW(TAG, "tcp_close failed with err=%d: %s:%i.\n", err, __FILE__, __LINE__);
-                SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
-                RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+                return -1;
             }
         } else if (rsrc_obj->socket_state & SocketStateUDP) {
             LWIP_BEGIN();
@@ -1058,10 +1129,33 @@ static term nif_socket_close(Context *ctx, int argc, term argv[])
         event.finalize_close.rsrc_obj = rsrc_obj;
         otp_socket_lwip_enqueue(&event);
     }
-
 #endif
+    socket_owner_disown(env, rsrc_obj);
+    return 0;
+}
 
+static term nif_socket_close(Context *ctx, int argc, term argv[])
+{
+    TRACE("nif_socket_close\n");
+    UNUSED(argc);
+
+    VALIDATE_VALUE(argv[0], term_is_otp_socket);
+
+    struct SocketResource *rsrc_obj;
+    if (UNLIKELY(!term_to_otp_socket(argv[0], &rsrc_obj, ctx))) {
+        RAISE_ERROR(BADARG_ATOM);
+    }
+
+    SMP_RWLOCK_WRLOCK(rsrc_obj->socket_lock);
+    int res = socket_close_locked(erl_nif_env_from_context(ctx), rsrc_obj, ctx->process_id);
     SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+    if (UNLIKELY(res < 0)) {
+#if OTP_SOCKET_BSD
+        RAISE_ERROR(BADARG_ATOM);
+#elif OTP_SOCKET_LWIP
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+#endif
+    }
 
     return OK_ATOM;
 }
@@ -1082,7 +1176,7 @@ static struct SocketResource *make_accepted_socket_resource(struct tcp_pcb *newp
     conn_rsrc_obj->socket_state = SocketStateTCPConnected;
     conn_rsrc_obj->tcp_pcb = newpcb;
     conn_rsrc_obj->tcp_write_mem_err = false;
-    socket_init_select_state(conn_rsrc_obj);
+    socket_init_state(conn_rsrc_obj);
     conn_rsrc_obj->pos = 0;
     conn_rsrc_obj->linger_on = false;
     conn_rsrc_obj->linger_sec = 0;
@@ -1420,7 +1514,7 @@ static term nif_socket_select(Context *ctx, int argc, term argv[], enum ErlNifSe
 
     // The socket may be closed here.
     if (rsrc_obj->fd == CLOSED_FD) {
-        send_closed_notification(ctx, argv[0], ctx->process_id, rsrc_obj, direction);
+        send_closed_notification(ctx->global, ctx->process_id, rsrc_obj, direction);
         // No event was armed, so drop the owner the caller was just given:
         // otherwise its monitor keeps this resource alive until the process
         // terminates.
@@ -1449,7 +1543,7 @@ static term nif_socket_select(Context *ctx, int argc, term argv[], enum ErlNifSe
         LWIP_END();
         // The socket is closed, or lwIP freed its pcb: as on BSD sockets,
         // let the caller know right away.
-        send_closed_notification(ctx, argv[0], ctx->process_id, rsrc_obj, direction);
+        send_closed_notification(ctx->global, ctx->process_id, rsrc_obj, direction);
         // No lwIP callback will ever answer this select, so drop the owner
         // the caller was just given.
         socket_select_disown(env, rsrc_obj, select);
@@ -1727,6 +1821,23 @@ static term nif_socket_getopt(Context *ctx, int argc, term argv[])
                 RAISE_ERROR(BADARG_ATOM);
             }
         }
+        case OtpSocketSetoptLevelOTP: {
+            term opt = term_get_tuple_element(level_tuple, 1);
+            if (globalcontext_is_term_equal_to_atom_string(global, opt, controlling_process_atom)) {
+                if (UNLIKELY(memory_ensure_free(ctx, TUPLE_SIZE(2)) != MEMORY_GC_OK)) {
+                    AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.", __FILE__, __LINE__);
+                    SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                    RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+                }
+                term result = term_alloc_tuple(2, &ctx->heap);
+                term_put_tuple_element(result, 0, OK_ATOM);
+                term_put_tuple_element(result, 1, term_from_local_process_id(rsrc_obj->owner_process_id));
+                SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                return result;
+            }
+            SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+            RAISE_ERROR(BADARG_ATOM);
+        }
         default: {
             AVM_LOGE(TAG, "socket:getopt: Unsupported level");
             SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
@@ -1753,7 +1864,7 @@ static term nif_socket_setopt(Context *ctx, int argc, term argv[])
         RAISE_ERROR(BADARG_ATOM);
     }
 
-    SMP_RWLOCK_RDLOCK(rsrc_obj->socket_lock);
+    SMP_RWLOCK_WRLOCK(rsrc_obj->socket_lock);
 
 #if OTP_SOCKET_BSD
     if (rsrc_obj->fd == 0) {
@@ -1840,7 +1951,53 @@ static term nif_socket_setopt(Context *ctx, int argc, term argv[])
 
             case OtpSocketSetoptLevelOTP: {
                 term opt = term_get_tuple_element(level_tuple, 1);
-                if (globalcontext_is_term_equal_to_atom_string(global, opt, rcvbuf_atom)) {
+                if (globalcontext_is_term_equal_to_atom_string(global, opt, controlling_process_atom)) {
+                    // socket:setopt(Socket, {otp, controlling_process}, Pid)
+                    if (UNLIKELY(ctx->process_id != rsrc_obj->owner_process_id)) {
+                        if (UNLIKELY(memory_ensure_free(ctx, 2 * TUPLE_SIZE(2)) != MEMORY_GC_OK)) {
+                            SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+                        }
+                        term reason = term_alloc_tuple(2, &ctx->heap);
+                        term_put_tuple_element(reason, 0, globalcontext_make_atom(global, invalid_atom));
+                        term_put_tuple_element(reason, 1, globalcontext_make_atom(global, not_owner_atom));
+                        term error_tuple = term_alloc_tuple(2, &ctx->heap);
+                        term_put_tuple_element(error_tuple, 0, ERROR_ATOM);
+                        term_put_tuple_element(error_tuple, 1, reason);
+                        SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                        return error_tuple;
+                    }
+                    if (UNLIKELY(!term_is_local_pid(value))) {
+                        if (UNLIKELY(memory_ensure_free_with_roots(ctx, TUPLE_SIZE(3) + 2 * TUPLE_SIZE(2), argc, argv, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
+                            SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+                        }
+                        term socket_option = term_alloc_tuple(3, &ctx->heap);
+                        term_put_tuple_element(socket_option, 0, globalcontext_make_atom(global, socket_option_atom));
+                        term_put_tuple_element(socket_option, 1, argv[1]);
+                        term_put_tuple_element(socket_option, 2, argv[2]);
+                        term reason = term_alloc_tuple(2, &ctx->heap);
+                        term_put_tuple_element(reason, 0, globalcontext_make_atom(global, invalid_atom));
+                        term_put_tuple_element(reason, 1, socket_option);
+                        term error_tuple = term_alloc_tuple(2, &ctx->heap);
+                        term_put_tuple_element(error_tuple, 0, ERROR_ATOM);
+                        term_put_tuple_element(error_tuple, 1, reason);
+                        SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                        return error_tuple;
+                    }
+                    int monitor_res = socket_owner_set(rsrc_obj, ctx, term_to_local_process_id(value));
+                    if (UNLIKELY(monitor_res > 0)) {
+                        (void) socket_close_locked(erl_nif_env_from_context(ctx), rsrc_obj, ctx->process_id);
+                        SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                        return OK_ATOM;
+                    }
+                    if (UNLIKELY(monitor_res < 0)) {
+                        SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                        return make_error_tuple(BADARG_ATOM, ctx);
+                    }
+                    SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+                    return OK_ATOM;
+                } else if (globalcontext_is_term_equal_to_atom_string(global, opt, rcvbuf_atom)) {
                     // socket:setopt(Socket, {otp, rcvbuf}, BufSize :: non_neg_integer())
 
                     // TODO support the atom `default` as a value to roll back to the default buffer size
@@ -2376,7 +2533,7 @@ static term nif_socket_accept(Context *ctx, int argc, term argv[])
         }
         struct SocketResource *conn_rsrc_obj = enif_alloc_resource(socket_resource_type, sizeof(struct SocketResource));
         conn_rsrc_obj->fd = fd;
-        socket_init_select_state(conn_rsrc_obj);
+        socket_init_state(conn_rsrc_obj);
         conn_rsrc_obj->buf_size = DEFAULT_BUFFER_SIZE;
 #ifndef AVM_NO_SMP
         conn_rsrc_obj->socket_lock = smp_rwlock_create();
@@ -2385,6 +2542,10 @@ static term nif_socket_accept(Context *ctx, int argc, term argv[])
             RAISE_ERROR(OUT_OF_MEMORY_ATOM);
         }
 #endif
+        if (UNLIKELY(socket_owner_monitor(conn_rsrc_obj, ctx) != 0)) {
+            enif_release_resource(conn_rsrc_obj);
+            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+        }
         TRACE("nif_socket_accept: Created socket on accept fd=%i\n", rsrc_obj->fd);
 
         if (UNLIKELY(memory_ensure_free(ctx, TERM_BOXED_REFERENCE_RESOURCE_SIZE) != MEMORY_GC_OK)) {
@@ -2425,9 +2586,22 @@ static term nif_socket_accept(Context *ctx, int argc, term argv[])
             SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
             RAISE_ERROR(OUT_OF_MEMORY_ATOM);
         }
+        if (UNLIKELY(socket_owner_monitor(new_resource, ctx) != 0)) {
+            tcp_backlog_accepted(first_item->newpcb);
+            list_remove(&first_item->list_head);
+            free(first_item);
+            LWIP_END();
+            SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
+            enif_release_resource(new_resource);
+            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+        }
         size_t requested_size = TERM_BOXED_REFERENCE_RESOURCE_SIZE + TUPLE_SIZE(2) + TUPLE_SIZE(2) + TERM_BOXED_REFERENCE_SHORT_SIZE;
         if (UNLIKELY(memory_ensure_free_with_roots(ctx, requested_size, 1, argv, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
             AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.", __FILE__, __LINE__);
+            socket_owner_disown(erl_nif_env_from_context(ctx), new_resource);
+            tcp_backlog_accepted(first_item->newpcb);
+            list_remove(&first_item->list_head);
+            free(first_item);
             LWIP_END();
             SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
             enif_release_resource(new_resource);

@@ -72,10 +72,9 @@ open(Port, Options) ->
             Addr = maps:get(ifaddr, EffectiveOptions, any),
             case socket:bind(Socket, #{family => inet, addr => Addr, port => Port}) of
                 ok ->
-                    gen_server:start_link(
-                        ?MODULE, {Socket, ControllingProcess, EffectiveOptions}, []
-                    );
+                    start_server(Socket, {Socket, ControllingProcess, EffectiveOptions});
                 BindError ->
+                    ok = socket:close(Socket),
                     BindError
             end;
         OpenError ->
@@ -107,7 +106,8 @@ recv(Socket, Length, Timeout) ->
 %% @hidden
 -spec close(inet:socket()) -> ok.
 close(Socket) ->
-    call(Socket, close).
+    _ = call(Socket, close),
+    ok.
 
 %% @hidden
 -spec controlling_process(Socket :: inet:socket(), Pid :: pid()) ->
@@ -152,12 +152,12 @@ sockname(Socket) ->
 %% write select and the following ones wait in a queue.
 
 init({Socket, ControllingProcess, Options}) ->
+    MonitorRef = erlang:monitor(process, ControllingProcess),
     case maps:get(active, Options, true) of
         true ->
             Ref = erlang:make_ref(),
             case socket:nif_select_read(Socket, Ref) of
                 ok ->
-                    MonitorRef = erlang:monitor(process, ControllingProcess),
                     {ok, #state{
                         socket = Socket,
                         controlling_process = ControllingProcess,
@@ -167,12 +167,14 @@ init({Socket, ControllingProcess, Options}) ->
                         pending_selects = #{Ref => active}
                     }};
                 {error, _Reason} = Error ->
+                    true = erlang:demonitor(MonitorRef),
                     Error
             end;
         _ ->
             {ok, #state{
                 socket = Socket,
                 controlling_process = ControllingProcess,
+                monitor_ref = MonitorRef,
                 active = false,
                 options = Options
             }}
@@ -238,18 +240,13 @@ handle_call(close, _From, State) ->
     Reply = socket:close(State#state.socket),
     {stop, normal, Reply, fail_pending_sends(closed, State)};
 handle_call({controlling_process, Pid, Caller}, _From, State) ->
-    case State#state.active of
-        false ->
-            {reply, {error, einval}, State};
+    case State#state.controlling_process =/= Caller of
+        true ->
+            {reply, {error, not_owner}, State};
         _ ->
-            case State#state.controlling_process =/= Caller of
-                true ->
-                    {reply, {error, not_owner}, State};
-                _ ->
-                    MonitorRef = erlang:monitor(process, Pid),
-                    true = erlang:demonitor(State#state.monitor_ref),
-                    {reply, ok, State#state{controlling_process = Pid, monitor_ref = MonitorRef}}
-            end
+            MonitorRef = erlang:monitor(process, Pid),
+            true = erlang:demonitor(State#state.monitor_ref),
+            {reply, ok, State#state{controlling_process = Pid, monitor_ref = MonitorRef}}
     end;
 handle_call(Request, _From, State) ->
     {reply, {unknown_request, Request}, State}.
@@ -433,8 +430,34 @@ handle_passive_recvfrom(State, From, Length, _Timeout) ->
     end.
 
 %% @private
+%% The process serving the socket owns the underlying socket, so it closes
+%% when the server terminates rather than when the process that opened it
+%% exits after handing over the controlling process.
+start_server(Socket, Args) ->
+    case gen_server:start(?MODULE, Args, []) of
+        {ok, Server} = Reply ->
+            case socket:setopt(Socket, {otp, controlling_process}, Server) of
+                ok ->
+                    Reply;
+                {error, _} = Error ->
+                    catch gen_server:stop(Server),
+                    catch socket:close(Socket),
+                    Error
+            end;
+        Error ->
+            catch socket:close(Socket),
+            Error
+    end.
+
+%% @private
 call(Pid, Request) ->
-    gen_server:call(Pid, Request, infinity).
+    try gen_server:call(Pid, Request, infinity) of
+        Result -> Result
+    catch
+        exit:{noproc, _} -> {error, closed};
+        exit:{normal, _} -> {error, closed};
+        exit:{shutdown, _} -> {error, closed}
+    end.
 
 %% @private
 maybe_encode_binary(Options, Data) ->

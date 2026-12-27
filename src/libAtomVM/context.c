@@ -95,6 +95,7 @@ Context *context_new(GlobalContext *glb)
     list_init(&ctx->dictionary);
 
     ctx->native_handler = NULL;
+    ctx->driver_process_exit = NULL;
 
     ctx->saved_module = NULL;
 #ifndef AVM_NO_EMU

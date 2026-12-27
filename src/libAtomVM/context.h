@@ -57,6 +57,22 @@ typedef enum NativeHandlerResult
 // to keep the handler in the process table.
 typedef NativeHandlerResult (*native_handler_f)(Context *ctx);
 
+/**
+ * @brief An opaque driver monitor handle.
+ */
+typedef struct
+{
+    uint64_t ref_ticks;
+    int32_t process_id;
+} ErlDrvMonitor;
+
+/**
+ * @brief Callback invoked in a port driver when a monitored process exits.
+ *
+ * @details Return NativeTerminate to terminate the port after the callback.
+ */
+typedef NativeHandlerResult (*driver_process_exit_f)(Context *ctx, const ErlDrvMonitor *monitor);
+
 enum ContextFlags
 {
     NoFlags = 0,
@@ -134,6 +150,7 @@ struct Context
 
     // Ports support
     native_handler_f native_handler;
+    driver_process_exit_f driver_process_exit;
 
     unsigned int leader : 1;
     unsigned int has_min_heap_size : 1;

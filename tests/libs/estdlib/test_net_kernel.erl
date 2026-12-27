@@ -187,6 +187,7 @@ test_autoconnect_fail() ->
 test_autoconnect_to_beam(Platform) ->
     OtpSname = ?OTP_SNAME,
     {ok, _NetKernelPid} = net_kernel:start(atomvm, #{name_domain => shortnames}),
+    {monitored_by, MonitoredBy} = process_info(whereis(net_kernel), monitored_by),
     Node = node(),
     Parent = self(),
     erlang:set_cookie('AtomVM'),
@@ -247,7 +248,7 @@ test_autoconnect_to_beam(Platform) ->
         after 30000 -> timeout
         end,
     % Ensure there is no leak
-    {monitored_by, []} = process_info(whereis(net_kernel), monitored_by),
+    {monitored_by, MonitoredBy} = process_info(whereis(net_kernel), monitored_by),
     erlang:send(OTPPid, {self(), quit}),
     ok =
         receive

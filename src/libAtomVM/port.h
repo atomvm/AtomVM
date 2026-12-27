@@ -129,6 +129,35 @@ enum GenMessageParseResult
 
 enum GenMessageParseResult port_parse_gen_message(term msg, GenMessage *gen_message);
 
+/**
+ * @brief Monitor a process from a port driver.
+ *
+ * @details When the monitored process exits, process_exit is called from the
+ * port driver's native context. The monitor must be removed with
+ * driver_demonitor_process before reusing the driver state, or it is removed
+ * automatically when the port terminates. process_exit is not called for a
+ * monitor removed with driver_demonitor_process. A port context has one
+ * process_exit callback: a later call to driver_monitor_process replaces it
+ * for all the monitors of that port.
+ *
+ * @param ctx the port driver context.
+ * @param target_process_id the local process id to monitor.
+ * @param process_exit callback invoked when the process exits.
+ * @param monitor filled with the monitor handle on success.
+ * @return 0 on success, 1 if the process is not alive, -1 on error.
+ */
+int driver_monitor_process(Context *ctx, int32_t target_process_id, driver_process_exit_f process_exit, ErlDrvMonitor *monitor);
+
+/**
+ * @brief Stop monitoring a process from a port driver.
+ *
+ * @param ctx the port driver context.
+ * @param monitor the monitor handle filled by driver_monitor_process.
+ * @return 0 on success, 1 if the process is no longer alive, -1 if the
+ * monitor is not active.
+ */
+int driver_demonitor_process(Context *ctx, const ErlDrvMonitor *monitor);
+
 #ifdef __cplusplus
 }
 #endif

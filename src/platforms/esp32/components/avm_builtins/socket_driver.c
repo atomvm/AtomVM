@@ -68,6 +68,7 @@ static void socket_driver_destroy(GlobalContext *global);
 static Context *socket_driver_create_port(GlobalContext *global, term opts);
 
 static NativeHandlerResult socket_consume_mailbox(Context *ctx);
+static NativeHandlerResult socket_driver_process_exit(Context *ctx, const ErlDrvMonitor *monitor);
 
 static const char *const tcp_error_atom = "\x9" "tcp_error";
 
@@ -176,6 +177,7 @@ struct SocketData
     int32_t process_id;
     enum socket_type type;
     int32_t controlling_process_pid;
+    ErlDrvMonitor owner_monitor;
 
     int32_t passive_receiver_process_pid;
     uint64_t passive_ref_ticks;
@@ -388,6 +390,8 @@ static void socket_data_init(struct SocketData *data, Context *ctx, struct netco
     data->conn = conn;
     data->process_id = ctx->process_id;
     data->controlling_process_pid = 0;
+    data->owner_monitor.ref_ticks = 0;
+    data->owner_monitor.process_id = 0;
     data->port = 0;
     data->avail_bytes = 0;
     data->active = true;
@@ -509,6 +513,62 @@ static void purge_ready_connections(struct ESP32PlatformData *platform, struct n
     }
 }
 
+static err_t close_socket_data(Context *ctx, struct SocketData *socket_data)
+{
+    struct ESP32PlatformData *platform = ctx->global->platform_data;
+    struct ListHead *sockets_head = synclist_wrlock(&platform->sockets);
+    UNUSED(sockets_head);
+    struct netconn *closed_conn = socket_data->conn;
+    if (closed_conn == NULL) {
+        synclist_unlock(&platform->sockets);
+        return ERR_OK;
+    }
+    socket_data->conn = NULL;
+    list_remove(&socket_data->sockets_head);
+    purge_ready_connections(platform, closed_conn);
+    synclist_unlock(&platform->sockets);
+    err_t result = ERR_OK;
+    if (socket_data->type == UDPSocket) {
+        result = netconn_disconnect(closed_conn);
+    } else if (socket_data->type == TCPClientSocket) {
+        result = netconn_close(closed_conn);
+    }
+    err_t delete_res = netconn_delete(closed_conn);
+    if (result != ERR_OK) {
+        return result;
+    }
+    return delete_res;
+}
+
+static int socket_driver_monitor_owner(Context *ctx, struct SocketData *socket_data, int32_t owner_pid)
+{
+    if (owner_pid == 0) {
+        return 0;
+    }
+    return driver_monitor_process(ctx, owner_pid, socket_driver_process_exit, &socket_data->owner_monitor);
+}
+
+static void socket_driver_demonitor_owner(Context *ctx, struct SocketData *socket_data)
+{
+    if (socket_data->owner_monitor.ref_ticks != 0) {
+        driver_demonitor_process(ctx, &socket_data->owner_monitor);
+        socket_data->owner_monitor.ref_ticks = 0;
+        socket_data->owner_monitor.process_id = 0;
+    }
+}
+
+static NativeHandlerResult socket_driver_process_exit(Context *ctx, const ErlDrvMonitor *monitor)
+{
+    struct SocketData *socket_data = ctx->platform_data;
+    if (socket_data == NULL || socket_data->owner_monitor.ref_ticks != monitor->ref_ticks) {
+        return NativeContinue;
+    }
+    socket_data->owner_monitor.ref_ticks = 0;
+    socket_data->owner_monitor.process_id = 0;
+    (void) close_socket_data(ctx, socket_data);
+    return NativeTerminate;
+}
+
 static err_t accept_conn(Context *ctx, struct TCPServerSocketData *tcp_data, uint64_t ref_ticks, int32_t pid)
 {
     TRACE("Going to accept a TCP connection\n");
@@ -536,6 +596,9 @@ static err_t accept_conn(Context *ctx, struct TCPServerSocketData *tcp_data, uin
 
     Context *new_ctx = context_new(glb);
     new_ctx->native_handler = socket_consume_mailbox;
+    // Keep the new port out of the scheduler until its owner monitor and
+    // socket data are ready; otherwise a dying acceptor could destroy it early.
+    context_update_flags(new_ctx, ~Spawning, Spawning);
 
     term socket_pid = term_port_from_local_process_id(new_ctx->process_id);
 
@@ -565,6 +628,17 @@ static err_t accept_conn(Context *ctx, struct TCPServerSocketData *tcp_data, uin
     new_tcp_data->socket_data.active = tcp_data->socket_data.active;
     new_tcp_data->socket_data.binary = tcp_data->socket_data.binary;
     new_tcp_data->socket_data.buffer = tcp_data->socket_data.buffer;
+    int monitor_res = socket_driver_monitor_owner(new_ctx, &new_tcp_data->socket_data, pid);
+    if (UNLIKELY(monitor_res != 0)) {
+        (void) close_socket_data(new_ctx, &new_tcp_data->socket_data);
+        new_ctx->platform_data = NULL;
+        free(new_tcp_data);
+        scheduler_terminate(new_ctx);
+        if (monitor_res < 0) {
+            do_send_error_reply(ctx, ERR_MEM, ref_ticks, pid);
+        }
+        return ERR_OK;
+    }
 
     if (UNLIKELY(memory_ensure_free(ctx, TUPLE_SIZE(2) + REPLY_SIZE + TUPLE_SIZE(2)) != MEMORY_GC_OK)) {
         AVM_ABORT();
@@ -580,6 +654,7 @@ static err_t accept_conn(Context *ctx, struct TCPServerSocketData *tcp_data, uin
         globalcontext_send_message(glb, new_ctx->process_id, message);
     }
 
+    scheduler_init_ready(new_ctx);
     do_send_reply(ctx, result_tuple, ref_ticks, pid);
 
     return ERR_OK;
@@ -996,6 +1071,15 @@ static void do_connect(Context *ctx, const GenMessage *gen_message)
 
     TRACE("tcp: connected.\n");
 
+    int monitor_res = socket_driver_monitor_owner(ctx, &tcp_data->socket_data, controlling_process_pid);
+    if (UNLIKELY(monitor_res != 0)) {
+        (void) close_socket_data(ctx, &tcp_data->socket_data);
+        ctx->platform_data = NULL;
+        free(tcp_data);
+        do_send_error_reply(ctx, monitor_res < 0 ? ERR_MEM : ERR_ARG, ref_ticks, pid);
+        return;
+    }
+
     do_send_reply(ctx, OK_ATOM, ref_ticks, pid);
 }
 
@@ -1017,6 +1101,13 @@ static void do_listen(Context *ctx, const GenMessage *gen_message)
     term binary_term = interop_proplist_get_value_default(params, BINARY_ATOM, FALSE_ATOM);
     term active_term = interop_proplist_get_value_default(params, ACTIVE_ATOM, TRUE_ATOM);
     term buffer_term = interop_proplist_get_value(params, BUFFER_ATOM);
+    term controlling_process_term = interop_proplist_get_value(params, CONTROLLING_PROCESS_ATOM);
+
+    if (UNLIKELY(!term_is_local_pid(controlling_process_term))) {
+        do_send_error_reply(ctx, ERR_ARG, ref_ticks, pid);
+        return;
+    }
+    int32_t controlling_process_pid = term_to_local_process_id(controlling_process_term);
 
     avm_int_t port = term_to_int(port_term);
     avm_int_t backlog = term_to_int(backlog_term);
@@ -1076,6 +1167,15 @@ static void do_listen(Context *ctx, const GenMessage *gen_message)
     tcp_data->socket_data.active = active;
     tcp_data->socket_data.binary = binary;
     tcp_data->socket_data.buffer = buffer;
+    tcp_data->socket_data.controlling_process_pid = controlling_process_pid;
+    int monitor_res = socket_driver_monitor_owner(ctx, &tcp_data->socket_data, controlling_process_pid);
+    if (UNLIKELY(monitor_res != 0)) {
+        (void) close_socket_data(ctx, &tcp_data->socket_data);
+        ctx->platform_data = NULL;
+        free(tcp_data);
+        do_send_error_reply(ctx, monitor_res < 0 ? ERR_MEM : ERR_ARG, ref_ticks, pid);
+        return;
+    }
 
     if (UNLIKELY(memory_ensure_free(ctx, REPLY_SIZE) != MEMORY_GC_OK)) {
         AVM_ABORT();
@@ -1151,6 +1251,14 @@ void do_udp_open(Context *ctx, const GenMessage *gen_message)
         return;
     }
     udp_data->socket_data.port = nport;
+    int monitor_res = socket_driver_monitor_owner(ctx, &udp_data->socket_data, controlling_process_pid);
+    if (UNLIKELY(monitor_res != 0)) {
+        (void) close_socket_data(ctx, &udp_data->socket_data);
+        ctx->platform_data = NULL;
+        free(udp_data);
+        do_send_error_reply(ctx, monitor_res < 0 ? ERR_MEM : ERR_ARG, ref_ticks, pid);
+        return;
+    }
 
     if (UNLIKELY(memory_ensure_free(ctx, REPLY_SIZE) != MEMORY_GC_OK)) {
         AVM_ABORT();
@@ -1312,27 +1420,10 @@ static void do_close(Context *ctx, const GenMessage *gen_message)
     if (UNLIKELY(memory_ensure_free(ctx, TUPLE_SIZE(2) + REPLY_SIZE) != MEMORY_GC_OK)) {
         AVM_ABORT();
     }
-    struct netconn *closed_conn = socket_data->conn;
-    struct ESP32PlatformData *platform = ctx->global->platform_data;
-    struct ListHead *sockets_head = synclist_wrlock(&platform->sockets);
-    UNUSED(sockets_head);
-    socket_data->conn = NULL;
-    list_remove(&socket_data->sockets_head);
-    purge_ready_connections(platform, closed_conn);
-    synclist_unlock(&platform->sockets);
-
-    err_t close_disconnect_res = 0;
-    if (socket_data->type == UDPSocket) {
-        close_disconnect_res = netconn_disconnect(closed_conn);
-    } else if (socket_data->type == TCPClientSocket) {
-        close_disconnect_res = netconn_close(closed_conn);
-    }
-    err_t delete_res = netconn_delete(closed_conn);
-
-    if (UNLIKELY(close_disconnect_res != ERR_OK)) {
-        do_send_error_reply(ctx, close_disconnect_res, ref_ticks, pid);
-    } else if (UNLIKELY(delete_res != ERR_OK)) {
-        do_send_error_reply(ctx, delete_res, ref_ticks, pid);
+    socket_driver_demonitor_owner(ctx, socket_data);
+    err_t result = close_socket_data(ctx, socket_data);
+    if (UNLIKELY(result != ERR_OK)) {
+        do_send_error_reply(ctx, result, ref_ticks, pid);
     } else {
         do_send_reply(ctx, OK_ATOM, ref_ticks, pid);
     }
@@ -1468,6 +1559,14 @@ static void do_controlling_process(Context *ctx, const GenMessage *gen_message)
             term_put_tuple_element(return_msg, 1, NOT_OWNER_ATOM);
         } else {
             int32_t new_pid = term_to_local_process_id(new_pid_term);
+            ErlDrvMonitor new_monitor;
+            int monitor_res = driver_monitor_process(ctx, new_pid, socket_driver_process_exit, &new_monitor);
+            if (UNLIKELY(monitor_res != 0)) {
+                do_send_error_reply(ctx, monitor_res < 0 ? ERR_MEM : ERR_ARG, ref_ticks, pid);
+                return;
+            }
+            socket_driver_demonitor_owner(ctx, socket_data);
+            socket_data->owner_monitor = new_monitor;
             socket_data->controlling_process_pid = new_pid;
             return_msg = OK_ATOM;
         }

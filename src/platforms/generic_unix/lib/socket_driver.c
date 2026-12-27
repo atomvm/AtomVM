@@ -79,6 +79,7 @@ typedef struct SocketDriverData
     term proto;
     uint16_t port;
     term controlling_process;
+    ErlDrvMonitor owner_monitor;
     bool binary;
     bool active;
     size_t buffer;
@@ -132,6 +133,10 @@ static EventListener *passive_recv_callback(GlobalContext *glb, EventListener *l
 static EventListener *active_recvfrom_callback(GlobalContext *glb, EventListener *listener);
 static EventListener *passive_recvfrom_callback(GlobalContext *glb, EventListener *listener);
 static NativeHandlerResult socket_consume_mailbox(Context *ctx);
+
+static NativeHandlerResult socket_driver_process_exit(Context *ctx, const ErlDrvMonitor *monitor);
+static void socket_driver_close(Context *ctx);
+static void socket_driver_demonitor_owner(Context *ctx, SocketDriverData *socket_data);
 
 static inline term create_socket_wrapper(term pid, const char *moniker_atom, const char *module_atom, Heap *heap, GlobalContext *global)
 {
@@ -199,6 +204,8 @@ void *socket_driver_create_data(void)
     data->proto = term_invalid_term();
     data->port = 0;
     data->controlling_process = term_invalid_term();
+    data->owner_monitor.ref_ticks = 0;
+    data->owner_monitor.process_id = 0;
     data->binary = false;
     data->active = true;
     data->buffer = 512;
@@ -445,7 +452,7 @@ term socket_driver_do_init(Context *ctx, term params)
     // get the controlling process
     //
     term controlling_process = interop_proplist_get_value_default(params, CONTROLLING_PROCESS_ATOM, term_invalid_term());
-    if (!(term_is_invalid_term(controlling_process) || term_is_pid(controlling_process))) {
+    if (!(term_is_invalid_term(controlling_process) || term_is_local_pid(controlling_process))) {
         return port_create_error_tuple(ctx, BADARG_ATOM);
     }
     socket_data->controlling_process = controlling_process;
@@ -482,29 +489,48 @@ term socket_driver_do_init(Context *ctx, term params)
     //
     // initialize based on specified protocol and action
     //
+    term ret;
     if (proto == UDP_ATOM) {
-        term ret = init_udp_socket(ctx, socket_data, params);
-        return ret;
+        ret = init_udp_socket(ctx, socket_data, params);
     } else if (proto == TCP_ATOM) {
         term connect = interop_proplist_get_value_default(params, CONNECT_ATOM, FALSE_ATOM);
         if (connect == TRUE_ATOM) {
-            return init_client_tcp_socket(ctx, socket_data, params);
+            ret = init_client_tcp_socket(ctx, socket_data, params);
         } else {
             term listen = interop_proplist_get_value_default(params, LISTEN_ATOM, FALSE_ATOM);
             if (listen == TRUE_ATOM) {
-                return init_server_tcp_socket(ctx, socket_data, params);
+                ret = init_server_tcp_socket(ctx, socket_data, params);
             } else {
-                return port_create_error_tuple(ctx, BADARG_ATOM);
+                ret = port_create_error_tuple(ctx, BADARG_ATOM);
             }
         }
     } else {
-        return port_create_error_tuple(ctx, BADARG_ATOM);
+        ret = port_create_error_tuple(ctx, BADARG_ATOM);
+    }
+
+    if (ret == OK_ATOM && term_is_local_pid(socket_data->controlling_process)) {
+        int monitor_res = driver_monitor_process(ctx, term_to_local_process_id(socket_data->controlling_process), socket_driver_process_exit, &socket_data->owner_monitor);
+        if (UNLIKELY(monitor_res != 0)) {
+            socket_driver_close(ctx);
+            return port_create_error_tuple(ctx, monitor_res < 0 ? OUT_OF_MEMORY_ATOM : BADARG_ATOM);
+        }
+    }
+    return ret;
+}
+
+static void socket_driver_demonitor_owner(Context *ctx, SocketDriverData *socket_data)
+{
+    if (socket_data->owner_monitor.ref_ticks != 0) {
+        driver_demonitor_process(ctx, &socket_data->owner_monitor);
+        socket_data->owner_monitor.ref_ticks = 0;
+        socket_data->owner_monitor.process_id = 0;
     }
 }
 
 void socket_driver_do_close(Context *ctx)
 {
     SocketDriverData *socket_data = (SocketDriverData *) ctx->platform_data;
+    socket_driver_demonitor_owner(ctx, socket_data);
     if (close(socket_data->sockfd) == -1) {
         TRACE("socket_driver|socket_driver_do_close: close failed\n");
     } else {
@@ -512,11 +538,53 @@ void socket_driver_do_close(Context *ctx)
     }
 }
 
+// Unregister the listeners before closing the socket, so no callback can
+// reach the freed socket data after the port context is gone.
+static void socket_driver_close(Context *ctx)
+{
+    GlobalContext *glb = ctx->global;
+    SocketDriverData *socket_data = (SocketDriverData *) ctx->platform_data;
+    // Callbacks (active_recv_callback, passive_recv_callback, accept_callback)
+    // are called while glb->listeners lock is held. They may free the
+    // listener and set the socket_data pointer to NULL.
+    // We must atomically detach the pointers AND unlink from the listeners
+    // list under the same lock hold, to prevent a race where the callback
+    // also unlinks the same listener node.
+    synclist_wrlock(&glb->listeners);
+    ActiveRecvListener *active_listener = socket_data->active_listener;
+    PassiveRecvListener *passive_listener = socket_data->passive_listener;
+    socket_data->active_listener = NULL;
+    socket_data->passive_listener = NULL;
+    if (active_listener) {
+        sys_unregister_listener_nolock(glb, &active_listener->base);
+    }
+    if (passive_listener) {
+        sys_unregister_listener_nolock(glb, &passive_listener->base);
+    }
+    synclist_unlock(&glb->listeners);
+    free(active_listener);
+    free(passive_listener);
+    socket_driver_do_close(ctx);
+}
+
+static NativeHandlerResult socket_driver_process_exit(Context *ctx, const ErlDrvMonitor *monitor)
+{
+    SocketDriverData *socket_data = (SocketDriverData *) ctx->platform_data;
+    if (socket_data->owner_monitor.ref_ticks != monitor->ref_ticks) {
+        return NativeContinue;
+    }
+    // The monitor has fired and is already removed from the port context.
+    socket_data->owner_monitor.ref_ticks = 0;
+    socket_data->owner_monitor.process_id = 0;
+    socket_driver_close(ctx);
+    return NativeTerminate;
+}
+
 static term socket_driver_controlling_process(Context *ctx, term pid, term new_pid_term)
 {
     struct SocketDriverData *socket_data = ctx->platform_data;
 
-    if (UNLIKELY(!term_is_pid(new_pid_term))) {
+    if (UNLIKELY(!term_is_local_pid(new_pid_term))) {
         if (UNLIKELY(memory_ensure_free(ctx, TUPLE_SIZE(2)) != MEMORY_GC_OK)) {
             AVM_ABORT();
         }
@@ -533,6 +601,19 @@ static term socket_driver_controlling_process(Context *ctx, term pid, term new_p
         term_put_tuple_element(error, 1, globalcontext_make_atom(ctx->global, not_owner_a));
         return error;
     } else {
+        ErlDrvMonitor new_monitor;
+        int monitor_res = driver_monitor_process(ctx, term_to_local_process_id(new_pid_term), socket_driver_process_exit, &new_monitor);
+        if (UNLIKELY(monitor_res != 0)) {
+            if (UNLIKELY(memory_ensure_free(ctx, TUPLE_SIZE(2)) != MEMORY_GC_OK)) {
+                AVM_ABORT();
+            }
+            term error = term_alloc_tuple(2, &ctx->heap);
+            term_put_tuple_element(error, 0, ERROR_ATOM);
+            term_put_tuple_element(error, 1, monitor_res < 0 ? OUT_OF_MEMORY_ATOM : BADARG_ATOM);
+            return error;
+        }
+        socket_driver_demonitor_owner(ctx, socket_data);
+        socket_data->owner_monitor = new_monitor;
         socket_data->controlling_process = new_pid_term;
         return OK_ATOM;
     }
@@ -1103,6 +1184,35 @@ static EventListener *accept_callback(GlobalContext *glb, EventListener *base_li
 
         globalcontext_get_process_unlock(glb, ctx);
         Context *new_ctx = create_accepting_socket(glb, new_socket_data);
+        // Keep the new port out of the scheduler until its owner monitor and
+        // socket data are ready; otherwise a dying acceptor could destroy it early.
+        context_update_flags(new_ctx, ~Spawning, Spawning);
+        int monitor_res = LIKELY(term_is_local_pid(pid))
+            ? driver_monitor_process(new_ctx, term_to_local_process_id(pid), socket_driver_process_exit, &new_socket_data->owner_monitor)
+            : 1;
+        if (UNLIKELY(monitor_res != 0)) {
+            // new_ctx has no listener yet, so closing it must not take the listeners lock.
+            socket_driver_do_close(new_ctx);
+            scheduler_terminate(new_ctx);
+            ctx = globalcontext_get_process_lock(glb, listener->process_id);
+            if (ctx != NULL) {
+                socket_data = (SocketDriverData *) ctx->platform_data;
+                if (socket_data->passive_listener == listener) {
+                    socket_data->passive_listener = NULL;
+                }
+                globalcontext_get_process_unlock(glb, ctx);
+            }
+            if (monitor_res < 0) {
+                BEGIN_WITH_STACK_HEAP(10, heap);
+                term ref = term_from_ref_ticks(listener->ref_ticks, &heap);
+                term reason = port_heap_create_error_tuple(&heap, OUT_OF_MEMORY_ATOM);
+                term reply = port_heap_create_reply(&heap, ref, reason);
+                port_send_message(glb, pid, reply);
+                END_WITH_STACK_HEAP(heap, glb);
+            }
+            free(listener);
+            return NULL;
+        }
         ctx = globalcontext_get_process_lock(glb, listener->process_id);
         if (UNLIKELY(ctx == NULL)) {
             socket_driver_do_close(new_ctx);
@@ -1123,6 +1233,7 @@ static EventListener *accept_callback(GlobalContext *glb, EventListener *base_li
         term reply = port_heap_create_reply(&heap, ref, payload);
         port_send_message_nolock(glb, pid, reply);
         END_WITH_STACK_HEAP(heap, glb);
+        scheduler_init_ready(new_ctx);
     }
     // See socket_consume_mailbox close path below
     if (socket_data->passive_listener == listener) {
@@ -1173,7 +1284,7 @@ static NativeHandlerResult socket_consume_mailbox(Context *ctx)
     Message *message = mailbox_first(&ctx->mailbox);
     term msg = message->message;
     if (msg == globalcontext_make_atom(glb, close_internal)) {
-        socket_driver_do_close(ctx);
+        socket_driver_close(ctx);
         // We don't need to remove message.
         return NativeTerminate;
     }
@@ -1197,9 +1308,8 @@ static NativeHandlerResult socket_consume_mailbox(Context *ctx)
         term reply = socket_driver_do_init(ctx, params);
         port_send_reply(ctx, pid, ref, reply);
         if (reply != OK_ATOM) {
-            // TODO handle shutdown
-            // socket_driver_delete_data(ctx->platform_data);
-            // context_destroy(ctx);
+            // We don't need to remove message.
+            return NativeTerminate;
         }
     } else if (cmd_name == globalcontext_make_atom(glb, sendto_a)) {
         TRACE("sendto\n");
@@ -1230,28 +1340,7 @@ static NativeHandlerResult socket_consume_mailbox(Context *ctx)
     } else if (cmd_name == globalcontext_make_atom(glb, close_a)) {
         TRACE("close\n");
         port_send_reply(ctx, pid, ref, OK_ATOM);
-        SocketDriverData *socket_data = (SocketDriverData *) ctx->platform_data;
-        // Callbacks (active_recv_callback, passive_recv_callback, accept_callback)
-        // are called while glb->listeners lock is held. They may free the
-        // listener and set the socket_data pointer to NULL.
-        // We must atomically detach the pointers AND unlink from the listeners
-        // list under the same lock hold, to prevent a race where the callback
-        // also unlinks the same listener node.
-        synclist_wrlock(&glb->listeners);
-        ActiveRecvListener *active_listener = socket_data->active_listener;
-        PassiveRecvListener *passive_listener = socket_data->passive_listener;
-        socket_data->active_listener = NULL;
-        socket_data->passive_listener = NULL;
-        if (active_listener) {
-            sys_unregister_listener_nolock(glb, &active_listener->base);
-        }
-        if (passive_listener) {
-            sys_unregister_listener_nolock(glb, &passive_listener->base);
-        }
-        synclist_unlock(&glb->listeners);
-        free(active_listener);
-        free(passive_listener);
-        socket_driver_do_close(ctx);
+        socket_driver_close(ctx);
         // We don't need to remove message.
         return NativeTerminate;
     } else if (cmd_name == globalcontext_make_atom(glb, sockname_a)) {

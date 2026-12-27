@@ -31,10 +31,17 @@ test() ->
     ok = test_connect_parameters(),
     ok = test_connect_bad_address(),
     ok = test_tcp_double_close(),
+    ok = test_close_listen_socket_on_owner_exit(),
+    ok = test_controlling_process_owner_exit(),
+    ok = test_socket_backend_accepted_survives_listen_close(),
+    ok = test_socket_backend_controlling_process_owner_exit(),
+    ok = test_socket_backend_accepted_owner_exit(),
+    ok = test_inet_backend_accepted_owner_exit(),
     case erlang:system_info(machine) of
         "ATOM" ->
             ok = test_send_backpressure(),
-            ok = test_recv_negative_length();
+            ok = test_recv_negative_length(),
+            ok = test_accepting_process_killed();
         "BEAM" ->
             ok
     end,
@@ -513,6 +520,268 @@ test_tcp_double_close() ->
     {error, closed} = gen_tcp:recv(Socket, 512, 5000),
     ok.
 
+%% A listener closes when the process owning it exits.
+test_close_listen_socket_on_owner_exit() ->
+    ok = test_close_listen_socket_on_owner_exit(inet),
+    ok = test_close_listen_socket_on_owner_exit(socket).
+
+test_close_listen_socket_on_owner_exit(Backend) ->
+    etest:flush_msg_queue(),
+    Parent = self(),
+    {Owner, OwnerMonitor} = spawn_opt(
+        fun() ->
+            {ok, ListenSocket} = gen_tcp:listen(0, [{inet_backend, Backend}, {active, false}]),
+            {ok, {_, Port}} = inet:sockname(ListenSocket),
+            Parent ! {listening, Port},
+            receive
+                stop -> ok
+            end
+        end,
+        [monitor]
+    ),
+    Port =
+        receive
+            {listening, P} -> P
+        after 5000 -> throw({timeout, test_close_listen_socket_on_owner_exit, ?LINE})
+        end,
+    Owner ! stop,
+    receive
+        {'DOWN', OwnerMonitor, process, Owner, _} -> ok
+    after 5000 -> throw({timeout, test_close_listen_socket_on_owner_exit, ?LINE})
+    end,
+    ok = wait_connect_fails(Port, 100),
+    ok.
+
+%% Moving the controlling process moves the owner: the old owner exiting
+%% keeps the listener, the new owner exiting closes it.
+test_controlling_process_owner_exit() ->
+    etest:flush_msg_queue(),
+    Parent = self(),
+    {Owner, OwnerMonitor} = spawn_opt(
+        fun() ->
+            {ok, ListenSocket} = gen_tcp:listen(0, [{inet_backend, inet}, {active, false}]),
+            {ok, {_, Port}} = inet:sockname(ListenSocket),
+            NewOwner = spawn(fun() ->
+                receive
+                    stop -> ok
+                end
+            end),
+            ok = gen_tcp:controlling_process(ListenSocket, NewOwner),
+            Parent ! {listening, ListenSocket, Port, NewOwner},
+            receive
+                stop -> ok
+            end
+        end,
+        [monitor]
+    ),
+    {ListenSocket, Port, NewOwner} =
+        receive
+            {listening, L, P, N} -> {L, P, N}
+        after 5000 -> throw({timeout, test_controlling_process_owner_exit, ?LINE})
+        end,
+    Owner ! stop,
+    receive
+        {'DOWN', OwnerMonitor, process, Owner, _} -> ok
+    after 5000 -> throw({timeout, test_controlling_process_owner_exit, ?LINE})
+    end,
+    {ok, Client} = gen_tcp:connect({127, 0, 0, 1}, Port, [{inet_backend, inet}, {active, false}]),
+    ok = gen_tcp:close(Client),
+    NewOwnerMonitor = erlang:monitor(process, NewOwner),
+    NewOwner ! stop,
+    receive
+        {'DOWN', NewOwnerMonitor, process, NewOwner, _} -> ok
+    after 5000 -> throw({timeout, test_controlling_process_owner_exit, ?LINE})
+    end,
+    ok = wait_connect_fails(Port, 100),
+    _ = ListenSocket,
+    ok.
+
+%% On the socket backend the gen_server serving each socket owns the
+%% underlying socket: closing the listener must not close accepted sockets.
+test_socket_backend_accepted_survives_listen_close() ->
+    etest:flush_msg_queue(),
+    {ok, ListenSocket} = gen_tcp:listen(0, [{inet_backend, socket}, {active, false}, binary]),
+    {ok, {_, Port}} = inet:sockname(ListenSocket),
+    Self = self(),
+    Acceptor = spawn(fun() ->
+        {ok, Server} = gen_tcp:accept(ListenSocket),
+        Self ! {accepted, Server},
+        receive
+            stop -> ok
+        end
+    end),
+    {ok, Client} = gen_tcp:connect({127, 0, 0, 1}, Port, [
+        {inet_backend, socket}, {active, true}, binary
+    ]),
+    Server =
+        receive
+            {accepted, S} -> S
+        after 5000 ->
+            throw({timeout, test_socket_backend_accepted_survives_listen_close, ?LINE})
+        end,
+    ok = gen_tcp:close(ListenSocket),
+    timer:sleep(50),
+    ok = gen_tcp:send(Server, <<"hi">>),
+    receive
+        {tcp, Client, <<"hi">>} -> ok
+    after 5000 -> throw({timeout, waiting_for_data, ?LINE})
+    end,
+    ok = gen_tcp:close(Server),
+    Acceptor ! stop,
+    ok = gen_tcp:close(Client),
+    ok.
+
+%% Moving the controlling process on the socket backend: the old owner
+%% exiting must keep the socket open.
+test_socket_backend_controlling_process_owner_exit() ->
+    etest:flush_msg_queue(),
+    {ok, ListenSocket} = gen_tcp:listen(0, [{inet_backend, inet}, {active, false}, binary]),
+    {ok, {_, Port}} = inet:sockname(ListenSocket),
+    Self = self(),
+    Acceptor = spawn(fun() ->
+        {ok, Server} = gen_tcp:accept(ListenSocket),
+        Self ! {accepted, Server},
+        receive
+            {recv, ReplyTo} ->
+                ReplyTo ! {server_recv, gen_tcp:recv(Server, 0, 5000)},
+                receive
+                    stop -> ok
+                end
+        end
+    end),
+    {Owner, OwnerMonitor} = spawn_opt(
+        fun() ->
+            {ok, Socket} = gen_tcp:connect({127, 0, 0, 1}, Port, [
+                {inet_backend, socket}, {active, true}, binary
+            ]),
+            NewOwner = spawn(fun() ->
+                receive
+                    stop -> ok
+                end
+            end),
+            ok = gen_tcp:controlling_process(Socket, NewOwner),
+            Self ! {connected, Socket, NewOwner},
+            receive
+                stop -> ok
+            end
+        end,
+        [monitor]
+    ),
+    {Socket, NewOwner} =
+        receive
+            {connected, S, N} -> {S, N}
+        after 5000 -> throw({timeout, test_socket_backend_controlling_process_owner_exit, ?LINE})
+        end,
+    receive
+        {accepted, _Server} -> ok
+    after 5000 -> throw({timeout, test_socket_backend_controlling_process_owner_exit, ?LINE})
+    end,
+    Owner ! stop,
+    receive
+        {'DOWN', OwnerMonitor, process, Owner, _} -> ok
+    after 5000 -> throw({timeout, test_socket_backend_controlling_process_owner_exit, ?LINE})
+    end,
+    ok = gen_tcp:send(Socket, <<"still open">>),
+    Acceptor ! {recv, self()},
+    receive
+        {server_recv, {ok, <<"still open">>}} -> ok
+    after 5000 -> throw({timeout, waiting_for_recv, ?LINE})
+    end,
+    NewOwnerMonitor = erlang:monitor(process, NewOwner),
+    NewOwner ! stop,
+    receive
+        {'DOWN', NewOwnerMonitor, process, NewOwner, _} -> ok
+    after 5000 -> throw({timeout, test_socket_backend_controlling_process_owner_exit, ?LINE})
+    end,
+    ok = wait_gen_tcp_send_closed(Socket, 100),
+    Acceptor ! stop,
+    ok = gen_tcp:close(ListenSocket),
+    ok.
+
+%% An accepted socket closes when the process that accepted it exits.
+test_socket_backend_accepted_owner_exit() ->
+    etest:flush_msg_queue(),
+    {ok, ListenSocket} = gen_tcp:listen(0, [{inet_backend, socket}, {active, false}]),
+    {ok, {_, Port}} = inet:sockname(ListenSocket),
+    Self = self(),
+    {Acceptor, AcceptorMonitor} = spawn_opt(
+        fun() ->
+            {ok, Server} = gen_tcp:accept(ListenSocket),
+            Self ! {accepted, Server}
+        end,
+        [monitor]
+    ),
+    {ok, Client} = gen_tcp:connect({127, 0, 0, 1}, Port, [{inet_backend, inet}, {active, false}]),
+    Server =
+        receive
+            {accepted, S} -> S
+        after 5000 -> throw({timeout, waiting_for_accepted_socket, ?LINE})
+        end,
+    receive
+        {'DOWN', AcceptorMonitor, process, Acceptor, _} -> ok
+    after 5000 -> throw({timeout, waiting_for_acceptor_down, ?LINE})
+    end,
+    ok = wait_gen_tcp_send_closed(Server, 100),
+    ok = gen_tcp:close(Client),
+    ok = gen_tcp:close(ListenSocket),
+    ok.
+
+%% An accepted inet socket closes when the accepting process exits, while the
+%% listener stays usable.
+test_inet_backend_accepted_owner_exit() ->
+    etest:flush_msg_queue(),
+    {ok, ListenSocket} = gen_tcp:listen(0, [{inet_backend, inet}, {active, false}]),
+    {ok, {_, Port}} = inet:sockname(ListenSocket),
+    Self = self(),
+    {Acceptor, AcceptorMonitor} = spawn_opt(
+        fun() ->
+            {ok, Server} = gen_tcp:accept(ListenSocket),
+            Self ! {accepted, Server}
+        end,
+        [monitor]
+    ),
+    {ok, Client1} = gen_tcp:connect({127, 0, 0, 1}, Port, [{inet_backend, inet}, {active, false}]),
+    Server1 =
+        receive
+            {accepted, S} -> S
+        after 5000 -> throw({timeout, waiting_for_accepted_socket, ?LINE})
+        end,
+    receive
+        {'DOWN', AcceptorMonitor, process, Acceptor, _} -> ok
+    after 5000 -> throw({timeout, waiting_for_acceptor_down, ?LINE})
+    end,
+    ok = wait_gen_tcp_send_closed(Server1, 100),
+    {ok, Client2} = gen_tcp:connect({127, 0, 0, 1}, Port, [{inet_backend, inet}, {active, false}]),
+    {ok, Server2} = gen_tcp:accept(ListenSocket),
+    ok = gen_tcp:close(Server2),
+    ok = gen_tcp:close(Client2),
+    ok = gen_tcp:close(Client1),
+    ok = gen_tcp:close(ListenSocket),
+    ok.
+
+wait_connect_fails(_Port, 0) ->
+    error(listener_still_open);
+wait_connect_fails(Port, Retries) ->
+    case gen_tcp:connect({127, 0, 0, 1}, Port, [{inet_backend, inet}, {active, false}]) of
+        {error, _} ->
+            ok;
+        {ok, Socket} ->
+            ok = gen_tcp:close(Socket),
+            timer:sleep(10),
+            wait_connect_fails(Port, Retries - 1)
+    end.
+
+wait_gen_tcp_send_closed(_Socket, 0) ->
+    error(socket_still_open);
+wait_gen_tcp_send_closed(Socket, Retries) ->
+    case gen_tcp:send(Socket, <<"closed">>) of
+        {error, _} ->
+            ok;
+        ok ->
+            timer:sleep(10),
+            wait_gen_tcp_send_closed(Socket, Retries - 1)
+    end.
+
 test_recv_negative_length() ->
     Options = [{inet_backend, inet}, binary, {active, false}],
     {ok, ListenSocket} = gen_tcp:listen(0, Options),
@@ -525,6 +794,52 @@ test_recv_negative_length() ->
     ok = gen_tcp:close(Client),
     ok = gen_tcp:close(Server),
     ok = gen_tcp:close(ListenSocket).
+
+%% @private
+%% A connection accepted after the waiting acceptor was killed must not take
+%% the listening socket down with it.
+test_accepting_process_killed() ->
+    etest:flush_msg_queue(),
+    {ok, ListenSocket} = gen_tcp:listen(0, [{inet_backend, socket}, {active, false}]),
+    {ok, {_, Port}} = inet:sockname(ListenSocket),
+    Self = self(),
+    {DeadAcceptor, DeadMonitor} = spawn_opt(
+        fun() ->
+            Self ! accepting,
+            gen_tcp:accept(ListenSocket)
+        end,
+        [monitor]
+    ),
+    receive
+        accepting -> ok
+    after 5000 -> throw({timeout, waiting_for_dead_acceptor, ?LINE})
+    end,
+    timer:sleep(50),
+    true = exit(DeadAcceptor, kill),
+    receive
+        {'DOWN', DeadMonitor, process, DeadAcceptor, _} -> ok
+    after 5000 -> throw({timeout, waiting_for_dead_acceptor_down, ?LINE})
+    end,
+    LiveAcceptor = spawn(fun() ->
+        Self ! {accept_result, self(), gen_tcp:accept(ListenSocket)},
+        receive
+            stop -> ok
+        end
+    end),
+    timer:sleep(50),
+    {ok, Client1} = gen_tcp:connect({127, 0, 0, 1}, Port, [{inet_backend, inet}, {active, false}]),
+    {ok, Client2} = gen_tcp:connect({127, 0, 0, 1}, Port, [{inet_backend, inet}, {active, false}]),
+    Server =
+        receive
+            {accept_result, LiveAcceptor, {ok, ServerSocket}} -> ServerSocket
+        after 5000 -> throw({timeout, waiting_for_live_accept, ?LINE})
+        end,
+    ok = gen_tcp:close(Server),
+    LiveAcceptor ! stop,
+    ok = gen_tcp:close(Client1),
+    ok = gen_tcp:close(Client2),
+    ok = gen_tcp:close(ListenSocket),
+    ok.
 
 %% gen_tcp:send/2 on a socket whose peer does not read blocks the sender, but
 %% not the process serving the socket: another process can still use the

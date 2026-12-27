@@ -81,8 +81,8 @@ connect(Address, Port, Options) ->
                             EffectiveOptions = maps:merge(
                                 ?DEFAULT_OPTIONS, proplist_to_map(Options)
                             ),
-                            gen_server:start_link(
-                                ?MODULE, {Socket, ControllingProcess, connect, EffectiveOptions}, []
+                            start_server(
+                                Socket, {Socket, ControllingProcess, connect, EffectiveOptions}
                             );
                         ConnectError ->
                             socket:close(Socket),
@@ -128,8 +128,8 @@ listen(Port, Options) ->
                 ok ->
                     case socket:listen(Socket) of
                         ok ->
-                            gen_server:start_link(
-                                ?MODULE, {Socket, ControllingProcess, listen, EffectiveOptions}, []
+                            start_server(
+                                Socket, {Socket, ControllingProcess, listen, EffectiveOptions}
                             );
                         ListenError ->
                             socket:close(Socket),
@@ -159,12 +159,13 @@ accept(ListenSocket, Timeout) ->
 %% @hidden
 -spec close(Socket :: inet:socket()) -> ok.
 close(Socket) ->
-    call(Socket, close).
+    _ = call(Socket, close),
+    ok.
 
 %% @hidden
 -spec controlling_process(Socket :: inet:socket(), Pid :: pid()) ->
     ok | {error, Reason :: reason()}.
-controlling_process(Socket, Pid) ->
+controlling_process(Socket, Pid) when is_pid(Pid) ->
     %% WARNING: calling process is potentially spoofable
     call(Socket, {controlling_process, Pid, self()}).
 
@@ -208,6 +209,7 @@ peername(Socket) ->
 %% the write select and the following packets wait in a queue.
 
 init({Socket, ControllingProcess, Mode, Options}) ->
+    MonitorRef = erlang:monitor(process, ControllingProcess),
     case (Mode =:= connect orelse Mode =:= accept) andalso maps:get(active, Options, true) of
         true ->
             Ref = erlang:make_ref(),
@@ -219,7 +221,6 @@ init({Socket, ControllingProcess, Mode, Options}) ->
                             Mode, Socket, ControllingProcess, Options, Ref
                         ]
                     ),
-                    MonitorRef = erlang:monitor(process, ControllingProcess),
                     {ok, #state{
                         socket = Socket,
                         controlling_process = ControllingProcess,
@@ -230,6 +231,7 @@ init({Socket, ControllingProcess, Mode, Options}) ->
                     }};
                 {error, _Reason} = Error ->
                     %% is there a better return from init?
+                    true = erlang:demonitor(MonitorRef),
                     Error
             end;
         _ ->
@@ -241,6 +243,8 @@ init({Socket, ControllingProcess, Mode, Options}) ->
             ),
             {ok, #state{
                 socket = Socket,
+                controlling_process = ControllingProcess,
+                monitor_ref = MonitorRef,
                 active = false,
                 options = Options
             }}
@@ -343,19 +347,14 @@ handle_call(peername, _From, State) ->
         end,
     {reply, Reply, State};
 handle_call({controlling_process, Pid, Caller}, _From, State) ->
-    case State#state.active of
-        false ->
-            {reply, {error, einval}, State};
+    case State#state.controlling_process =/= Caller of
+        true ->
+            {reply, {error, not_owner}, State};
         _ ->
-            case State#state.controlling_process =/= Caller of
-                true ->
-                    {reply, {error, not_owner}, State};
-                _ ->
-                    MonitorRef = erlang:monitor(process, Pid),
-                    true = erlang:demonitor(State#state.monitor_ref),
-                    ?LOG_INFO("Set controlling process to ~p", [Pid]),
-                    {reply, ok, State#state{controlling_process = Pid, monitor_ref = MonitorRef}}
-            end
+            MonitorRef = erlang:monitor(process, Pid),
+            true = erlang:demonitor(State#state.monitor_ref),
+            ?LOG_INFO("Set controlling process to ~p", [Pid]),
+            {reply, ok, State#state{controlling_process = Pid, monitor_ref = MonitorRef}}
     end;
 handle_call(close, _From, State) ->
     Reply = socket:close(State#state.socket),
@@ -529,8 +528,9 @@ handle_accept(State, From, AcceptingProc) ->
     case socket:nif_accept(Socket) of
         {ok, ConnectedSocket} ->
             Reply =
-                gen_server:start_link(
-                    ?MODULE, {ConnectedSocket, ControllingProcess, accept, Options}, []
+                start_server(
+                    ConnectedSocket,
+                    {ConnectedSocket, ControllingProcess, accept, Options}
                 ),
             ?LOG_INFO("Accepted connection.  Attempted to start connected socket: ~p", [Reply]),
             gen_server:reply(From, Reply),
@@ -627,8 +627,34 @@ handle_passive_recv(State, From, Length, _Timeout) ->
     end.
 
 %% @private
+%% The process serving the socket owns the underlying socket, so it closes
+%% when the server terminates rather than when the process that opened it
+%% exits after handing over the controlling process.
+start_server(Socket, Args) ->
+    case gen_server:start(?MODULE, Args, []) of
+        {ok, Server} = Reply ->
+            case socket:setopt(Socket, {otp, controlling_process}, Server) of
+                ok ->
+                    Reply;
+                {error, _} = Error ->
+                    catch gen_server:stop(Server),
+                    catch socket:close(Socket),
+                    Error
+            end;
+        Error ->
+            catch socket:close(Socket),
+            Error
+    end.
+
+%% @private
 call(Pid, Request) ->
-    gen_server:call(Pid, Request, infinity).
+    try gen_server:call(Pid, Request, infinity) of
+        Result -> Result
+    catch
+        exit:{noproc, _} -> {error, closed};
+        exit:{normal, _} -> {error, closed};
+        exit:{shutdown, _} -> {error, closed}
+    end.
 
 %% @private
 maybe_encode_binary(Options, Data) ->

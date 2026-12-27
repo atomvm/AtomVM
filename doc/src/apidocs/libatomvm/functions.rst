@@ -68,6 +68,8 @@ Functions
 .. doxygenfunction:: debug_dump_stack
 .. doxygenfunction:: debug_print_processes_list
 .. doxygenfunction:: destroy_resource_monitors
+.. doxygenfunction:: driver_demonitor_process
+.. doxygenfunction:: driver_monitor_process
 .. doxygenfunction:: enif_alloc_resource
 .. doxygenfunction:: enif_compare_monitors
 .. doxygenfunction:: enif_demonitor_process
