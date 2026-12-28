@@ -703,7 +703,18 @@ static NativeHandlerResult do_receive_data(Context *ctx)
     // Common case where socket is active or passive receiver is waiting
     struct netbuf *buf = NULL;
     struct SocketData *socket_data = ctx->platform_data;
+    // As in accept_conn, a stale event carrying a recycled conn pointer may
+    // announce data this connection doesn't have. Only the receive is
+    // non-blocking: netconn_write must remain blocking.
+    netconn_set_nonblocking(socket_data->conn, 1);
     err_t status = netconn_recv(socket_data->conn, &buf);
+    netconn_set_nonblocking(socket_data->conn, 0);
+    if (status == ERR_WOULDBLOCK) {
+        // Spurious wake-up: keep waiting for a real event.
+        socket_data->avail_bytes = 0;
+        socket_data->read_condition = false;
+        return NativeContinue;
+    }
     if (status != ERR_OK) {
         if (socket_data->type == TCPClientSocket) {
             // Close socket in case of errors or finish closing if it's closed
