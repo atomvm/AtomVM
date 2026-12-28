@@ -2173,22 +2173,24 @@ first_pass(<<?OP_BS_GET_TAIL, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt2, Dest, Rest2} = decode_dest(Rest1, MMod, MSt1),
     {Live, Rest3} = decode_literal(Rest2),
     ?TRACE("OP_BS_GET_TAIL ~p, ~p, ~p\n", [Src, Dest, Live]),
-    {MSt3, MatchStateRegPtr} = verify_is_match_state_and_get_ptr(MMod, MSt2, Src),
-    {MSt4, BSBinaryReg} = MMod:get_array_element(MSt3, MatchStateRegPtr, 1),
-    {MSt5, BSOffsetReg} = MMod:get_array_element(MSt4, MatchStateRegPtr, 2),
-    MSt6 = MMod:free_native_registers(MSt5, [MatchStateRegPtr]),
-    {MSt7, BSBinaryReg} = MMod:and_(MSt6, {free, BSBinaryReg}, ?TERM_PRIMARY_CLEAR_MASK),
-    {MSt8, ResultTerm, NewMatchState} = do_get_tail(
-        Src, Live, BSOffsetReg, BSBinaryReg, MMod, MSt7
+    % Src is used again by do_get_tail, so its pointer has to be kept
+    {MSt3, SrcReg} = MMod:copy_to_native_register(MSt2, Src),
+    {MSt4, MatchStateRegPtr} = verify_is_match_state_and_get_ptr(MMod, MSt3, SrcReg),
+    {MSt5, BSBinaryReg} = MMod:get_array_element(MSt4, MatchStateRegPtr, 1),
+    {MSt6, BSOffsetReg} = MMod:get_array_element(MSt5, MatchStateRegPtr, 2),
+    MSt7 = MMod:free_native_registers(MSt6, [MatchStateRegPtr]),
+    {MSt8, BSBinaryReg} = MMod:and_(MSt7, {free, BSBinaryReg}, ?TERM_PRIMARY_CLEAR_MASK),
+    {MSt9, ResultTerm, NewMatchState} = do_get_tail(
+        Src, Live, BSOffsetReg, BSBinaryReg, MMod, MSt8
     ),
-    MSt9 = MMod:free_native_registers(MSt8, [BSBinaryReg]),
-    {MSt10, MatchStateReg1} = MMod:move_to_native_register(MSt9, NewMatchState),
-    {MSt11, MatchStateReg1} = MMod:and_(MSt10, {free, MatchStateReg1}, ?TERM_PRIMARY_CLEAR_MASK),
-    MSt12 = MMod:move_to_array_element(MSt11, BSOffsetReg, MatchStateReg1, 2),
-    MSt13 = MMod:move_to_vm_register(MSt12, ResultTerm, Dest),
-    MSt14 = MMod:free_native_registers(MSt13, [MatchStateReg1, BSOffsetReg, ResultTerm, Dest]),
-    ?ASSERT_ALL_NATIVE_FREE(MSt14),
-    first_pass(Rest3, MMod, MSt14, State0);
+    MSt10 = MMod:free_native_registers(MSt9, [BSBinaryReg]),
+    {MSt11, MatchStateReg1} = MMod:move_to_native_register(MSt10, NewMatchState),
+    {MSt12, MatchStateReg1} = MMod:and_(MSt11, {free, MatchStateReg1}, ?TERM_PRIMARY_CLEAR_MASK),
+    MSt13 = MMod:move_to_array_element(MSt12, BSOffsetReg, MatchStateReg1, 2),
+    MSt14 = MMod:move_to_vm_register(MSt13, ResultTerm, Dest),
+    MSt15 = MMod:free_native_registers(MSt14, [MatchStateReg1, BSOffsetReg, ResultTerm, Dest]),
+    ?ASSERT_ALL_NATIVE_FREE(MSt15),
+    first_pass(Rest3, MMod, MSt15, State0);
 % 166
 first_pass(<<?OP_BS_START_MATCH3, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
