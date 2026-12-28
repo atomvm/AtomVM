@@ -23,8 +23,18 @@
 -export([start/0, f/1, t/2]).
 
 start() ->
+    ok = expect_badarg(fun() -> t({hello, world}, 3) end),
+    ok = expect_badarg(fun() -> t({}, 1) end),
+    ok = expect_badarg(fun() -> t({hello, world}, 0) end),
     f(t({hello, test, world}, 2)) + f(t({hello, test, world}, 1)) * 2 +
         f(t({hello, test, world}, 3)) * 4.
+
+expect_badarg(Fun) ->
+    try Fun() of
+        Result -> {unexpected, Result}
+    catch
+        error:badarg -> ok
+    end.
 
 t(T, I) ->
     erlang:delete_element(I, T).

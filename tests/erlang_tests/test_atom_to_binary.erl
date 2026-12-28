@@ -20,10 +20,54 @@
 
 -module(test_atom_to_binary).
 
--export([start/0, f/1, h/1, compare_bin/2]).
+-export([start/0, f/1, h/1, compare_bin/2, make_atom/1]).
 
 start() ->
+    ok = test_latin1_shorter_than_utf8(20),
+    ok = test_latin1_shorter_than_utf8(30),
+    ok = test_latin1_shorter_than_utf8(50),
     compare_bin(f(hello_world), <<"hello_world">>) - h(15) - i(test_bin).
+
+% The utf8 atom can be long enough for a refc binary while its latin1
+% encoding, which is half as long, still fits in a heap binary. With the
+% minimum heap growth the heap is sized exactly for what the nif reserved.
+test_latin1_shorter_than_utf8(Len) ->
+    L = duplicate(Len, 233),
+    A = ?MODULE:make_atom(L),
+    Parent = self(),
+    {Pid, Ref} = spawn_opt(
+        fun() ->
+            Bin = atom_to_binary(A, latin1),
+            erlang:garbage_collect(),
+            Parent ! {self(), Bin}
+        end,
+        spawn_opts()
+    ),
+    Expected = list_to_binary(L),
+    ok =
+        receive
+            {Pid, Expected} -> ok;
+            {Pid, Other} -> {unexpected, Other}
+        after 10000 -> timeout
+        end,
+    normal =
+        receive
+            {'DOWN', Ref, process, Pid, Reason} -> Reason
+        after 10000 -> timeout
+        end,
+    ok.
+
+spawn_opts() ->
+    case erlang:system_info(machine) of
+        "BEAM" -> [monitor];
+        _ -> [monitor, {atomvm_heap_growth, minimum}]
+    end.
+
+make_atom(L) ->
+    list_to_atom(L).
+
+duplicate(0, _X) -> [];
+duplicate(N, X) -> [X | duplicate(N - 1, X)].
 
 f(A) when is_binary(A) ->
     binaries_not_ok;
