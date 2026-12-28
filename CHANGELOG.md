@@ -94,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   report could drop or reorder signals still pending in the mailbox
 - Fixed messages that drivers send from a task (for example ESP32 network events) arriving in
   reverse order when they went through the global queue, which is always the case without SMP
+- Fixed messages that drivers send from a task (for example ESP32 network events) overtaking
+  earlier ones with SMP, when only the earlier ones had to go through the global queue
 - Fixed a heap overflow in the generic_unix poll loop when a select event was armed while
   another scheduler rebuilt the poll set, which aborted with `realloc(): invalid next size`
 - Fixed the ESP32 UART driver blocking the scheduler, until the task watchdog reset the chip,

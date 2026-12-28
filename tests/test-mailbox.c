@@ -284,6 +284,32 @@ void test_send_message_from_task_order(void)
     context_destroy(ctx);
     globalcontext_destroy(glb);
 }
+
+void test_send_message_from_task_order_after_contention(void)
+{
+    GlobalContext *glb = globalcontext_new();
+    Context *ctx = context_new(glb);
+    term t;
+
+    // The scheduler holds the lock during the first send only: the second
+    // message must not overtake the first one, still in the global queue.
+    SMP_SPINLOCK_LOCK(&glb->processes_spinlock);
+    globalcontext_send_message_from_task(glb, ctx->process_id, NormalMessage, term_from_int(1));
+    SMP_SPINLOCK_UNLOCK(&glb->processes_spinlock);
+    globalcontext_send_message_from_task(glb, ctx->process_id, NormalMessage, term_from_int(2));
+    globalcontext_process_task_driver_queues(glb);
+
+    assert(mailbox_process_outer_list_native(&ctx->mailbox) == NULL);
+    for (int i = 1; i <= 2; i++) {
+        assert(mailbox_peek(ctx, &t));
+        assert(i == term_to_int(t));
+        mailbox_remove_message(&ctx->mailbox, &ctx->heap);
+    }
+    assert(mailbox_len(&ctx->mailbox) == 0);
+
+    context_destroy(ctx);
+    globalcontext_destroy(glb);
+}
 #endif
 
 int main(int argc, char **argv)
@@ -297,6 +323,7 @@ int main(int argc, char **argv)
     test_mailbox_requeue_outer_signals_after_send();
 #ifdef AVM_TASK_DRIVER_ENABLED
     test_send_message_from_task_order();
+    test_send_message_from_task_order_after_contention();
 #endif
 
     return EXIT_SUCCESS;
