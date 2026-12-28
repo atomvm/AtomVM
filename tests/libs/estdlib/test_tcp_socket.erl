@@ -35,6 +35,9 @@ test() ->
     ok = test_send_empty(),
     ok = test_connect_refused(),
     ok = test_connect_in_progress(),
+    ok = test_close_on_owner_exit(),
+    ok = test_setopt_controlling_process(),
+    ok = test_accept_owner_exit(),
     case erlang:system_info(machine) of
         "ATOM" ->
             ok = test_abandon_select(),
@@ -147,6 +150,162 @@ test_close_by_another_process() ->
     timer:sleep(10),
 
     ok = close_listen_socket(ListenSocket).
+
+test_close_on_owner_exit() ->
+    ok = test_close_on_owner_exit(stream, tcp),
+    ok = test_close_on_owner_exit(dgram, udp).
+
+test_close_on_owner_exit(Type, Protocol) ->
+    etest:flush_msg_queue(),
+
+    Parent = self(),
+    {Owner, OwnerMonitor} = spawn_opt(
+        fun() ->
+            {ok, Socket} = socket:open(inet, Type, Protocol),
+            Parent ! {socket, Socket},
+            receive
+                stop -> ok
+            end
+        end,
+        [monitor]
+    ),
+    Socket =
+        receive
+            {socket, S} -> S
+        after 5000 -> error({timeout, waiting_for_socket})
+        end,
+    {ok, _} = socket:getopt(Socket, {socket, type}),
+
+    Owner ! stop,
+    receive
+        {'DOWN', OwnerMonitor, process, Owner, _} -> ok
+    after 5000 -> error({timeout, waiting_for_owner_down})
+    end,
+
+    ok = wait_socket_closed(Socket, 100),
+    ok.
+
+%% @private
+%% socket:setopt({otp, controlling_process}) moves ownership: the old owner
+%% exiting keeps the socket, the new owner exiting closes it.
+test_setopt_controlling_process() ->
+    etest:flush_msg_queue(),
+
+    Parent = self(),
+    {Owner, OwnerMonitor} = spawn_opt(
+        fun() ->
+            {ok, Socket} = socket:open(inet, dgram, udp),
+            Parent ! {socket, Socket},
+            setopt_owner_loop(Socket, Parent)
+        end,
+        [monitor]
+    ),
+    Socket =
+        receive
+            {socket, S} -> S
+        after 5000 -> error({timeout, waiting_for_socket})
+        end,
+    {error, {invalid, not_owner}} = socket:setopt(Socket, {otp, controlling_process}, self()),
+    Owner ! {setopt, not_a_pid, invalid_result},
+    receive
+        {invalid_result,
+            {error, {invalid, {socket_option, {otp, controlling_process}, not_a_pid}}}} ->
+            ok
+    after 5000 -> error({timeout, waiting_for_invalid_value_result})
+    end,
+    NewOwner = spawn(fun() ->
+        receive
+            stop -> ok
+        end
+    end),
+    Owner ! {setopt, NewOwner, transfer_result},
+    receive
+        {transfer_result, ok} -> ok
+    after 5000 -> error({timeout, waiting_for_setopt_result})
+    end,
+    Owner ! stop,
+    receive
+        {'DOWN', OwnerMonitor, process, Owner, _} -> ok
+    after 5000 -> error({timeout, waiting_for_owner_down})
+    end,
+    {ok, _} = socket:getopt(Socket, {socket, type}),
+    NewOwnerMonitor = erlang:monitor(process, NewOwner),
+    NewOwner ! stop,
+    receive
+        {'DOWN', NewOwnerMonitor, process, NewOwner, _} -> ok
+    after 5000 -> error({timeout, waiting_for_new_owner_down})
+    end,
+    ok = wait_socket_closed(Socket, 100),
+
+    %% OTP: transferring to a dead pid returns ok and closes the socket.
+    {ok, Socket2} = socket:open(inet, dgram, udp),
+    DeadPid = spawn(fun() -> ok end),
+    timer:sleep(100),
+    ok = socket:setopt(Socket2, {otp, controlling_process}, DeadPid),
+    ok = wait_socket_closed(Socket2, 100),
+    ok.
+
+%% @private
+%% An accepted socket closes when the process that accepted it exits.
+test_accept_owner_exit() ->
+    etest:flush_msg_queue(),
+
+    {ok, ListenSocket} = socket:open(inet, stream, tcp),
+    ok = socket:setopt(ListenSocket, {socket, reuseaddr}, true),
+    ok = socket:bind(ListenSocket, #{family => inet, addr => loopback, port => 0}),
+    ok = socket:listen(ListenSocket),
+    {ok, #{port := Port}} = socket:sockname(ListenSocket),
+
+    Parent = self(),
+    {Acceptor, AcceptorMonitor} = spawn_opt(
+        fun() ->
+            {ok, ServerSocket} = socket:accept(ListenSocket),
+            Parent ! {accepted, ServerSocket}
+        end,
+        [monitor]
+    ),
+    {ok, ClientSocket} = socket:open(inet, stream, tcp),
+    ok = socket:connect(ClientSocket, #{
+        family => inet, addr => loopback, port => Port
+    }),
+    ServerSocket =
+        receive
+            {accepted, S} -> S
+        after 5000 -> error({timeout, waiting_for_accepted_socket})
+        end,
+    receive
+        {'DOWN', AcceptorMonitor, process, Acceptor, _} -> ok
+    after 5000 -> error({timeout, waiting_for_acceptor_down})
+    end,
+    ok = wait_socket_closed(ServerSocket, 100),
+    ok = socket:close(ClientSocket),
+    ok = socket:close(ListenSocket),
+    ok.
+
+setopt_owner_loop(Socket, Parent) ->
+    receive
+        {setopt, Value, Tag} ->
+            Parent ! {Tag, socket:setopt(Socket, {otp, controlling_process}, Value)},
+            setopt_owner_loop(Socket, Parent);
+        stop ->
+            ok
+    end.
+
+%% @private
+%% The socket is closed asynchronously after its owner exits: wait for the
+%% close before failing.
+wait_socket_closed(_Socket, 0) ->
+    error(socket_still_open);
+wait_socket_closed(Socket, Retries) ->
+    case socket:getopt(Socket, {socket, type}) of
+        {error, closed} ->
+            ok;
+        {ok, _} ->
+            timer:sleep(10),
+            wait_socket_closed(Socket, Retries - 1);
+        Other ->
+            error({unexpected_socket_state, Other})
+    end.
 
 test_buf_size() ->
     etest:flush_msg_queue(),
@@ -590,16 +749,13 @@ connect_in_progress(ListenSocket, Address, Fillers) ->
     {error, closed} = connect_result(Closed, 5000),
     ok = stop_connect(Closed, ClosedMonitor),
 
-    % Killing the connecting process abandons the connect
+    % Killing the connecting process closes the socket it owns
     {Killed, KilledMonitor} = spawn_connect(Address),
-    % AtomVM has no socket owner: the socket stays open while this process
-    % holds it, and its connect would compete with Last's for the slot that
-    % the accept frees. On OTP the kill already closed it ({error, closed}).
     KilledSocket = connecting_socket(Killed),
     in_progress = connect_result(Killed, 500),
     true = exit(Killed, kill),
     ok = wait_down(Killed, KilledMonitor, killed),
-    _ = socket:close(KilledSocket),
+    ok = wait_socket_closed(KilledSocket, 100),
 
     % An accept frees a slot, and the next SYN retransmission gets through
     {Last, LastMonitor} = spawn_connect(Address),
@@ -627,10 +783,10 @@ fill_accept_queue(Address, Fillers, Tries) ->
             fill_accept_queue(Address, [{Pid, Monitor} | Fillers], Tries - 1);
         in_progress ->
             % Killed and closed, so that it does not compete for the slot
-            % freed later (killing alone does not close it on AtomVM)
+            % freed later
             true = exit(Pid, kill),
             ok = wait_down(Pid, Monitor, killed),
-            _ = socket:close(Socket),
+            ok = wait_socket_closed(Socket, 100),
             {in_progress, Fillers};
         {error, econnreset} ->
             ok = stop_connect(Pid, Monitor),

@@ -77,7 +77,7 @@
 
 -type socket_option() ::
     {socket, reuseaddr | linger | type}
-    | {otp, recvbuf}
+    | {otp, recvbuf | controlling_process}
     | {ip, add_membership}.
 
 -export_type([
@@ -734,6 +734,7 @@ getopt(_Socket, _SocketOption) ->
 %%              <tr><td>`{socket, reuseaddr}'</td><td>`boolean()'</td></tr>
 %%              <tr><td>`{socket, linger}'</td><td>`#{onoff => boolean(), linger => non_neg_integer()}'</td></tr>
 %%              <tr><td>`{otp, recvbuf}'</td><td>`non_neg_integer()'</td></tr>
+%%              <tr><td>`{otp, controlling_process}'</td><td>`pid()'</td></tr>
 %%              <tr><td>`{ip, add_membership}'</td><td>`ip_mreq()'</td></tr>
 %%          </table>
 %%

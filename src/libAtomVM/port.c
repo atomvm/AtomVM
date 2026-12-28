@@ -143,3 +143,62 @@ enum GenMessageParseResult port_parse_gen_message(term msg, GenMessage *gen_mess
 
     return GenCallMessage;
 }
+
+int driver_monitor_process(Context *ctx, int32_t target_process_id, driver_process_exit_f process_exit, ErlDrvMonitor *monitor)
+{
+    if (UNLIKELY(ctx->native_handler == NULL)) {
+        return -1;
+    }
+
+    GlobalContext *glb = ctx->global;
+    uint64_t ref_ticks = globalcontext_get_ref_ticks(glb);
+
+    struct Monitor *self_monitor = monitor_new(term_from_local_process_id(target_process_id), ref_ticks, CONTEXT_MONITOR_MONITORING_LOCAL);
+    if (IS_NULL_PTR(self_monitor)) {
+        return -1;
+    }
+    struct Monitor *other_monitor = monitor_new(term_port_from_local_process_id(ctx->process_id), ref_ticks, CONTEXT_MONITOR_MONITORED_LOCAL);
+    if (IS_NULL_PTR(other_monitor)) {
+        monitor_destroy(self_monitor);
+        return -1;
+    }
+
+    Context *target = globalcontext_get_process_lock(glb, target_process_id);
+    if (IS_NULL_PTR(target)) {
+        monitor_destroy(self_monitor);
+        monitor_destroy(other_monitor);
+        return 1;
+    }
+
+    // Set up the callback and the face seen by the port driver before the
+    // target can die and make the driver process a monitor down signal.
+    ctx->driver_process_exit = process_exit;
+    context_add_monitor(ctx, self_monitor);
+    monitor->ref_ticks = ref_ticks;
+    monitor->process_id = target_process_id;
+    mailbox_send_monitor_signal(target, MonitorSignal, other_monitor);
+    globalcontext_get_process_unlock(glb, target);
+
+    return 0;
+}
+
+int driver_demonitor_process(Context *ctx, const ErlDrvMonitor *monitor)
+{
+    bool is_monitoring = false;
+    term monitored = context_get_monitor_pid(ctx, monitor->ref_ticks, &is_monitoring);
+    if (UNLIKELY(term_is_invalid_term(monitored) || !is_monitoring)) {
+        return -1;
+    }
+
+    context_demonitor(ctx, monitor->ref_ticks);
+
+    int32_t target_process_id = term_to_local_process_id(monitored);
+    Context *target = globalcontext_get_process_lock(ctx->global, target_process_id);
+    if (IS_NULL_PTR(target)) {
+        return 1;
+    }
+    mailbox_send_ref_signal(target, DemonitorSignal, monitor->ref_ticks);
+    globalcontext_get_process_unlock(ctx->global, target);
+
+    return 0;
+}

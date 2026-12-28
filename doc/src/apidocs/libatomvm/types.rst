@@ -23,6 +23,8 @@ Types
 .. doxygentypedef:: avm_uint64_t
 .. doxygentypedef:: avm_uint_t
 .. doxygentypedef:: avmpack_fold_fun
+.. doxygentypedef:: driver_process_exit_f
+.. doxygentypedef:: ErlDrvMonitor
 .. from exclided opcodesshwitch.h
 .. c:type:: term* dreg_t
 

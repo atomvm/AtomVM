@@ -38,7 +38,10 @@
 
 start_dev_mode() ->
     avm_pubsub:start(default_pubsub),
-    spawn(fun maybe_start_network/0),
+    spawn(fun() ->
+        maybe_start_network(),
+        timer:sleep(infinity)
+    end),
     started.
 
 %%

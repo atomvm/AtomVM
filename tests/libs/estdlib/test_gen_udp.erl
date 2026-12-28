@@ -32,6 +32,7 @@ test() ->
         Mode <- [binary, list],
         BackendOption <- [[{inet_backend, inet}], [{inet_backend, socket}]]
     ],
+    ok = test_close_on_owner_exit(),
     ok.
 
 test_send_receive(SpawnControllingProcess, IsActive, Mode, BackendOption) ->
@@ -107,6 +108,50 @@ test_send_receive(SpawnControllingProcess, IsActive, Mode, BackendOption) ->
             ok = gen_udp:close(Socket)
     end,
     ok.
+
+test_close_on_owner_exit() ->
+    ok = test_close_on_owner_exit(inet),
+    ok = test_close_on_owner_exit(socket).
+
+test_close_on_owner_exit(Backend) ->
+    etest:flush_msg_queue(),
+    Parent = self(),
+    {Owner, OwnerMonitor} = spawn_opt(
+        fun() ->
+            {ok, Socket} = gen_udp:open(0, [{inet_backend, Backend}, {active, false}]),
+            {ok, {_, Port}} = inet:sockname(Socket),
+            Parent ! {socket, Socket, Port},
+            receive
+                stop -> ok
+            end
+        end,
+        [monitor]
+    ),
+    {Socket, Port} =
+        receive
+            {socket, S, P} -> {S, P}
+        after 5000 -> error({timeout, waiting_for_socket})
+        end,
+    Owner ! stop,
+    receive
+        {'DOWN', OwnerMonitor, process, Owner, _} -> ok
+    after 5000 -> error({timeout, waiting_for_owner_down})
+    end,
+    ok = wait_udp_closed(Socket, Port, 100),
+    ok.
+
+wait_udp_closed(_Socket, _Port, 0) ->
+    error(socket_still_open);
+wait_udp_closed(Socket, Port, Retries) ->
+    case gen_udp:send(Socket, {127, 0, 0, 1}, Port, <<"closed">>) of
+        {error, closed} ->
+            ok;
+        ok ->
+            timer:sleep(10),
+            wait_udp_closed(Socket, Port, Retries - 1);
+        Other ->
+            error({unexpected_send_result, Other})
+    end.
 
 make_messages(0) ->
     [];

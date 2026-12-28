@@ -112,6 +112,7 @@ accept_loop(Kernel, LSock) ->
     case socket:accept(LSock) of
         {ok, CSock} ->
             {ok, DistController} = socket_dist_controller:start(CSock),
+            ok = socket:setopt(CSock, {otp, controlling_process}, DistController),
             Kernel ! {accept, self(), DistController, inet, tcp},
             receive
                 {Kernel, controller, SupervisorPid} ->
