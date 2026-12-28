@@ -566,6 +566,13 @@ static term make_err_result(int err, Context *ctx)
     switch (err) {
         case 0:
             return OK_ATOM;
+#ifdef MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET
+        // MbedTLS 4 always reports the TLS 1.3 session tickets a server sends,
+        // and has no option to ignore them like 3.6.1 and later 3.x do by
+        // default. AtomVM does not resume sessions, so just read again: any
+        // application data comes in a later record, still in the socket.
+        case MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET:
+#endif
         case MBEDTLS_ERR_SSL_WANT_READ:
             return globalcontext_make_atom(ctx->global, ATOM_STR("\x9", "want_read"));
         case MBEDTLS_ERR_SSL_WANT_WRITE:
@@ -649,6 +656,12 @@ static term nif_ssl_write(Context *ctx, int argc, term argv[])
     size_t len = term_binary_size(data);
 
     int res = mbedtls_ssl_write(&context_rsrc->context, buffer, len);
+#ifdef MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET
+    // Nothing was written: a ticket was pending, see make_err_result.
+    while (res == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) {
+        res = mbedtls_ssl_write(&context_rsrc->context, buffer, len);
+    }
+#endif
 
     if (res == (int) len) {
         return OK_ATOM;
