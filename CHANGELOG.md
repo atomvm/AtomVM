@@ -256,6 +256,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds non-ASCII characters
 - Fixed a memory leak in `binary_to_atom/2` and `binary_to_existing_atom/2` with `latin1`
   encoding and non-ASCII characters
+- Fixed `atomvm:posix_select_read/3` never notifying the end of file of pipes and FIFOs on Linux,
+  such as when a command started with `atomvm:subprocess/4` exits: the process kept waiting, and
+  meanwhile the VM used a whole CPU core
 
 ## [0.7.0-beta.0] - 2026-09-28
 

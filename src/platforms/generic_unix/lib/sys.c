@@ -335,11 +335,16 @@ static inline void sys_poll_events_with_poll(GlobalContext *glb, int timeout_ms)
     }
 
     for (int i = 0; i < select_events_poll_count && nb_descriptors > 0; i++, fd_index++) {
-        if (!(fds[fd_index].revents & fds[fd_index].events)) {
+        // POLLHUP and POLLERR are always reported, even if not requested, and
+        // they can come alone: this is how Linux reports the end of file on a
+        // pipe. They have to be notified too: the next read or write will not
+        // block, and it will return the end of file or the error.
+        short revents = fds[fd_index].revents & (fds[fd_index].events | POLLHUP | POLLERR);
+        if (!revents) {
             continue;
         }
-        bool is_read = fds[fd_index].revents & POLLIN;
-        bool is_write = fds[fd_index].revents & POLLOUT;
+        bool is_read = revents & (POLLIN | POLLHUP | POLLERR);
+        bool is_write = revents & (POLLOUT | POLLHUP | POLLERR);
         fds[fd_index].revents = 0;
         nb_descriptors--;
 

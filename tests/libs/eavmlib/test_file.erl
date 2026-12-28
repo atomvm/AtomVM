@@ -516,6 +516,7 @@ test_subprocess(false) ->
 test_subprocess(true) ->
     ok = test_subprocess_echo(),
     ok = test_subprocess_env(),
+    ok = test_subprocess_select_eof(),
     ok.
 
 test_subprocess_echo() ->
@@ -531,5 +532,21 @@ test_subprocess_env() ->
     ]),
     {ok, <<"bar\n">>} = atomvm:posix_read(StdoutFd, 10),
     eof = atomvm:posix_read(StdoutFd, 10),
+    ok = atomvm:posix_close(StdoutFd),
+    ok.
+
+%% When the subprocess exits, who is selecting on its output has to be notified,
+%% even if there is nothing to read. This uses a pipe because on macOS kqueue
+%% never reports the end of file of a FIFO.
+test_subprocess_select_eof() ->
+    {ok, _Pid, StdoutFd} = atomvm:subprocess("/bin/sh", ["sh", "-c", "exit 0"], undefined, [stdout]),
+    ok = atomvm:posix_select_read(StdoutFd, self(), undefined),
+    ok =
+        receive
+            {select, StdoutFd, undefined, ready_input} -> ok
+        after 5000 -> fail
+        end,
+    eof = atomvm:posix_read(StdoutFd, 10),
+    ok = atomvm:posix_select_stop(StdoutFd),
     ok = atomvm:posix_close(StdoutFd),
     ok.
