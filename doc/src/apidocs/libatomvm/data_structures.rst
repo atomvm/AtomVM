@@ -19,6 +19,8 @@ Data Structures
    :allow-dot-graphs:
 .. doxygenstruct:: AtomTable
    :allow-dot-graphs:
+.. doxygenstruct:: AvmLabelTableHeader
+   :allow-dot-graphs:
 .. doxygenstruct:: AVMPackData
    :allow-dot-graphs:
 .. doxygenstruct:: CharDataToBytesAcc
@@ -91,19 +93,13 @@ Data Structures
    .. c:var:: term value
 
 .. end of opcodesswitch.h structs
-.. doxygenstruct:: LineRefOffset
-   :allow-dot-graphs:
 .. doxygenstruct:: ListHead
-   :allow-dot-graphs:
-.. doxygenstruct:: LiteralEntry
    :allow-dot-graphs:
 .. doxygenstruct:: Mailbox
    :allow-dot-graphs:
 .. doxygenstruct:: Message
    :allow-dot-graphs:
 .. doxygenstruct:: Module
-   :allow-dot-graphs:
-.. doxygenstruct:: ModuleFilename
    :allow-dot-graphs:
 .. doxygenstruct:: ModuleFunction
    :allow-dot-graphs:
@@ -141,8 +137,6 @@ Data Structures
 .. doxygenstruct:: TimerList
    :allow-dot-graphs:
 .. doxygenstruct:: TimerListItem
-   :allow-dot-graphs:
-.. doxygenstruct:: UnresolvedFunctionCall
    :allow-dot-graphs:
 .. doxygenstruct:: ValuesHashTable
    :allow-dot-graphs:

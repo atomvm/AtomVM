@@ -817,8 +817,303 @@ static void syntax_error(const char *name, const char *message)
     fprintf(stderr, "%s: syntax error\n%s\nTry %s -h for help\n", name, message, name);
 }
 
+#ifndef AVM_NO_JIT
+static void test_native_retained_code_labels(void)
+{
+    MappedFile *file = mapped_file_open_beam("test_catch_return_atom.beam");
+    assert(file);
+    unsigned long offsets[MAX_OFFS];
+    unsigned long sizes[MAX_SIZES];
+    scan_iff(file->mapped, file->size, offsets, sizes);
+    if (!offsets[AVMN]) {
+        mapped_file_close(file);
+        return;
+    }
+    // Retain a valid, unused Code chunk alongside native code. The final Code
+    // chunk wins scan_iff's lookup and must not cause interpreter-label RAM.
+    size_t original_size = (size_t) READ_32_UNALIGNED((const uint8_t *) file->mapped + 4) + 8;
+    size_t size = original_size + 32;
+    uint8_t *beam = calloc(1, size);
+    assert(beam);
+    memcpy(beam, file->mapped, original_size);
+    uint8_t *chunk = beam + original_size;
+    memcpy(chunk, "Code", 4);
+    WRITE_32_UNALIGNED(chunk + 4, 21);
+    WRITE_32_UNALIGNED(chunk + 8, 16);
+    WRITE_32_UNALIGNED(chunk + 16, 3);
+    WRITE_32_UNALIGNED(chunk + 20, 1);
+    chunk[28] = 3; // int_code_end, no functions
+    WRITE_32_UNALIGNED(beam + 4, (uint32_t) size - 8);
+    GlobalContext *global = globalcontext_new();
+    assert(global);
+    Module *mod = module_new_from_iff_binary(global, beam, size);
+    assert(mod && mod->code && mod->native_code);
+    assert(mod->labels == NULL && !mod->labels_in_binary);
+    module_destroy(mod);
+    globalcontext_destroy(global);
+    free(beam);
+    mapped_file_close(file);
+}
+#endif
+
+#ifndef AVM_COMPACT_ATOM_INDICES
+static void test_wide_atom_module(void)
+{
+    GlobalContext *global = globalcontext_new();
+    assert(global);
+    for (unsigned int i = 0; i <= UINT16_MAX; i++) {
+        char name[32];
+        int len = snprintf(name, sizeof(name), "wide_module_atom_%u", i);
+        atom_index_t index;
+        enum AtomTableEnsureAtomResult result = atom_table_ensure_atom(global->atom_table,
+            (const uint8_t *) name, len, AtomTableCopyAtom, &index);
+        assert(result == AtomTableEnsureAtomOk);
+    }
+    MappedFile *file = mapped_file_open_beam("test_catch_return_atom.beam");
+    assert(file);
+    Module *mod = module_new_from_iff_binary(global, file->mapped, file->size);
+    assert(mod);
+    atom_index_t module_atom = mod->local_atoms_to_global_table[1];
+    assert(module_atom > UINT16_MAX);
+    assert(atom_table_is_equal_to_atom_string(global->atom_table, module_atom,
+        ATOM_STR("\x16", "test_catch_return_atom")));
+    globalcontext_insert_module(global, mod);
+    Context *ctx = context_new(global);
+    assert(ctx);
+    ctx->leader = 1;
+    context_execute_loop(ctx, mod, "start", 0);
+    assert(term_is_integer(ctx->x[0]) && term_to_int(ctx->x[0]) == 0);
+    context_destroy(ctx);
+    globalcontext_destroy(global);
+    mapped_file_close(file);
+}
+#endif
+
+#ifndef AVM_NO_EMU
+static size_t append_module_test_chunk(uint8_t *beam, size_t pos, const char *name,
+    const void *payload, size_t size)
+{
+    memcpy(beam + pos, name, 4);
+    WRITE_32_UNALIGNED(beam + pos + 4, (uint32_t) size);
+    memcpy(beam + pos + 8, payload, size);
+    return pos + 8 + ((size + 3) & ~(size_t) 3);
+}
+
+static uint8_t *make_label_test_module(size_t padding, size_t *size, uint32_t *entry)
+{
+    static const uint8_t atoms[] = {
+        0, 0, 0, 2, 14, 'l', 'a', 'b', 'e', 'l', '_', 'm', 'e', 't', 'a', 'd', 'a', 't', 'a',
+        5, 's', 't', 'a', 'r', 't'
+    };
+    static const uint8_t empty[] = { 0, 0, 0, 0 };
+    static const uint8_t exports[] = { 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2 };
+    size_t code_size = 20 + 14 + padding * 3;
+    uint8_t *code = calloc(1, code_size);
+    assert(code);
+    WRITE_32_UNALIGNED(code, 16);
+    WRITE_32_UNALIGNED(code + 8, 64);
+    WRITE_32_UNALIGNED(code + 12, 3);
+    WRITE_32_UNALIGNED(code + 16, 1);
+    static const uint8_t prefix[] = { 1, 0x10, 2, 0x12, 0x22, 0 };
+    memcpy(code + 20, prefix, sizeof(prefix));
+    size_t pos = 20 + sizeof(prefix);
+    for (size_t i = 0; i < padding; i++) {
+        code[pos++] = 64; // move 0,x0, before the exported entry label
+        code[pos++] = 1;
+        code[pos++] = 3;
+    }
+    static const uint8_t suffix[] = { 1, 0x20, 64, 9, 42, 3, 19, 3 };
+    memcpy(code + pos, suffix, sizeof(suffix));
+    *entry = (uint32_t) (pos - 20 + 2);
+    uint8_t *beam = calloc(1, code_size + 256);
+    assert(beam);
+    memcpy(beam, "FOR1", 4);
+    memcpy(beam + 8, "BEAM", 4);
+    pos = append_module_test_chunk(beam, 12, "AtU8", atoms, sizeof(atoms));
+    pos = append_module_test_chunk(beam, pos, "Code", code, code_size);
+    pos = append_module_test_chunk(beam, pos, "ImpT", empty, sizeof(empty));
+    pos = append_module_test_chunk(beam, pos, "ExpT", exports, sizeof(exports));
+    pos = append_module_test_chunk(beam, pos, "LocT", empty, sizeof(empty));
+    WRITE_32_UNALIGNED(beam + 4, (uint32_t) pos - 8);
+    *size = pos;
+    free(code);
+    return beam;
+}
+
+static void check_label_test_module(uint8_t *beam, size_t size, uint32_t entry, bool uses_table)
+{
+    GlobalContext *global = globalcontext_new();
+    assert(global);
+    Module *mod = module_new_from_iff_binary(global, beam, size);
+    assert(mod);
+    assert(module_get_label_address(mod, 2) == mod->code->code + entry);
+    assert(module_label_code_offset(mod, 2) == entry);
+    assert(mod->labels_in_binary == uses_table);
+    assert(mod->end_instruction_ii == entry + 5);
+    globalcontext_insert_module(global, mod);
+    Context *ctx = context_new(global);
+    assert(ctx);
+#ifndef AVM_NO_JIT
+    ctx->saved_module = mod;
+    ctx->saved_function_ptr = (NativeContinuation) (uintptr_t) 2;
+    ctx->cp = module_address(mod->module_index, 0);
+    context_process_code_server_resume_signal(ctx);
+    assert(ctx->saved_ip == mod->code->code + entry);
+    assert(ctx->cp == module_address(mod->module_index, entry + 5));
+#endif
+    ctx->leader = 1;
+    context_execute_loop(ctx, mod, "start", 0);
+    assert(term_is_integer(ctx->x[0]) && term_to_int(ctx->x[0]) == 42);
+    context_destroy(ctx);
+    globalcontext_destroy(global);
+}
+
+static void test_relative_module_labels(void)
+{
+    size_t size;
+    uint32_t entry;
+    uint8_t *beam = make_label_test_module(0, &size, &entry);
+    check_label_test_module(beam, size, entry, false);
+    free(beam);
+    beam = make_label_test_module(22000, &size, &entry);
+    assert(entry > UINT16_MAX);
+    check_label_test_module(beam, size, entry, false);
+    free(beam);
+}
+
+static void test_avm_label_tables(void)
+{
+    // Test both entry widths, with a genuinely wide second label in pass 2.
+    for (int pass = 0; pass < 3; pass++) {
+        bool wide = pass != 0;
+        for (int variant = 0; variant < 11; variant++) {
+            size_t size;
+            uint32_t entry;
+            uint8_t *beam = make_label_test_module(pass == 2 ? 22000 : 0, &size, &entry);
+            size_t original_size = size;
+            struct AvmLabelTableHeader header = {
+                .end_instruction_ii = entry + 5,
+                .flags = wide ? AVML_FLAG_32BIT : 0,
+                .num_labels = 3
+            };
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+            header.flags |= AVML_FLAG_BIG_ENDIAN;
+#endif
+            uint32_t entries[] = { 0, 2, entry };
+            const char *tag = "avmL";
+            size_t payload_size = sizeof(header) + 3 * (wide ? sizeof(uint32_t) : sizeof(uint16_t));
+            switch (variant) {
+                case 1:
+                    header.flags |= 4;
+                    break; // Unknown format flags.
+                case 2:
+                    header.flags ^= AVML_FLAG_BIG_ENDIAN;
+                    break;
+                case 3:
+                    header.num_labels = 2;
+                    break;
+                case 4:
+                    header.end_instruction_ii = entry + 6;
+                    break; // Out of Code.
+                case 5:
+                    header.end_instruction_ii = entry + 3;
+                    break; // x0 operand is byte 3.
+                case 6:
+                    entries[2] = entry + 6;
+                    break;
+                case 7:
+                    entries[0] = 1;
+                    break;
+                case 8:
+                    payload_size--;
+                    break;
+                case 9:
+                    payload_size = 6;
+                    break; // Truncated header.
+                case 10:
+                    tag = "LabT";
+                    break; // Never accept the old namespace.
+            }
+            uint8_t payload[sizeof(header) + sizeof(entries)];
+            memcpy(payload, &header, sizeof(header));
+            for (size_t i = 0; i < 3; i++) {
+                if (wide) {
+                    memcpy(payload + sizeof(header) + i * sizeof(uint32_t), &entries[i], sizeof(uint32_t));
+                } else {
+                    uint16_t offset = (uint16_t) entries[i];
+                    memcpy(payload + sizeof(header) + i * sizeof(uint16_t), &offset, sizeof(uint16_t));
+                }
+            }
+            size = append_module_test_chunk(beam, size, tag, payload, payload_size);
+            WRITE_32_UNALIGNED(beam + 4, (uint32_t) size - 8);
+            bool uses_table = variant == 0;
+#ifdef AVM_NO_LABEL_TABLES
+            uses_table = false;
+#endif
+#ifdef AVM_NO_COMPACT_LABELS
+            if (!wide) {
+                uses_table = false;
+            }
+#endif
+            check_label_test_module(beam, size, entry, uses_table);
+            // Repeated load/use/destruction must neither free mapped entries
+            // nor retain pointers into the prior Module allocation.
+            if (variant == 0) {
+                check_label_test_module(beam, size, entry, uses_table);
+            }
+            assert(size > original_size);
+            free(beam);
+        }
+    }
+}
+
+static void test_module_line_boundaries(void)
+{
+    // line 0; move 1,x0; line 1; move 2,x0; line 0; line 2; end.
+    // OP_LINE offsets are the operand byte, not the opcode byte.
+    static const uint8_t instructions[] = {
+        153, 0, 64, 0x11, 3, 153, 0x10, 64, 0x21, 3, 153, 0, 153, 0x20, 3
+    };
+    static const uint8_t refs[] = { 0x09, 44, 0x09, 55 };
+    CodeChunk *code = malloc(sizeof(CodeChunk) + sizeof(instructions));
+    assert(code);
+    memcpy(code->code, instructions, sizeof(instructions));
+    Module mod = {
+        .code = code,
+        .line_refs_count = 2,
+        .line_refs_table = refs
+    };
+    uint32_t line = 0;
+    size_t filename_len = 0;
+    const uint8_t *filename = NULL;
+    assert(!module_find_line(&mod, 0, &line, &filename_len, &filename));
+    assert(!module_find_line(&mod, 1, &line, &filename_len, &filename));
+    assert(!module_find_line(&mod, 5, &line, &filename_len, &filename));
+    assert(module_find_line(&mod, 6, &line, &filename_len, &filename));
+    assert(line == 44 && filename_len == 0 && filename == NULL);
+    assert(module_find_line(&mod, 7, &line, &filename_len, NULL));
+    assert(line == 44);
+    assert(module_find_line(&mod, 11, &line, &filename_len, NULL));
+    assert(line == 44); // A zero reference must not erase the preceding location.
+    assert(module_find_line(&mod, 12, &line, &filename_len, NULL));
+    assert(line == 44);
+    assert(module_find_line(&mod, 13, &line, &filename_len, NULL));
+    assert(line == 55);
+    assert(module_find_line(&mod, sizeof(instructions), &line, &filename_len, NULL));
+    assert(line == 55);
+    mod.line_refs_table = NULL;
+    assert(!module_find_line(&mod, 13, &line, &filename_len, NULL));
+    free(code);
+}
+#endif
+
 int main(int argc, char **argv)
 {
+#ifndef AVM_NO_EMU
+    test_module_line_boundaries();
+    test_relative_module_labels();
+    test_avm_label_tables();
+#endif
     char *name = argv[0];
     time_t seed = time(NULL);
     fprintf(stderr, "Seed is %li\n", (long int) seed);
@@ -902,6 +1197,15 @@ int main(int argc, char **argv)
         }
     }
 #endif
+
+    if (!beam) {
+#ifndef AVM_NO_JIT
+        test_native_retained_code_labels();
+#endif
+#ifndef AVM_COMPACT_ATOM_INDICES
+        test_wide_atom_module();
+#endif
+    }
 
     int result = 0;
 

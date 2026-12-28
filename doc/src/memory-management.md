@@ -171,12 +171,15 @@ An atom is represented as a single word, with the low-order 6 bits having the va
     |                                |
     |<---------- word-size --------->|
 
-There may therefore only be `2^{word-size-6}` atoms in an AtomVM program (e.g., on a 32-bit platform, `67,108,864`).  Plenty to work with!
+The term format can encode 67,108,864 atom indices on a 32-bit platform. The
+actual limit also depends on the table's index width and available RAM. With
+`AVM_COMPACT_ATOM_INDICES=ON`, the VM can hold at most 65,535 atoms, including
+default atoms. Wide indices are the default.
 
-```{note}
-The global atom table is a table of all allocated atoms, and is generally (at least in the limit, as modules are
-loaded) a fixed size table.  Management of the global atom table is outside of the scope of this document.
-```
+The dynamic atom table grows as modules and running code introduce new atoms.
+It can grow past any [startup reservation](./build-instructions.md#atom-table-preallocation).
+If `AVM_DEFAULT_ATOMS_IN_RAM` is `OFF`, default atoms still count toward the VM's
+limit but do not occupy entries in the dynamic table.
 
 ### Integers
 
