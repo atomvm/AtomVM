@@ -24,6 +24,7 @@
 #include "context.h"
 #include "globalcontext.h"
 #include "mailbox.h"
+#include "scheduler.h"
 #include "smp.h"
 
 void test_mailbox_send(void)
@@ -248,6 +249,46 @@ void test_mailbox_requeue_outer_signals_after_send(void)
     globalcontext_destroy(glb);
 }
 
+#ifndef AVM_NO_SMP
+static NativeHandlerResult consume_one_message(Context *ctx)
+{
+    GlobalContext *glb = ctx->global;
+
+    // Making a context ready starts another scheduler, unless the context is Running. So here a
+    // second one means that Running was cleared too early: the port could have been run, and
+    // destroyed, by the other scheduler while scheduler_run was still using it.
+    assert(glb->running_schedulers == 1);
+
+    mailbox_remove_message(&ctx->mailbox, &ctx->heap);
+    if (mailbox_has_next(&ctx->mailbox)) {
+        return NativeContinue;
+    }
+
+    scheduler_stop_all(glb);
+    return NativeTerminate;
+}
+
+void test_port_is_running_until_rescheduled(void)
+{
+    GlobalContext *glb = globalcontext_new();
+    Context *port = context_new(glb);
+    port->native_handler = consume_one_message;
+
+    // The handler leaves the second message in the mailbox, so scheduler_run has to make the port
+    // ready again.
+    mailbox_send(port, term_from_int(1));
+    mailbox_send(port, term_from_int(2));
+
+    // This thread is the only scheduler, but another one is allowed to start. This is set after
+    // sending the messages, since they make the port ready too.
+    glb->online_schedulers = 2;
+    glb->running_schedulers = 1;
+    scheduler_run(glb);
+
+    globalcontext_destroy(glb);
+}
+#endif
+
 #ifdef AVM_TASK_DRIVER_ENABLED
 static void send_from_task(GlobalContext *glb, Context *ctx, int first, int last)
 {
@@ -295,6 +336,9 @@ int main(int argc, char **argv)
     test_mailbox_next();
     test_mailbox_crashdump_keeps_signals();
     test_mailbox_requeue_outer_signals_after_send();
+#ifndef AVM_NO_SMP
+    test_port_is_running_until_rescheduled();
+#endif
 #ifdef AVM_TASK_DRIVER_ENABLED
     test_send_message_from_task_order();
 #endif

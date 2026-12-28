@@ -305,7 +305,6 @@ Context *scheduler_run(GlobalContext *global)
                                 AVM_ABORT();
                             }
                         }
-                        context_update_flags(result, ~Running, NoFlags);
                         // The context was marked ready for the first message
                         // However, another message may have arrived before it
                         // was marked running in scheduler_run0, so there can
@@ -315,6 +314,10 @@ Context *scheduler_run(GlobalContext *global)
                         if (mailbox_has_next(&result->mailbox)) {
                             scheduler_make_ready(result);
                         }
+                        // As soon as Running is cleared, another scheduler can
+                        // run this context and destroy it: this has to be the
+                        // last access to it.
+                        context_update_flags(result, ~Running, NoFlags);
                     } else {
                         scheduler_terminate(result);
                     }
