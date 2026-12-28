@@ -140,6 +140,7 @@ _Static_assert(ALL_ATOM_INDEX == 15, "ALL_ATOM_INDEX is 15 in libs/jit/src/defau
 _Static_assert(LOWERCASE_EXIT_ATOM_INDEX == 16, "LOWERCASE_EXIT_ATOM_INDEX is 16 in libs/jit/src/default_atoms.hrl ");
 _Static_assert(BADRECORD_ATOM_INDEX == 17, "BADRECORD_ATOM_INDEX is 17 in libs/jit/src/default_atoms.hrl ");
 _Static_assert(SYSTEM_LIMIT_ATOM_INDEX == 18, "SYSTEM_LIMIT_ATOM_INDEX is 18 in libs/jit/src/default_atoms.hrl ");
+_Static_assert(BADKEY_ATOM_INDEX == 19, "BADKEY_ATOM_INDEX is 19 in libs/jit/src/default_atoms.hrl ");
 
 // Verify n_words constants in primitives.hrl
 _Static_assert(
@@ -231,15 +232,15 @@ _Static_assert(sizeof(avm_float_t) == 0x8, "sizeof(avm_float_t) is 0x8 for doubl
 #define MIN(X, Y) ((X) < (Y) ? (X) : (Y))
 #endif
 
-static void destroy_extended_registers(Context *ctx, unsigned int live)
+// Registers stay allocated until the process exits: native code may already have a pointer to the
+// destination of an instruction, that is often a register that was not live before.
+static void clear_extended_registers(Context *ctx, unsigned int live)
 {
     struct ListHead *item;
-    struct ListHead *tmp;
-    MUTABLE_LIST_FOR_EACH (item, tmp, &ctx->extended_x_regs) {
+    LIST_FOR_EACH (item, &ctx->extended_x_regs) {
         struct ExtendedRegister *ext_reg = GET_LIST_ENTRY(item, struct ExtendedRegister, head);
         if (ext_reg->index >= live) {
-            list_remove(item);
-            free(ext_reg);
+            ext_reg->value = term_nil();
         }
     }
 }
@@ -248,7 +249,7 @@ static void jit_trim_live_regs(Context *ctx, uint32_t live)
 {
     TRACE("jit_trim_live_regs: ctx->process_id = %" PRId32 ", live = %" PRIu32 "\n", ctx->process_id, live);
     if (UNLIKELY(!list_is_empty(&ctx->extended_x_regs))) {
-        destroy_extended_registers(ctx, live);
+        clear_extended_registers(ctx, live);
     }
 }
 

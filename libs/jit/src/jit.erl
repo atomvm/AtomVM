@@ -116,10 +116,16 @@ tail_cache_find(Key, TC) ->
 tail_cache_store(_Key, _Value, disabled) -> disabled;
 tail_cache_store(Key, Value, TC) -> TC#{Key => Value}.
 
-%%-define(ASSERT_ALL_NATIVE_FREE(St), MMod:assert_all_native_free(St)).
-%%-define(ASSERT(Expr), true = Expr).
+-ifdef(JIT_ASSERT).
+% wasm32 has as many locals as it needs, and does not always free them
+-define(ASSERT_ALL_NATIVE_FREE(St),
+    MMod =:= jit_wasm32 orelse MMod:assert_all_native_free(St)
+).
+-define(ASSERT(Expr), true = Expr).
+-else.
 -define(ASSERT_ALL_NATIVE_FREE(St), ok).
 -define(ASSERT(Expr), ok).
+-endif.
 
 %%-----------------------------------------------------------------------------
 %% @param   LabelsCount number of labels
@@ -899,9 +905,10 @@ first_pass(<<?OP_SELECT_VAL, Rest0/binary>>, MMod, MSt0, State0) ->
         lists:seq(0, (ListSize div 2) - 1)
     ),
     ?TRACE("\n", []),
-    MSt3 = MMod:jump_to_label(MSt2, DefaultLabel),
-    ?ASSERT_ALL_NATIVE_FREE(MSt3),
-    first_pass(Rest4, MMod, MSt3, State0);
+    MSt3 = MMod:free_native_registers(MSt2, [SrcValue]),
+    MSt4 = MMod:jump_to_label(MSt3, DefaultLabel),
+    ?ASSERT_ALL_NATIVE_FREE(MSt4),
+    first_pass(Rest4, MMod, MSt4, State0);
 % 60
 first_pass(<<?OP_SELECT_TUPLE_ARITY, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -1781,11 +1788,12 @@ first_pass(<<?OP_PUT_MAP_ASSOC, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     {_Label, Rest1} = decode_label(Rest0),
     {MSt1, Src, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
-    {MSt2, Dest, Rest3} = decode_dest(Rest2, MMod, MSt1),
+    % A pointer to Dest would take a register until the end
+    Rest3 = skip_compact_term(Rest2),
     {Live, Rest4} = decode_literal(Rest3),
-    ?TRACE("OP_PUT_MAP_ASSOC ~p,~p,~p,~p,[", [_Label, Src, Dest, Live]),
+    ?TRACE("OP_PUT_MAP_ASSOC ~p,~p,~p,[", [_Label, Src, Live]),
     {ListSize, Rest5} = decode_extended_list_header(Rest4),
-    {MSt3, NewEntriesReg} = MMod:move_to_native_register(MSt2, 0),
+    {MSt3, NewEntriesReg} = MMod:move_to_native_register(MSt1, 0),
     % First iteration to compute size
     NumElements = ListSize div 2,
     {MSt4, Rest6} = lists:foldl(
@@ -1836,12 +1844,14 @@ first_pass(<<?OP_PUT_MAP_ASSOC, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt12, Rest6} = lists:foldl(
         fun(Index, {ASt0, ARest0}) ->
             {ASt1, Key, ARest1} = decode_compact_term(ARest0, MMod, ASt0, State0),
-            {ASt2, Value, ARest2} = decode_compact_term(ARest1, MMod, ASt1, State0),
+            % Free the register of the key first: few of them are left
+            ASt2 = MMod:move_to_array_element(ASt1, Key, KVReg, Index * 2),
+            ASt3 = MMod:free_native_registers(ASt2, [Key]),
+            {ASt4, Value, ARest2} = decode_compact_term(ARest1, MMod, ASt3, State0),
             ?TRACE("(~p,~p),", [Key, Value]),
-            ASt3 = MMod:move_to_array_element(ASt2, Key, KVReg, Index * 2),
-            ASt4 = MMod:move_to_array_element(ASt3, Value, KVReg, (Index * 2) + 1),
-            ASt5 = MMod:free_native_registers(ASt4, [Key, Value]),
-            {ASt5, ARest2}
+            ASt5 = MMod:move_to_array_element(ASt4, Value, KVReg, (Index * 2) + 1),
+            ASt6 = MMod:free_native_registers(ASt5, [Value]),
+            {ASt6, ARest2}
         end,
         {MSt11, Rest5},
         lists:seq(0, NumElements - 1)
@@ -1853,18 +1863,20 @@ first_pass(<<?OP_PUT_MAP_ASSOC, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt14, FreeReg} = MMod:call_primitive(MSt13, ?PRIM_FREE, [{free, KVReg}]),
     MSt15 = MMod:free_native_registers(MSt14, [FreeReg]),
     MSt16 = handle_error_if({PutMapAssocReg, '==', 0}, MMod, MSt15),
-    MSt17 = MMod:move_to_vm_register(MSt16, PutMapAssocReg, Dest),
-    MSt18 = MMod:free_native_registers(MSt17, [PutMapAssocReg, Dest]),
-    ?ASSERT_ALL_NATIVE_FREE(MSt18),
-    first_pass(Rest6, MMod, MSt18, State0);
+    {MSt17, Dest, Rest3} = decode_dest(Rest2, MMod, MSt16),
+    MSt18 = MMod:move_to_vm_register(MSt17, PutMapAssocReg, Dest),
+    MSt19 = MMod:free_native_registers(MSt18, [PutMapAssocReg, Dest]),
+    ?ASSERT_ALL_NATIVE_FREE(MSt19),
+    first_pass(Rest6, MMod, MSt19, State0);
 % 155
 first_pass(<<?OP_PUT_MAP_EXACT, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     {_Label, Rest1} = decode_label(Rest0),
     {MSt1, Src, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
-    {MSt2, Dest, Rest3} = decode_dest(Rest2, MMod, MSt1),
+    % A pointer to Dest would take a register until the end
+    Rest3 = skip_compact_term(Rest2),
     {Live, Rest4} = decode_literal(Rest3),
-    ?TRACE("OP_PUT_MAP_EXACT ~p,~p,~p,~p,[", [_Label, Src, Dest, Live]),
+    ?TRACE("OP_PUT_MAP_EXACT ~p,~p,~p,[", [_Label, Src, Live]),
     {ListSize, Rest5} = decode_extended_list_header(Rest4),
     % Make sure every key from list is in src
     NumElements = ListSize div 2,
@@ -1873,13 +1885,14 @@ first_pass(<<?OP_PUT_MAP_EXACT, Rest0/binary>>, MMod, MSt0, State0) ->
             {ASt1, Key, ARest1} = decode_compact_term(ARest0, MMod, ASt0, State0),
             ARest2 = skip_compact_term(ARest1),
             {ASt2, PosReg} = MMod:call_primitive(ASt1, ?PRIM_TERM_FIND_MAP_POS, [
-                ctx, Src, {free, Key}
+                ctx, Src, Key
             ]),
-            ASt3 = MMod:if_block(ASt2, {'(int)', PosReg, '==', ?TERM_MAP_NOT_FOUND}, fun(BSt0) ->
-                MMod:call_primitive_last(BSt0, ?PRIM_RAISE_ERROR, [
-                    ctx, jit_state, offset, ?BADARG_ATOM
+            ASt2a = MMod:if_block(ASt2, {'(int)', PosReg, '==', ?TERM_MAP_NOT_FOUND}, fun(BSt0) ->
+                MMod:call_primitive_last(BSt0, ?PRIM_RAISE_ERROR_TUPLE, [
+                    ctx, jit_state, offset, ?BADKEY_ATOM, Key
                 ])
             end),
+            ASt3 = MMod:free_native_registers(ASt2a, [Key]),
             ASt4 = MMod:if_block(
                 ASt3, {'(int)', {free, PosReg}, '==', ?TERM_MAP_MEMORY_ALLOC_FAIL}, fun(BSt0) ->
                     MMod:call_primitive_last(BSt0, ?PRIM_RAISE_ERROR, [
@@ -1889,7 +1902,7 @@ first_pass(<<?OP_PUT_MAP_EXACT, Rest0/binary>>, MMod, MSt0, State0) ->
             ),
             {ASt4, ARest2}
         end,
-        {MSt2, Rest5},
+        {MSt1, Rest5},
         lists:seq(1, NumElements)
     ),
     {MSt4, SrcSizeReg} = term_get_map_size(Src, MMod, MSt3),
@@ -1905,32 +1918,35 @@ first_pass(<<?OP_PUT_MAP_EXACT, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt11, Rest6} = lists:foldl(
         fun(_Index, {ASt0, ARest0}) ->
             {ASt1, Key, ARest1} = decode_compact_term(ARest0, MMod, ASt0, State0),
-            {ASt2, Value, ARest2} = decode_compact_term(ARest1, MMod, ASt1, State0),
-            ?TRACE("(~p,~p),", [Key, Value]),
-            {ASt3, PosReg} = MMod:call_primitive(ASt2, ?PRIM_TERM_FIND_MAP_POS, [
+            {ASt2, PosReg} = MMod:call_primitive(ASt1, ?PRIM_TERM_FIND_MAP_POS, [
                 ctx, NewSrc, Key
             ]),
-            ASt4 = MMod:if_block(ASt3, {'(int)', PosReg, '==', ?TERM_MAP_MEMORY_ALLOC_FAIL}, fun(
+            ASt3 = MMod:if_block(ASt2, {'(int)', PosReg, '==', ?TERM_MAP_MEMORY_ALLOC_FAIL}, fun(
                 BSt0
             ) ->
                 MMod:call_primitive_last(BSt0, ?PRIM_RAISE_ERROR, [
                     ctx, jit_state, offset, ?OUT_OF_MEMORY_ATOM
                 ])
             end),
-            ASt5 = term_set_map_assoc(
-                NewMapPtrReg, {free, PosReg}, {free, Key}, {free, Value}, MMod, ASt4
-            ),
-            {ASt5, ARest2}
+            % The map already has this key, only the value has to be stored
+            ASt4 = MMod:free_native_registers(ASt3, [Key]),
+            {ASt5, Value, ARest2} = decode_compact_term(ARest1, MMod, ASt4, State0),
+            ?TRACE("(~p,~p),", [Key, Value]),
+            ASt6 = MMod:move_to_array_element(ASt5, Value, NewMapPtrReg, PosReg, 2),
+            ASt7 = MMod:free_native_registers(ASt6, [PosReg, Value]),
+            {ASt7, ARest2}
         end,
         {MSt10, Rest5},
         lists:seq(1, NumElements)
     ),
     ?TRACE("]\n", []),
     MSt12 = MMod:or_(MSt11, NewMapPtrReg, ?TERM_PRIMARY_BOXED),
-    MSt13 = MMod:move_to_vm_register(MSt12, NewMapPtrReg, Dest),
-    MSt14 = MMod:free_native_registers(MSt13, [NewMapPtrReg, Dest, NewSrc]),
-    ?ASSERT_ALL_NATIVE_FREE(MSt14),
-    first_pass(Rest6, MMod, MSt14, State0);
+    MSt13 = MMod:free_native_registers(MSt12, [NewSrc]),
+    {MSt14, Dest, Rest3} = decode_dest(Rest2, MMod, MSt13),
+    MSt15 = MMod:move_to_vm_register(MSt14, NewMapPtrReg, Dest),
+    MSt16 = MMod:free_native_registers(MSt15, [NewMapPtrReg, Dest]),
+    ?ASSERT_ALL_NATIVE_FREE(MSt16),
+    first_pass(Rest6, MMod, MSt16, State0);
 % 156
 first_pass(<<?OP_IS_MAP, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -2158,22 +2174,24 @@ first_pass(<<?OP_BS_GET_TAIL, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt2, Dest, Rest2} = decode_dest(Rest1, MMod, MSt1),
     {Live, Rest3} = decode_literal(Rest2),
     ?TRACE("OP_BS_GET_TAIL ~p, ~p, ~p\n", [Src, Dest, Live]),
-    {MSt3, MatchStateRegPtr} = verify_is_match_state_and_get_ptr(MMod, MSt2, Src),
-    {MSt4, BSBinaryReg} = MMod:get_array_element(MSt3, MatchStateRegPtr, 1),
-    {MSt5, BSOffsetReg} = MMod:get_array_element(MSt4, MatchStateRegPtr, 2),
-    MSt6 = MMod:free_native_registers(MSt5, [MatchStateRegPtr]),
-    {MSt7, BSBinaryReg} = MMod:and_(MSt6, {free, BSBinaryReg}, ?TERM_PRIMARY_CLEAR_MASK),
-    {MSt8, ResultTerm, NewMatchState} = do_get_tail(
-        Src, Live, BSOffsetReg, BSBinaryReg, MMod, MSt7
+    % Src is used again by do_get_tail, so its pointer has to be kept
+    {MSt3, SrcReg} = MMod:copy_to_native_register(MSt2, Src),
+    {MSt4, MatchStateRegPtr} = verify_is_match_state_and_get_ptr(MMod, MSt3, SrcReg),
+    {MSt5, BSBinaryReg} = MMod:get_array_element(MSt4, MatchStateRegPtr, 1),
+    {MSt6, BSOffsetReg} = MMod:get_array_element(MSt5, MatchStateRegPtr, 2),
+    MSt7 = MMod:free_native_registers(MSt6, [MatchStateRegPtr]),
+    {MSt8, BSBinaryReg} = MMod:and_(MSt7, {free, BSBinaryReg}, ?TERM_PRIMARY_CLEAR_MASK),
+    {MSt9, ResultTerm, NewMatchState} = do_get_tail(
+        Src, Live, BSOffsetReg, BSBinaryReg, MMod, MSt8
     ),
-    MSt9 = MMod:free_native_registers(MSt8, [BSBinaryReg]),
-    {MSt10, MatchStateReg1} = MMod:move_to_native_register(MSt9, NewMatchState),
-    {MSt11, MatchStateReg1} = MMod:and_(MSt10, {free, MatchStateReg1}, ?TERM_PRIMARY_CLEAR_MASK),
-    MSt12 = MMod:move_to_array_element(MSt11, BSOffsetReg, MatchStateReg1, 2),
-    MSt13 = MMod:move_to_vm_register(MSt12, ResultTerm, Dest),
-    MSt14 = MMod:free_native_registers(MSt13, [MatchStateReg1, BSOffsetReg, ResultTerm, Dest]),
-    ?ASSERT_ALL_NATIVE_FREE(MSt14),
-    first_pass(Rest3, MMod, MSt14, State0);
+    MSt10 = MMod:free_native_registers(MSt9, [BSBinaryReg]),
+    {MSt11, MatchStateReg1} = MMod:move_to_native_register(MSt10, NewMatchState),
+    {MSt12, MatchStateReg1} = MMod:and_(MSt11, {free, MatchStateReg1}, ?TERM_PRIMARY_CLEAR_MASK),
+    MSt13 = MMod:move_to_array_element(MSt12, BSOffsetReg, MatchStateReg1, 2),
+    MSt14 = MMod:move_to_vm_register(MSt13, ResultTerm, Dest),
+    MSt15 = MMod:free_native_registers(MSt14, [MatchStateReg1, BSOffsetReg, ResultTerm, Dest]),
+    ?ASSERT_ALL_NATIVE_FREE(MSt15),
+    first_pass(Rest3, MMod, MSt15, State0);
 % 166
 first_pass(<<?OP_BS_START_MATCH3, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -2220,10 +2238,11 @@ first_pass(<<?OP_SWAP, Rest0/binary>>, MMod, MSt0, State) ->
     {MSt1, ArgA, Rest1} = decode_dest(Rest0, MMod, MSt0),
     {MSt2, ArgB, Rest2} = decode_dest(Rest1, MMod, MSt1),
     ?TRACE("OP_SWAP ~p, ~p\n", [ArgA, ArgB]),
-    {MSt3, Reg} = MMod:move_to_native_register(MSt2, ArgA),
+    % ArgA is written after it is read, so its pointer has to be kept
+    {MSt3, Reg} = MMod:copy_to_native_register(MSt2, ArgA),
     MSt4 = MMod:move_to_vm_register(MSt3, ArgB, ArgA),
     MSt5 = MMod:move_to_vm_register(MSt4, Reg, ArgB),
-    MSt6 = MMod:free_native_registers(MSt5, [Reg]),
+    MSt6 = MMod:free_native_registers(MSt5, [Reg, ArgA, ArgB]),
     ?ASSERT_ALL_NATIVE_FREE(MSt6),
     first_pass(Rest2, MMod, MSt6, State);
 % 170
@@ -2336,8 +2355,8 @@ first_pass(
     {Alloc, Rest2} = decode_allocator_list(MMod, Rest1),
     {Live, Rest3} = decode_literal(Rest2),
     {_Unit, Rest4} = decode_literal(Rest3),
-    % TODO: add skip_dest and redecode when we need it
-    {MSt1, Dest, Rest5} = decode_dest(Rest4, MMod, MSt0),
+    % A pointer to Dest would take a register until the end
+    Rest5 = skip_compact_term(Rest4),
     ?TRACE("OP_BS_CREATE_BIN ~p, ~p, ~p, ~p, [", [Fail, Alloc, Live, _Unit]),
     {ListLen, Rest6} = decode_extended_list_header(Rest5),
     % Compute binary size and verify types in first iteration
@@ -2366,10 +2385,10 @@ first_pass(
             NewReuseSrc =
                 AccReuseSrc orelse
                     (Index =:= 1 andalso AtomType =:= private_append andalso Size =:= ?ALL_ATOM),
-            AccMSt4 = MMod:free_native_registers(AccMSt3, [Src, Size]),
+            AccMSt4 = free_segment_operands([Src, Size], AccSizeReg1, MMod, AccMSt3),
             {AccRest6, AccMSt4, AccLiteralSize1, AccSizeReg1, AccState1, NewReuseSrc}
         end,
-        {Rest6, MSt1, 0, undefined, State0, false},
+        {Rest6, MSt0, 0, undefined, State0, false},
         lists:seq(1, NBSegments)
     ),
     MaxBinarySize = max_binary_size_in_bytes(MMod),
@@ -2432,7 +2451,7 @@ first_pass(
         end,
     {MSt20, MemoryEnsureFreeReg} = MMod:call_primitive(
         MSt19, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-            ctx, jit_state, {free, AllocSize}, Live, ?MEMORY_CAN_SHRINK
+            ctx, jit_state, {free, AllocSize}, min(Live, ?MAX_REG), ?MEMORY_CAN_SHRINK
         ]
     ),
     MSt21 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt20),
@@ -2473,7 +2492,7 @@ first_pass(
                 MMod,
                 AccMSt3
             ),
-            AccMSt5 = MMod:free_native_registers(AccMSt4, [Flags, Size]),
+            AccMSt5 = free_segment_operands([Flags, Size], AccOffset1, MMod, AccMSt4),
             {AccRest6, AccMSt5, AccOffset1, AccCreatedBin1}
         end,
         {Rest6, MSt23, 0, InitialCreatedBin},
@@ -2494,10 +2513,11 @@ first_pass(
                 ])
         end,
     MSt26 = MMod:free_native_registers(MSt25, [FinalOffset]),
-    MSt27 = MMod:move_to_vm_register(MSt26, CreatedBin1, Dest),
-    MSt28 = MMod:free_native_registers(MSt27, [CreatedBin1, Dest]),
-    ?ASSERT_ALL_NATIVE_FREE(MSt28),
-    first_pass(Rest7, MMod, MSt28, State1);
+    {MSt27, Dest, Rest5} = decode_dest(Rest4, MMod, MSt26),
+    MSt28 = MMod:move_to_vm_register(MSt27, CreatedBin1, Dest),
+    MSt29 = MMod:free_native_registers(MSt28, [CreatedBin1, Dest]),
+    ?ASSERT_ALL_NATIVE_FREE(MSt29),
+    first_pass(Rest7, MMod, MSt29, State1);
 % 178
 first_pass(<<?OP_CALL_FUN2, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -2541,10 +2561,11 @@ first_pass(
     {MSt1, Src, Rest3} = decode_compact_term(Rest2, MMod, MSt0, State0),
     {MSt2, SrcReg} = MMod:move_to_native_register(MSt1, Src),
     {MSt3, SrcReg} = MMod:and_(MSt2, {free, SrcReg}, ?TERM_PRIMARY_CLEAR_MASK),
-    {MSt4, Dest, Rest4} = decode_dest(Rest3, MMod, MSt3),
+    % A pointer to Dest would take a register until the end
+    Rest4 = skip_compact_term(Rest3),
     {ListLen, Rest5} = decode_extended_list_header(Rest4),
-    ?TRACE("OP_UPDATE_RECORD ~p, ~p, ~p, ~p, [", [Hint, Size, Src, Dest]),
-    {MSt5, DestReg} = MMod:call_primitive(MSt4, ?PRIM_TERM_ALLOC_TUPLE, [ctx, Size]),
+    ?TRACE("OP_UPDATE_RECORD ~p, ~p, ~p, [", [Hint, Size, Src]),
+    {MSt5, DestReg} = MMod:call_primitive(MSt3, ?PRIM_TERM_ALLOC_TUPLE, [ctx, Size]),
     {MSt6, DestReg} = MMod:and_(MSt5, {free, DestReg}, ?TERM_PRIMARY_CLEAR_MASK),
     {MSt7, ReuseReg} = MMod:move_to_native_register(
         MSt6,
@@ -2593,8 +2614,9 @@ first_pass(
         lists:seq(1, ListLen div 2)
     ),
     ?TRACE("]\n", []),
-    MSt10 = MMod:if_else_block(
-        MSt9,
+    {MSt10, Dest, Rest4} = decode_dest(Rest3, MMod, MSt9),
+    MSt11 = MMod:if_else_block(
+        MSt10,
         {'(bool)', {free, ReuseReg}, '!=', false},
         fun(BSt0) ->
             BSt1 = MMod:or_(BSt0, SrcReg, ?TERM_PRIMARY_BOXED),
@@ -2605,9 +2627,9 @@ first_pass(
             MMod:move_to_vm_register(BSt1, DestReg, Dest)
         end
     ),
-    MSt11 = MMod:free_native_registers(MSt10, [DestReg, SrcReg]),
-    ?ASSERT_ALL_NATIVE_FREE(MSt11),
-    first_pass(Rest6, MMod, MSt11, State0);
+    MSt12 = MMod:free_native_registers(MSt11, [DestReg, SrcReg, Dest]),
+    ?ASSERT_ALL_NATIVE_FREE(MSt12),
+    first_pass(Rest6, MMod, MSt12, State0);
 % 182
 first_pass(<<?OP_BS_MATCH, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -2798,9 +2820,9 @@ first_pass_bs_create_bin_compute_size(
     AtomType, Src, Size, SegmentUnit, Fail, AccLiteralSize0, AccSizeReg0, MMod, MSt0, State0
 ) when AtomType =:= binary orelse AtomType =:= append orelse AtomType =:= private_append ->
     MSt1 = verify_is_bitstring(Src, Fail, MMod, MSt0),
-    {MSt2, Reg0} = MMod:copy_to_native_register(MSt1, Size),
-    {MSt3, Reg1} = MMod:copy_to_native_register(MSt2, Src),
-    {MSt4, Reg2} = term_bit_size({free, Reg1}, MMod, MSt3),
+    {MSt2, Reg1} = MMod:copy_to_native_register(MSt1, Src),
+    {MSt3, Reg2} = term_bit_size({free, Reg1}, MMod, MSt2),
+    {MSt4, Reg0} = MMod:copy_to_native_register(MSt3, Size),
     MSt5 = MMod:if_block(MSt4, {{free, Reg0}, '!=', ?ALL_ATOM}, fun(BSt0) ->
         {BSt1, SizeReg} = term_to_int(Size, Fail, MMod, BSt0),
         BSt3 = scale_size_by_unit_raising(SizeReg, SegmentUnit, Fail, MMod, BSt1),
@@ -2999,6 +3021,14 @@ first_pass_bs_create_bin_insert_value_increment_offset(MMod, MSt0, Offset, Size,
     MSt1 = MMod:add(MSt0, Offset, Size),
     MSt2 = MMod:free_native_registers(MSt1, [Size]),
     {MSt2, Offset}.
+
+%% Operands are converted in place, so the register of one of them may now hold
+%% the total size or the offset.
+free_segment_operands(Operands, ResultReg, MMod, MSt0) ->
+    MMod:free_native_registers(MSt0, [
+        Operand
+     || Operand <- Operands, Operand =/= ResultReg, Operand =/= {ptr, ResultReg}
+    ]).
 
 first_pass_bs_match(_Fail, MatchState, _BSBinaryReg, BSOffsetReg, 0, Rest, _MMod, MSt, _State) ->
     {MSt, Rest, MatchState, BSOffsetReg};
@@ -4240,9 +4270,10 @@ verify_is_boxed_with_tag(Label, Arg1, BoxedMask, BoxedTag, MMod, MSt1) ->
     MSt3 = verify_is_boxed(MMod, MSt2, Reg, Label),
     {MSt4, Reg} = MMod:and_(MSt3, {free, Reg}, ?TERM_PRIMARY_CLEAR_MASK),
     MSt5 = MMod:move_array_element(MSt4, Reg, 0, Reg),
-    cond_raise_badarg_or_jump_to_fail_label(
+    MSt6 = cond_raise_badarg_or_jump_to_fail_label(
         {{free, Reg}, '&', BoxedMask, '!=', BoxedTag}, Label, MMod, MSt5
-    ).
+    ),
+    MMod:free_native_registers(MSt6, [Arg1]).
 
 verify_is_boxed(MMod, MSt0, Reg) ->
     verify_is_boxed(MMod, MSt0, Reg, 0).
@@ -4552,9 +4583,10 @@ bif_faillabel_test(0, MMod, MSt0, {free, ResultReg}, {free, Dest}) ->
     MSt2 = MMod:move_to_vm_register(MSt1, ResultReg, Dest),
     MMod:free_native_registers(MSt2, [ResultReg, Dest]).
 
+%% The registers from x16 are always roots, and are not in ctx->x
 memory_ensure_free_with_extra_root({x_reg, N} = ExtraRoot, Live, Size, MMod, MSt0) when N < Live ->
     {MSt1, MemoryEnsureFreeReg} = MMod:call_primitive(MSt0, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live, ?MEMORY_CAN_SHRINK
+        ctx, jit_state, Size, min(Live, ?MAX_REG), ?MEMORY_CAN_SHRINK
     ]),
     MSt2 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt1),
     {MSt2, ExtraRoot};
@@ -4569,7 +4601,7 @@ memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) when is_at
     MSt1 = MMod:move_to_vm_register(MSt0, ExtraRoot, ExtraRootXReg),
     MSt2 = MMod:free_native_registers(MSt1, [ExtraRoot]),
     {MSt3, MemoryEnsureFreeReg} = MMod:call_primitive(MSt2, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live + 1, ?MEMORY_CAN_SHRINK
+        ctx, jit_state, Size, min(Live, ?MAX_REG) + 1, ?MEMORY_CAN_SHRINK
     ]),
     MSt4 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt3),
     MMod:move_to_native_register(MSt4, ExtraRootXReg);
@@ -4583,7 +4615,7 @@ memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) when is_tu
         end,
     MSt1 = MMod:move_to_vm_register(MSt0, ExtraRoot, ExtraRootXReg),
     {MSt2, MemoryEnsureFreeReg} = MMod:call_primitive(MSt1, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live + 1, ?MEMORY_CAN_SHRINK
+        ctx, jit_state, Size, min(Live, ?MAX_REG) + 1, ?MEMORY_CAN_SHRINK
     ]),
     MSt3 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt2),
     MSt4 = MMod:move_to_vm_register(MSt3, ExtraRootXReg, ExtraRoot),
@@ -4732,7 +4764,7 @@ skip_compact_term(<<?COMPACT_EXTENDED_LITERAL, Rest0/binary>>) ->
     Rest1;
 skip_compact_term(<<?COMPACT_EXTENDED_TYPED_REGISTER, Rest0/binary>>) ->
     Rest1 = skip_compact_term(Rest0),
-    Rest2 = decode_literal(Rest1),
+    {_TypeIndex, Rest2} = decode_literal(Rest1),
     Rest2;
 skip_compact_term(<<_ValueH:5, ?COMPACT_LABEL:3, _Rest/binary>> = Binary) ->
     {_Value, Rest} = decode_label(Binary),
@@ -5068,17 +5100,6 @@ term_binary_heap_size({free, Reg}, MMod, MSt0) ->
                 )
         end,
     {MSt1, Reg}.
-
-term_set_map_assoc(MapPtrReg, {free, PosReg}, {free, Key}, {free, Value}, MMod, MSt0) ->
-    {MSt1, MapKeysReg} = MMod:get_array_element(MSt0, MapPtrReg, 1),
-    MSt2 = term_put_tuple_element({free, MapKeysReg}, PosReg, {free, Key}, MMod, MSt1),
-    MSt3 = MMod:move_to_array_element(MSt2, Value, MapPtrReg, PosReg, 2),
-    MMod:free_native_registers(MSt3, [PosReg, Value]).
-
-term_put_tuple_element({free, TupleReg}, PosReg, {free, Value}, MMod, MSt0) ->
-    {MSt1, TupleReg} = MMod:and_(MSt0, {free, TupleReg}, ?TERM_PRIMARY_CLEAR_MASK),
-    MSt2 = MMod:move_to_array_element(MSt1, Value, TupleReg, PosReg, 1),
-    MMod:free_native_registers(MSt2, [TupleReg, Value]).
 
 %% Total bit size = binary_size * 8 + sub-binary trailing bit count.
 %% {free, BinReg} takes a tagged boxed term and consumes it; {ptr, PtrReg}

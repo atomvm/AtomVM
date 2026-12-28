@@ -199,20 +199,20 @@ static dreg_t extended_register_ptr(Context *ctx, unsigned int index)
     return &new_ext_reg->value;
 }
 
-#endif
-
-static void destroy_extended_registers(Context *ctx, unsigned int live)
+// Registers stay allocated until the process exits: an instruction may already have a pointer to its
+// destination, that is often a register that was not live before.
+static void clear_extended_registers(Context *ctx, unsigned int live)
 {
     struct ListHead *item;
-    struct ListHead *tmp;
-    MUTABLE_LIST_FOR_EACH (item, tmp, &ctx->extended_x_regs) {
+    LIST_FOR_EACH (item, &ctx->extended_x_regs) {
         struct ExtendedRegister *ext_reg = GET_LIST_ENTRY(item, struct ExtendedRegister, head);
         if (ext_reg->index >= live) {
-            list_remove(item);
-            free(ext_reg);
+            ext_reg->value = term_nil();
         }
     }
 }
+
+#endif
 
 #define READ_ANY_XREG(out_term, reg_index)                                                         \
     {                                                                                              \
@@ -226,7 +226,7 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
 
 #define TRIM_LIVE_REGS(live_regs_no)                                                               \
     if (UNLIKELY(!list_is_empty(&ctx->extended_x_regs))) {                                         \
-        destroy_extended_registers(ctx, live_regs_no);                                             \
+        clear_extended_registers(ctx, live_regs_no);                                               \
     }                                                                                              \
     if (UNLIKELY(live_regs_no > MAX_REG)) {                                                        \
         live_regs_no = MAX_REG;                                                                    \
@@ -5064,7 +5064,14 @@ schedule_in:
 
                     int map_pos = term_find_map_pos(src, key, ctx->global);
                     if (map_pos == TERM_MAP_NOT_FOUND) {
-                        RAISE_ERROR(BADARG_ATOM);
+                        // We can gc as we are raising, but the key must remain live.
+                        if (UNLIKELY(memory_ensure_free_with_roots(ctx, TUPLE_SIZE(2), 1, &key, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
+                            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+                        }
+                        term reason = term_alloc_tuple(2, &ctx->heap);
+                        term_put_tuple_element(reason, 0, BADKEY_ATOM);
+                        term_put_tuple_element(reason, 1, key);
+                        RAISE_ERROR(reason);
                     } else if (map_pos == TERM_MAP_MEMORY_ALLOC_FAIL) {
                         RAISE_ERROR(OUT_OF_MEMORY_ATOM);
                     }

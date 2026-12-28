@@ -137,6 +137,36 @@ call_primitive_6_args_test() ->
         >>,
     ?assertStream(arm, Dump, Stream).
 
+% The register of a pointer must not be used to store the argument on the stack
+call_primitive_5_args_kept_ptr_test() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    {State1, RegA} = ?BACKEND:call_primitive(State0, ?PRIM_EXTENDED_REGISTER_PTR, [ctx, 19]),
+    {State2, _ResultReg} = ?BACKEND:call_primitive(State1, ?PRIM_TERM_COMPARE, [
+        ctx, jit_state, {ptr, RegA}, ?FALSE_ATOM, 1
+    ]),
+    Stream = ?BACKEND:stream(State2),
+    Dump = <<
+        "   0:\t6c97      \tldr\tr7, [r2, #72]\t; 0x48\n"
+        "   2:\tb405      \tpush\t{r0, r2}\n"
+        "   4:\t2113      \tmovs\tr1, #19\n"
+        "   6:\t47b8      \tblx\tr7\n"
+        "   8:\t4607      \tmov\tr7, r0\n"
+        "   a:\tbc05      \tpop\t{r0, r2}\n"
+        "   c:\t6ad6      \tldr\tr6, [r2, #44]\t; 0x2c\n"
+        "   e:\tb4c5      \tpush\t{r0, r2, r6, r7}\n"
+        "  10:\tb082      \tsub\tsp, #8\n"
+        "  12:\t2501      \tmovs\tr5, #1\n"
+        "  14:\t9500      \tstr\tr5, [sp, #0]\n"
+        "  16:\t9906      \tldr\tr1, [sp, #24]\n"
+        "  18:\t683a      \tldr\tr2, [r7, #0]\n"
+        "  1a:\t230b      \tmovs\tr3, #11\n"
+        "  1c:\t47b0      \tblx\tr6\n"
+        "  1e:\t4605      \tmov\tr5, r0\n"
+        "  20:\tb002      \tadd\tsp, #8\n"
+        "  22:\tbcc5      \tpop\t{r0, r2, r6, r7}"
+    >>,
+    ?assertStream(arm, Dump, Stream).
+
 call_primitive_extended_regs_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, RegA} = ?BACKEND:call_primitive(State0, ?PRIM_EXTENDED_REGISTER_PTR, [ctx, 19]),

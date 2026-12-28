@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.7.0-beta.1] - Unreleased
 
 ### Added
+- Added JIT support for exchanging variables after the 16th one: native code crashed
 - Added `gen:start/5,6`, used by Elixir's `GenServer`
+- Added JIT support for more tests of variables after the 16th one: modules with several of them
+  failed to load, or to be precompiled
 - Added ML-KEM-768 (FIPS 203) key encapsulation to `crypto`, requiring libsodium >= 1.0.22
+- Added JIT support for map updates with more than 16 live variables: modules with them failed to
+  load, or to be precompiled
 - Added `AVM_STATIC_LIBSODIUM` CMake option to statically link libsodium
 - Added `ATOMVM_VERSION_SUFFIX` CMake option, appended to the version, to tell apart builds of the
   same commit with a different configuration
@@ -16,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added `ap_authmode` to the network AP configuration: on the ESP32, WPA2 only, WPA2/WPA3 or WPA3
   instead of the fixed WPA/WPA2; on the Pico W, only `wpa_wpa2_psk`, as its driver cannot enforce
   WPA2 only
+- Added JIT support for binaries with segments of variable size and more than 16 live variables, or
+  fewer on armv6m: modules with them failed to load, or to be precompiled
 - Added `{mode, rs485_half_duplex}` to the ESP32 `uart` module, driving `rts` as the RS485
   transceiver's DE
 - Added Ethernet to the `network` module on ESP32 and ESP32-P4 (ESP-IDF 5.4 or newer, opt-in
@@ -43,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   across `network:start/1` and `network:stop/0`
 
 ### Changed
+- `Map#{Key := Value}` now raises `{badkey, Key}` instead of `badarg` when the key is missing
 - With BSD sockets (generic_unix, ESP32), `socket:connect/2` returns the reason a connect failed,
   as OTP does (`{error, econnrefused}`, `{error, etimedout}`, `{error, ehostunreach}`...), instead
   of `{error, closed}`. On ESP32, Wi-Fi down gives `{error, ehostunreach}`, and a refused port gives
@@ -122,6 +130,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timed out, and `proc_lib:start_link/5,start_monitor/5` hanging when the child died before
   acknowledging
 - Fixed `proc_lib:start*/5` accepting the `{monitor, _}` spawn option, which is not allowed
+- Fixed instructions that may collect garbage writing their result to freed memory when its register
+  is the 17th or a later one
+- Fixed a JIT crash when a function with more than 16 live variables matched a binary and also used
+  the whole binary, as in `<<X, Rest/binary>> = Bin`
 - Fixed a failed `proc_lib:start_monitor/3,4,5` consuming the `DOWN` message of the monitor it
   returns, which callers waiting on that monitor never received
 - Fixed stacktraces with no line information coming back raw on ESP32, where `malloc(0)`
