@@ -256,6 +256,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds non-ASCII characters
 - Fixed a memory leak in `binary_to_atom/2` and `binary_to_existing_atom/2` with `latin1`
   encoding and non-ASCII characters
+- Fixed instructions that may collect garbage writing their result to freed memory when its register
+  is the 17th or a later one
+- Fixed the JIT corrupting the heap when a binary was built or matched, or a map was updated, with
+  more than 16 live variables
+- Fixed the JIT crashing when two variables after the 16th one were exchanged
+- Fixed the JIT failing to compile functions with several tests of variables after the 16th one
+- Fixed the JIT failing to compile map updates with more than 16 live variables
+- Fixed the JIT building wrong binaries, raising `badarg` or crashing when the size or the UTF
+  character of a segment was in a variable after the 16th one
+- Fixed the JIT failing to compile binaries with segments of variable size and more than 16 live
+  variables, or fewer on armv6m
+- Fixed a JIT crash when a function with more than 16 live variables matched a binary and also used
+  the whole binary, as in `<<X, Rest/binary>> = Bin`
 
 ## [0.7.0-beta.0] - 2026-09-28
 

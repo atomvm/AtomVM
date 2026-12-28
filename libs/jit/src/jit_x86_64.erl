@@ -2034,6 +2034,21 @@ move_to_array_element(
     Regs1 = jit_regs:set_contents(Regs0, Temp, {y_reg, Y}),
     State#state{stream = Stream1, regs = Regs1};
 move_to_array_element(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} =
+        State,
+    {ptr, Source},
+    BaseReg,
+    IndexReg,
+    Offset
+) when ?IS_GPR(BaseReg) andalso ?IS_GPR(IndexReg) andalso is_integer(Offset) ->
+    Avail = jit_regs:available_regs(Regs0),
+    Temp = first_avail(Avail),
+    I1 = jit_x86_64_asm:movq({0, Source}, Temp),
+    I2 = jit_x86_64_asm:movq(Temp, {Offset * ?WORD_SIZE, BaseReg, IndexReg, 8}),
+    Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
+    Regs1 = jit_regs:invalidate_reg(Regs0, Temp),
+    State#state{stream = Stream1, regs = Regs1};
+move_to_array_element(
     #state{stream_module = StreamModule, stream = Stream0} = State,
     Source,
     BaseReg,
@@ -2057,7 +2072,25 @@ move_to_array_element(
 ->
     I1 = jit_x86_64_asm:movq(Source, {Offset * ?WORD_SIZE, BaseReg, IndexReg, 8}),
     Stream1 = StreamModule:append(Stream0, I1),
-    State#state{stream = Stream1}.
+    State#state{stream = Stream1};
+move_to_array_element(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} =
+        State,
+    Source,
+    BaseReg,
+    IndexReg,
+    Offset
+) when
+    is_integer(Source) andalso ?IS_GPR(BaseReg) andalso ?IS_GPR(IndexReg) andalso
+        is_integer(Offset)
+->
+    Avail = jit_regs:available_regs(Regs0),
+    Temp = first_avail(Avail),
+    I1 = jit_x86_64_asm:movabsq(Source, Temp),
+    I2 = jit_x86_64_asm:movq(Temp, {Offset * ?WORD_SIZE, BaseReg, IndexReg, 8}),
+    Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
+    Regs1 = jit_regs:set_contents(Regs0, Temp, {imm, Source}),
+    State#state{stream = Stream1, regs = Regs1}.
 
 -spec move_to_native_register(state(), value() | cp) -> {state(), x86_64_register()}.
 move_to_native_register(State, Reg) when ?IS_GPR(Reg) ->

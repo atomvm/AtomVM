@@ -60,7 +60,6 @@
 
 static struct Monitor *context_monitors_handle_terminate(Context *ctx);
 static void context_distribution_handle_terminate(Context *ctx);
-static void destroy_extended_registers(Context *ctx, unsigned int live);
 
 Context *context_new(GlobalContext *glb)
 {
@@ -138,6 +137,17 @@ Context *context_new(GlobalContext *glb)
     globalcontext_init_process(glb, ctx);
 
     return ctx;
+}
+
+static void destroy_extended_registers(Context *ctx)
+{
+    struct ListHead *item;
+    struct ListHead *tmp;
+    MUTABLE_LIST_FOR_EACH (item, tmp, &ctx->extended_x_regs) {
+        struct ExtendedRegister *ext_reg = GET_LIST_ENTRY(item, struct ExtendedRegister, head);
+        list_remove(item);
+        free(ext_reg);
+    }
 }
 
 void context_destroy(Context *ctx)
@@ -291,7 +301,7 @@ void context_destroy(Context *ctx)
     // Any other process released our mailbox, so we can clear it.
     mailbox_destroy(&ctx->mailbox, &ctx->heap);
 
-    destroy_extended_registers(ctx, 0);
+    destroy_extended_registers(ctx);
     free(ctx->fr);
 
     memory_destroy_heap(&ctx->heap, ctx->global);

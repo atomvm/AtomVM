@@ -20,7 +20,7 @@
 
 -module(test_bs).
 
--export([start/0, ext_id/1, join/2]).
+-export([start/0, ext_id/1, join/2, add_byte/18, add_key/18, last_two/18, tails/18]).
 
 start() ->
     test_pack_small_ints({2, 61, 20}, <<23, 180>>),
@@ -38,6 +38,7 @@ start() ->
     ok = test_create_with_invalid_int_size(),
     ok = test_create_with_int_unit(),
     ok = test_create_with_unaligned_int_size(),
+    ok = test_create_with_operands_from_x16(),
     ok = test_bitstring_compare(),
     ok = test_bitstring_bif_guards(),
     ok = test_bitstring_segments(),
@@ -54,6 +55,8 @@ start() ->
     ok = test_create_with_invalid_binary_size(),
     ok = test_create_with_binary_size_out_of_range(),
     ok = test_create_with_unsupported_binary_unit(),
+    ok = test_create_with_18_live_registers(),
+    ok = test_get_tail_with_18_live_registers(),
 
     15 = get_integer_big_unsigned(<<16#F>>, 8),
     128 = get_integer_big_unsigned(<<16#80>>, 8),
@@ -168,6 +171,45 @@ test_create_with_unaligned_int_size() ->
     false = is_binary(B),
     true = is_bitstring(B),
     ok.
+
+%% The sizes and the character are in x17
+test_create_with_operands_from_x16() ->
+    <<16:40>> = create(integer, id(40)),
+    <<16:1000>> = create(integer, id(1000)),
+    <<16.0:64/float>> = create(float, id(64)),
+    <<"abc">> = create(binary, id(3)),
+    <<"abc">> = create(binary_unit, id(24)),
+    <<16#20AC/utf8>> = create(utf8, id(16#20AC)),
+    <<16#1F600/utf16>> = create(utf16, id(16#1F600)),
+    <<16#20AC/utf32>> = create(utf32, id(16#20AC)),
+    <<1, 16:40, 16:40>> = create(two_integers, id(40)),
+    <<1, 16#20AC/utf8, 16#20AC/utf8>> = create(two_utf8, id(16#20AC)),
+    ok = expect_error(fun() -> create(integer, id(-1)) end, badarg),
+    ok = expect_error(fun() -> create(binary, id(7)) end, badarg),
+    ok = expect_error(fun() -> create(utf8, id(16#D800)) end, badarg),
+    ok.
+
+create(Kind, X) ->
+    create(Kind, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, id(16), id(<<"abcdef">>), X).
+
+create(integer, _, _, _, _, _, _, _, _, _, _, _, _, _, _, I, _, X) ->
+    <<I:X>>;
+create(float, _, _, _, _, _, _, _, _, _, _, _, _, _, _, I, _, X) ->
+    <<I:X/float>>;
+create(binary, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, Bin, X) ->
+    <<Bin:X/binary>>;
+create(binary_unit, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, Bin, X) ->
+    <<Bin:X/binary-unit:1>>;
+create(utf8, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, X) ->
+    <<X/utf8>>;
+create(utf16, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, X) ->
+    <<X/utf16>>;
+create(utf32, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, X) ->
+    <<X/utf32>>;
+create(two_integers, _, _, _, _, _, _, _, _, _, _, _, _, _, _, I, _, X) ->
+    <<1, I:X, I:X>>;
+create(two_utf8, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, X) ->
+    <<1, X/utf8, X/utf8>>.
 
 test_bitstring_compare() ->
     false = id(<<5:31>>) =:= id(<<5:24>>),
@@ -1214,6 +1256,37 @@ float_unit64(N, B) ->
         <<X:N/float-unit:64, _/binary>> -> X;
         _ -> nope
     end.
+
+%% Only 16 registers are in the array that is passed to the garbage collector
+test_create_with_18_live_registers() ->
+    Bin = id(<<"ab">>),
+    Map = id(#{k => v}),
+    {<<"ab", 1>>, #{k := v}} =
+        ?MODULE:add_byte(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, Bin, Map),
+    {<<"ab">>, #{k := 1}} =
+        ?MODULE:add_key(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, Bin, Map),
+    ok.
+
+add_byte(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Bin, Map) ->
+    ?MODULE:last_two(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, <<Bin/binary, A>>, Map).
+
+add_key(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Bin, Map) ->
+    ?MODULE:last_two(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Bin, Map#{k := A}).
+
+last_two(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, Bin, Map) ->
+    {Bin, Map}.
+
+%% The match context is in x18, and Bin is read from it after the match
+test_get_tail_with_18_live_registers() ->
+    Bin = id(<<"abc">>),
+    [<<"c">>, <<"bc">>, <<"abc">>] =
+        ?MODULE:tails(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, Bin, []),
+    ok.
+
+tails(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, <<_, Rest/binary>> = Bin, Acc) ->
+    ?MODULE:tails(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Rest, [Bin | Acc]);
+tails(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, <<>>, Acc) ->
+    Acc.
 
 id(X) -> ?MODULE:ext_id(X).
 

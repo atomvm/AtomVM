@@ -23,10 +23,34 @@
 
 -module(gc_safe_x_reg_write).
 -export([start/0]).
--export([f/0, check/2]).
+-export([f/0, check/2, id/1, args/17]).
 
 start() ->
+    ok = test_dead_register(#{b => ?MODULE:id(2)}, <<"abc">>),
     ?MODULE:check(?MODULE:f(), 0) - 21.
+
+% The last argument is in x16, that is not live before the instruction that
+% writes it.
+test_dead_register(Map, Bin) ->
+    #{a := 1, b := 2} = put_map_assoc(Map, 1),
+    #{b := 3} = put_map_exact(Map, 3),
+    <<"abc", 1>> = create_bin(Bin, 1),
+    ok.
+
+put_map_assoc(Map, Value) when is_map(Map) ->
+    ?MODULE:args(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, Map#{a => Value}).
+
+put_map_exact(Map, Value) when is_map(Map) ->
+    ?MODULE:args(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, Map#{b := Value}).
+
+create_bin(Bin, Value) ->
+    ?MODULE:args(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, <<Bin/binary, Value>>).
+
+args(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, Last) ->
+    Last.
+
+id(X) ->
+    X.
 
 f() ->
     [

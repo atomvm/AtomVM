@@ -23,6 +23,7 @@
 -record(person, {id, name, age}).
 
 -export([start/0, id/1, is_person/1, fail_with_badarg/1]).
+-export([type_of_last/23, update_last/19, last/19]).
 
 -define(ID(Arg), ?MODULE:id(Arg)).
 
@@ -46,6 +47,7 @@ start() ->
     false = erlang:is_record(?ID([]), ?ID(person)),
     ok = fail_with_badarg(fun() -> erlang:is_record(?ID(Mike), ?ID(1)) end),
     ok = fail_with_badarg(fun() -> erlang:is_record(?ID({}), ?ID(1)) end),
+    ok = test_last_arguments(Mike),
     0.
 
 id(T) ->
@@ -61,3 +63,85 @@ fail_with_badarg(Fun) ->
         error:badarg -> ok;
         C:E -> {unexpected, C, E}
     end.
+
+%% The last arguments are in x16 and the next registers
+test_last_arguments(Mike) ->
+    Types = fun(A, B, C, D, E, F, G) ->
+        ?MODULE:type_of_last(
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, A, B, C, D, E, F, G
+        )
+    end,
+    first_a = Types(a, 0, 0, 0, 0, 0, 0),
+    first_b = Types(b, 0, 0, 0, 0, 0, 0),
+    map_2 = Types(0, #{}, 0, 0, 0, 0, 0),
+    tuple_3 = Types(0, 0, {}, 0, 0, 0, 0),
+    map_4 = Types(0, 0, 0, #{}, 0, 0, 0),
+    tuple_5 = Types(0, 0, 0, 0, {}, 0, 0),
+    map_6 = Types(0, 0, 0, 0, 0, #{}, 0),
+    tuple_7 = Types(0, 0, 0, 0, 0, 0, {}),
+    none = Types(0, {}, #{}, {}, #{}, {}, #{}),
+    {Updated, Other} = ?MODULE:update_last(
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, Mike, Mike, Mike
+    ),
+    #person{id = {x, 1}, name = "Mike", age = [33]} = Updated,
+    #person{id = 1, name = "Joe", age = 32} = Other,
+    ok.
+
+type_of_last(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, A, B, C, D, E, F, G) ->
+    case A of
+        a -> first_a;
+        b -> first_b;
+        _ when is_map(B) -> map_2;
+        _ when is_tuple(C) -> tuple_3;
+        _ when is_map(D) -> map_4;
+        _ when is_tuple(E) -> tuple_5;
+        _ when is_map(F) -> map_6;
+        _ when is_tuple(G) -> tuple_7;
+        _ -> none
+    end.
+
+update_last(
+    A1,
+    A2,
+    A3,
+    A4,
+    A5,
+    A6,
+    A7,
+    A8,
+    A9,
+    A10,
+    A11,
+    A12,
+    A13,
+    A14,
+    A15,
+    A16,
+    _,
+    #person{} = X,
+    #person{} = Y
+) ->
+    ?MODULE:last(
+        A1,
+        A2,
+        A3,
+        A4,
+        A5,
+        A6,
+        A7,
+        A8,
+        A9,
+        A10,
+        A11,
+        A12,
+        A13,
+        A14,
+        A15,
+        A16,
+        a,
+        X#person{id = {x, A1}, age = [33]},
+        Y#person{name = "Joe"}
+    ).
+
+last(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, a, X, Y) ->
+    {X, Y}.
