@@ -20,7 +20,7 @@
 
 -module(test_bs).
 
--export([start/0, ext_id/1, join/2, add_byte/18, add_key/18, last_two/18]).
+-export([start/0, ext_id/1, join/2, add_byte/18, add_key/18, last_two/18, tails/18]).
 
 start() ->
     test_pack_small_ints({2, 61, 20}, <<23, 180>>),
@@ -56,6 +56,7 @@ start() ->
     ok = test_create_with_binary_size_out_of_range(),
     ok = test_create_with_unsupported_binary_unit(),
     ok = test_create_with_18_live_registers(),
+    ok = test_get_tail_with_18_live_registers(),
 
     15 = get_integer_big_unsigned(<<16#F>>, 8),
     128 = get_integer_big_unsigned(<<16#80>>, 8),
@@ -1274,6 +1275,18 @@ add_key(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Bin, Map) ->
 
 last_two(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, Bin, Map) ->
     {Bin, Map}.
+
+%% The match context is in x18, and Bin is read from it after the match
+test_get_tail_with_18_live_registers() ->
+    Bin = id(<<"abc">>),
+    [<<"c">>, <<"bc">>, <<"abc">>] =
+        ?MODULE:tails(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, Bin, []),
+    ok.
+
+tails(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, <<_, Rest/binary>> = Bin, Acc) ->
+    ?MODULE:tails(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Rest, [Bin | Acc]);
+tails(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, <<>>, Acc) ->
+    Acc.
 
 id(X) -> ?MODULE:ext_id(X).
 

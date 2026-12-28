@@ -132,6 +132,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `proc_lib:start*/5` accepting the `{monitor, _}` spawn option, which is not allowed
 - Fixed instructions that may collect garbage writing their result to freed memory when its register
   is the 17th or a later one
+- Fixed a JIT crash when a function with more than 16 live variables matched a binary and also used
+  the whole binary, as in `<<X, Rest/binary>> = Bin`
 - Fixed a failed `proc_lib:start_monitor/3,4,5` consuming the `DOWN` message of the monitor it
   returns, which callers waiting on that monitor never received
 - Fixed stacktraces with no line information coming back raw on ESP32, where `malloc(0)`
