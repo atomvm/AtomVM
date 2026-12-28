@@ -580,7 +580,7 @@ subprocess_line("BEAM", Port) ->
         exit(timeout)
     end;
 subprocess_line("ATOM", Fd) ->
-    {ok, Line} = atomvm:posix_read(Fd, 10),
+    {ok, Line} = atomvm_read(Fd),
     binary_to_list(Line).
 
 subprocess_loop("BEAM", Port) ->
@@ -589,6 +589,7 @@ subprocess_loop("BEAM", Port) ->
     Result;
 subprocess_loop("ATOM", Fd) ->
     Result = atomvm_loop_read(Fd, []),
+    ok = atomvm:posix_select_stop(Fd),
     ok = atomvm:posix_close(Fd),
     Result.
 
@@ -596,8 +597,17 @@ execute_command(Machine, Command) ->
     Obj = subprocess(Machine, Command),
     subprocess_loop(Machine, Obj).
 
+%% Reading from the pipe blocks the scheduler until the subprocess writes something. Without SMP
+%% there are no other schedulers, so nothing would answer to the node running in the subprocess.
+atomvm_read(Fd) ->
+    ok = atomvm:posix_select_read(Fd, self(), undefined),
+    receive
+        {select, Fd, undefined, ready_input} -> ok
+    end,
+    atomvm:posix_read(Fd, 10).
+
 atomvm_loop_read(Fd, Acc) ->
-    case atomvm:posix_read(Fd, 10) of
+    case atomvm_read(Fd) of
         eof ->
             lists:flatten(lists:reverse(Acc));
         {error, eintr} ->

@@ -130,7 +130,7 @@ run_serial_test(PeerType, TestName) ->
             ok
         after
             catch unregister(test_serial),
-            atomvm:posix_close(PeerFd)
+            close_pipe(PeerFd)
         end
     after
         catch net_kernel:stop(),
@@ -241,7 +241,7 @@ stop_socat(OsPid, Fd) ->
         ok -> ok;
         {error, esrch} -> ok
     end,
-    atomvm:posix_close(Fd).
+    close_pipe(Fd).
 
 start_peer(PtyPath, TestName) ->
     AvmBin = find_atomvm_binary(),
@@ -304,19 +304,13 @@ read_line(Fd) ->
     read_line(Fd, <<>>).
 
 read_line(Fd, Acc) ->
-    case atomvm:posix_read(Fd, 1) of
+    case read_pipe(Fd, 1, 5000) of
         {ok, <<$\n>>} ->
             Acc;
         {ok, Byte} ->
             read_line(Fd, <<Acc/binary, Byte/binary>>);
-        {error, eagain} ->
-            ok = atomvm:posix_select_read(Fd, self(), undefined),
-            receive
-                {select, _FdRes, undefined, ready_input} -> ok
-            after 5000 ->
-                exit(socat_read_timeout)
-            end,
-            read_line(Fd, Acc)
+        timeout ->
+            exit(socat_read_timeout)
     end.
 
 read_peer_line(Fd) ->
@@ -335,48 +329,45 @@ read_peer_line(Fd) ->
     end.
 
 read_peer_line(Fd, Acc) ->
-    case atomvm:posix_read(Fd, 1) of
+    case read_pipe(Fd, 1, 30000) of
         {ok, <<$\n>>} ->
             Acc;
         {ok, <<$\r>>} ->
             read_peer_line(Fd, Acc);
         {ok, Byte} ->
             read_peer_line(Fd, <<Acc/binary, Byte/binary>>);
-        {error, eagain} ->
-            ok = atomvm:posix_select_read(Fd, self(), undefined),
-            receive
-                {select, _FdRes, undefined, ready_input} -> ok
-            after 30000 ->
-                exit({peer_read_timeout, got_so_far, Acc})
-            end,
-            read_peer_line(Fd, Acc);
+        timeout ->
+            exit({peer_read_timeout, got_so_far, Acc});
         eof ->
             Acc
     end.
 
 drain_peer_output(Fd) ->
-    case atomvm:posix_read(Fd, 4096) of
+    case read_pipe(Fd, 4096, 2000) of
         {ok, Data} ->
             io:format("test_serial_dist_socat: peer output: ~s~n", [Data]),
             drain_peer_output(Fd);
-        {error, eagain} ->
-            ok = atomvm:posix_select_read(Fd, self(), undefined),
-            receive
-                {select, _FdRes, undefined, ready_input} ->
-                    case atomvm:posix_read(Fd, 4096) of
-                        {ok, Data} ->
-                            io:format("test_serial_dist_socat: peer output: ~s~n", [Data]);
-                        _ ->
-                            ok
-                    end
-            after 2000 ->
-                io:format("test_serial_dist_socat: no more peer output~n")
-            end;
+        timeout ->
+            io:format("test_serial_dist_socat: no more peer output~n");
         eof ->
             io:format("test_serial_dist_socat: peer EOF~n");
         {error, Reason} ->
             io:format("test_serial_dist_socat: peer read error: ~p~n", [Reason])
     end.
+
+%% Reading from the pipe blocks the scheduler until the subprocess writes something. Without SMP
+%% there are no other schedulers, so nothing would answer to the peer running in the subprocess.
+read_pipe(Fd, Count, Timeout) ->
+    ok = atomvm:posix_select_read(Fd, self(), undefined),
+    receive
+        {select, Fd, undefined, ready_input} -> atomvm:posix_read(Fd, Count)
+    after Timeout -> timeout
+    end.
+
+close_pipe(Fd) ->
+    %% This raises badarg if read_pipe has never been called on it
+    catch atomvm:posix_select_stop(Fd),
+    atomvm:posix_close(Fd).
 
 extract_pty(Line) ->
     case binary:match(Line, <<"PTY is ">>) of
