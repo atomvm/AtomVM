@@ -51,9 +51,13 @@ test_posix_kill() ->
     %% killing the shell would not reliably reach sleep, which inherits the
     %% stdout pipe and would keep read_until_eof/1 blocked.
     {ok, OsPid, Fd} = atomvm:subprocess(
-        "/bin/sh", ["sh", "-c", "exec sleep 30"], undefined, [stdout]
+        "/bin/sh", ["sh", "-c", "echo ready; exec sleep 30"], undefined, [stdout]
     ),
     true = is_integer(OsPid),
+    %% Wait for the shell before sending the signal: valgrind discards the
+    %% signals that are pending when the child calls execve, and then sleep
+    %% would not be killed.
+    {ok, <<"ready\n">>} = atomvm:posix_read(Fd, 6),
     %% SIGTERM
     ok = atomvm:posix_kill(OsPid, 15),
     eof = read_until_eof(Fd),
