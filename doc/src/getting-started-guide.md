@@ -528,6 +528,18 @@ $ atomvm -v
 0.6.0
 ```
 
+Use the `-m` option before the AVM files to limit the memory that AtomVM can allocate, for example to find out how an application behaves on a device with less memory than your computer. The size is in bytes, or in KiB or MiB when followed by `K` or `M`:
+
+```shell
+$ atomvm -m 320K /path/to/myapp.avm
+```
+
+Once the limit is reached, allocations fail as they do on a device that runs out of memory.
+
+```{note}
+The limit is an approximation of the memory available on a device. Terms take twice as much memory on a 64-bit computer as on a 32-bit microcontroller. On the other hand, the memory that libraries such as MbedTLS allocate for themselves, the stacks of the threads and the AVM files are not counted.
+```
+
 Use the `-h` option to get command line help:
 
 ```shell
@@ -535,12 +547,14 @@ $ atomvm -h
 
 Syntax:
 
-    /usr/local/lib/atomvm/AtomVM [-h] [-v] <path-to-avm-file>+
+    /usr/local/lib/atomvm/AtomVM [-h] [-v] [-m <size>] <path-to-avm-or-beam-file>+
 
 Options:
 
     -h         Print this help and exit.
     -v         Print the AtomVM version and exit.
+    -m <size>  Limit the memory AtomVM can allocate to size bytes.
+               Use the K or M suffix for KiB or MiB, e.g. 320K.
 
 Supply one or more AtomVM packbeam (.avm) files to start your application.
 

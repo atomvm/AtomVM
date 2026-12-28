@@ -39,4 +39,16 @@ then
     exit 0
 fi
 
-exec "${avm_lib}/atomvm/AtomVM" "${avm_lib}/atomvm/atomvmlib@precompiled_suffix@.avm" "$@"
+# Options have to come before the files, or some systems would not recognize them
+memory_limit=""
+if [ "${nargs}" -gt "1" -a "$1" = "-m" ]
+then
+    memory_limit="-m$2"
+    shift 2
+elif [ "${1#-m}" != "$1" ]
+then
+    memory_limit="$1"
+    shift
+fi
+
+exec "${avm_lib}/atomvm/AtomVM" ${memory_limit:+"${memory_limit}"} "${avm_lib}/atomvm/atomvmlib@precompiled_suffix@.avm" "$@"

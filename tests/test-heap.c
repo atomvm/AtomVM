@@ -19,12 +19,15 @@
  */
 
 #include <assert.h>
+#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "context.h"
 #include "defaultatoms.h"
 #include "globalcontext.h"
 #include "memory.h"
+#include "memory_limit.h"
 #include "refc_binary.h"
 #include "term.h"
 #include "utils.h"
@@ -108,6 +111,81 @@ void test_gc_ref_count(void)
     assert(list_is_empty(refc_binaries));
 }
 
+void test_memory_limit_functions(void)
+{
+    const size_t limit = 65536;
+
+    // Without a limit nothing is counted
+    void *uncounted = memory_limit_malloc(1024);
+    assert(uncounted != NULL);
+    assert(memory_limit_get_used() == 0);
+
+    memory_limit_set(limit);
+    memory_limit_free(uncounted);
+    memory_limit_free(NULL);
+    assert(memory_limit_get_used() == 0);
+
+    assert(memory_limit_malloc(limit + 1) == NULL);
+    assert(memory_limit_calloc(limit, 2) == NULL);
+    assert(memory_limit_calloc(SIZE_MAX / 2, 4) == NULL);
+    assert(memory_limit_get_used() == 0);
+
+    // The second block fits in the limit, but not in what is left of it
+    void *half = memory_limit_malloc(limit / 2);
+    assert(half != NULL);
+    size_t used = memory_limit_get_used();
+    assert(used >= limit / 2);
+    assert(memory_limit_malloc(limit / 2 + 1) == NULL);
+    assert(memory_limit_get_used() == used);
+    memory_limit_free(half);
+    assert(memory_limit_get_used() == 0);
+
+    char *str = memory_limit_strdup("AtomVM");
+    assert(str != NULL);
+    used = memory_limit_get_used();
+    assert(used >= sizeof("AtomVM"));
+    // The block is left untouched when it cannot grow
+    assert(memory_limit_realloc(str, limit * 2) == NULL);
+    assert(strcmp(str, "AtomVM") == 0);
+    assert(memory_limit_get_used() == used);
+    str = memory_limit_realloc(str, limit / 2);
+    assert(str != NULL);
+    assert(strcmp(str, "AtomVM") == 0);
+    assert(memory_limit_get_used() >= limit / 2);
+    str = memory_limit_realloc(str, 16);
+    assert(str != NULL);
+    assert(strcmp(str, "AtomVM") == 0);
+    assert(memory_limit_get_used() < limit / 2);
+    memory_limit_free(str);
+    assert(memory_limit_get_used() == 0);
+
+    memory_limit_set(0);
+}
+
+void test_memory_limit(void)
+{
+    const size_t limit = 1024 * 1024;
+    memory_limit_set(limit);
+
+    GlobalContext *glb = globalcontext_new();
+    Context *ctx = context_new(glb);
+    size_t used = memory_limit_get_used();
+    assert(used > 0);
+
+    size_t too_big = limit / sizeof(term);
+    assert(memory_ensure_free(ctx, too_big) == MEMORY_GC_ERROR_FAILED_ALLOCATION);
+    assert(memory_limit_get_used() == used);
+
+    assert(memory_ensure_free(ctx, too_big / 4) == MEMORY_GC_OK);
+    assert(memory_limit_get_used() >= limit / 4);
+
+    memory_limit_set(0);
+    assert(memory_ensure_free(ctx, too_big) == MEMORY_GC_OK);
+
+    context_destroy(ctx);
+    globalcontext_destroy(glb);
+}
+
 int main(int argc, char **argv)
 {
     UNUSED(argc);
@@ -115,6 +193,8 @@ int main(int argc, char **argv)
 
     test_memory_ensure_free();
     test_gc_ref_count();
+    test_memory_limit_functions();
+    test_memory_limit();
 
     return EXIT_SUCCESS;
 }

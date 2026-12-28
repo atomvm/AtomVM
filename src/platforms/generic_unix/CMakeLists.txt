@@ -67,6 +67,14 @@ set(
 )
 target_link_libraries(AtomVM PRIVATE libAtomVM${PLATFORM_LIB_SUFFIX})
 
+# Count the memory allocated by AtomVM, so that it can be limited with the -m option
+foreach(memory_limit_target AtomVM libAtomVM libAtomVM${PLATFORM_LIB_SUFFIX})
+    target_compile_options(
+        ${memory_limit_target}
+        PRIVATE "SHELL:-include \"${CMAKE_CURRENT_SOURCE_DIR}/lib/memory_limit_wrap.h\""
+    )
+endforeach()
+
 if(AVM_DISABLE_JIT AND NOT AVM_ENABLE_PRECOMPILED)
 set(precompiled_suffix)
 else()
