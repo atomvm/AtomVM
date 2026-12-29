@@ -227,6 +227,16 @@ jobs:
           cmake_opts_other: "-DAVM_DISABLE_JIT=OFF"
           jit_target_arch: "x86_64"
 
+        # JIT build with OTP master
+        - os: "ubuntu-24.04"
+          cc: "cc"
+          cxx: "c++"
+          cflags: ""
+          otp: "master"
+          elixir_version: "main"
+          cmake_opts_other: "-DAVM_DISABLE_JIT=OFF"
+          jit_target_arch: "x86_64"
+
         # JIT + DWARF build (x86_64)
         - os: "ubuntu-24.04"
           cc: "cc"
@@ -775,8 +785,10 @@ jobs:
     - name: "Build: create build dir"
       run: mkdir build
 
+    # The cache key does not change with OTP master
     - uses: actions/cache@v4
       id: cache
+      if: matrix.otp != 'master'
       with:
         path: 'build/tests/**/*.beam'
         key: ${{ matrix.otp || env.DEFAULT_OTP_VERSION }}-${{ hashFiles('**/build-and-test.yaml', 'tests/**/*.erl', 'tests/**/*.hrl', 'tests/**/*.ex') }}-${{ matrix.jit_target_arch || 'nojit' }}-${{ contains(matrix.cmake_opts_other, 'AVM_DISABLE_JIT_DWARF=OFF') && 'dwarf' || 'nodwarf' }}
