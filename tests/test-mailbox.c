@@ -318,6 +318,25 @@ void test_send_message_from_task_after_queued(void)
     context_destroy(ctx);
     globalcontext_destroy(glb);
 }
+
+#ifndef AVM_NO_SMP
+void test_send_message_from_task_unknown_process(void)
+{
+    GlobalContext *glb = globalcontext_new();
+    Context *ctx = context_new(glb);
+    int32_t process_id = ctx->process_id;
+    context_destroy(ctx);
+
+    globalcontext_send_message_from_task(glb, process_id, NormalMessage, term_from_int(1));
+    assert(glb->message_queue == NULL);
+
+    // This needs the write lock: it hangs if the process table has been left locked.
+    ctx = context_new(glb);
+
+    context_destroy(ctx);
+    globalcontext_destroy(glb);
+}
+#endif
 #endif
 
 int main(int argc, char **argv)
@@ -332,6 +351,9 @@ int main(int argc, char **argv)
 #ifdef AVM_TASK_DRIVER_ENABLED
     test_send_message_from_task_order();
     test_send_message_from_task_after_queued();
+#ifndef AVM_NO_SMP
+    test_send_message_from_task_unknown_process();
+#endif
 #endif
 
     return EXIT_SUCCESS;

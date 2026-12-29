@@ -258,6 +258,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   encoding and non-ASCII characters
 - Fixed ESP32 network events sometimes arriving out of order on dual-core chips: for example,
   `network:eth_status/0` could return `started` instead of `connected`
+- Fixed the VM hanging on dual-core ESP32 chips when a network or socket event was sent to a
+  process that had just exited
 
 ## [0.7.0-beta.0] - 2026-09-28
 

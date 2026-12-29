@@ -373,6 +373,8 @@ Context *globalcontext_get_process_lock(GlobalContext *glb, int32_t process_id)
 }
 
 #if !defined(AVM_NO_SMP) && defined(AVM_TASK_DRIVER_ENABLED)
+// Returns false if the lock is busy. As with globalcontext_get_process_lock, the lock is held on
+// return only if the process was found.
 static bool globalcontext_get_process_trylock(GlobalContext *glb, int32_t process_id, Context **output)
 {
     struct ListHead *item;
@@ -387,10 +389,12 @@ static bool globalcontext_get_process_trylock(GlobalContext *glb, int32_t proces
 
         if (p->process_id == process_id) {
             *output = p;
-            break;
+            return true;
         }
     }
+    synclist_unlock(&glb->processes_table);
 
+    *output = NULL;
     return true;
 }
 #endif
