@@ -273,10 +273,11 @@ static void posix_fd_stop(ErlNifEnv *caller_env, void *obj, ErlNifEvent event, i
 
 static void posix_fd_down(ErlNifEnv *caller_env, void *obj, ErlNifPid *pid, ErlNifMonitor *mon)
 {
-    UNUSED(pid);
     UNUSED(mon);
     struct PosixFd *fd_obj = (struct PosixFd *) obj;
-    if (fd_obj->selecting_process_id != INVALID_PROCESS_ID) {
+    // The callback runs without the monitors lock, so it can arrive after
+    // another process took over the select: only stop the dead owner's.
+    if (fd_obj->selecting_process_id == *pid) {
         fd_obj->selecting_process_id = INVALID_PROCESS_ID;
         enif_select(caller_env, fd_obj->fd, ERL_NIF_SELECT_STOP, fd_obj, NULL, term_nil());
     }
@@ -771,9 +772,9 @@ static term nif_atomvm_posix_select(Context *ctx, term argv[], enum ErlNifSelect
     struct PosixFd *fd_obj = (struct PosixFd *) fd_obj_ptr;
     ErlNifEnv *env = erl_nif_env_from_context(ctx);
     if (fd_obj->selecting_process_id != process_pid && fd_obj->selecting_process_id != INVALID_PROCESS_ID) {
-        if (UNLIKELY(enif_demonitor_process(env, fd_obj, &fd_obj->selecting_process_monitor) != 0)) {
-            RAISE_ERROR(BADARG_ATOM);
-        }
+        // Fails when the previous process just died and its monitor already
+        // fired: there is nothing left to remove.
+        (void) enif_demonitor_process(env, fd_obj, &fd_obj->selecting_process_monitor);
         fd_obj->selecting_process_id = INVALID_PROCESS_ID;
     }
     // Monitor first as select is less likely to fail and it's less expensive to demonitor
