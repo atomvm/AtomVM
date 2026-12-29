@@ -1907,7 +1907,7 @@ static term jit_put_map_assoc(Context *ctx, JITState *jit_state, term src, size_
     return map;
 }
 
-static int jit_module_get_fun_arity(Module *fun_module, uint32_t fun_index)
+static avm_int_t jit_module_get_fun_arity(Module *fun_module, uint32_t fun_index)
 {
     uint32_t fun_label;
     uint32_t fun_arity_and_freeze;
