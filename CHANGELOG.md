@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added the `espnow` module on ESP32 (opt-in with `CONFIG_AVM_ENABLE_ESPNOW=y`): ESP-NOW frames to
   a peer or broadcast, on the WiFi radio owned by the `network` driver, so ESP-NOW keeps working
   across `network:start/1` and `network:stop/0`
+- Added generational garbage collection, tuned per process with the `fullsweep_after` option of
+  `spawn_opt`, `process_flag/2` and `process_info/2`
 
 ### Changed
 - With BSD sockets (generic_unix, ESP32), `socket:connect/2` returns the reason a connect failed,
