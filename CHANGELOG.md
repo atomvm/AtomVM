@@ -256,6 +256,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds non-ASCII characters
 - Fixed a memory leak in `binary_to_atom/2` and `binary_to_existing_atom/2` with `latin1`
   encoding and non-ASCII characters
+- Fixed `io:format/2,3` (and io_lib): now `~s` accepts any iolist and `~ts~` any chardata without
+failing (it was failing on lists containing binaries, such as `[["a", <<"b">>]]`).
 
 ## [0.7.0-beta.0] - 2026-09-28
 
