@@ -39,7 +39,8 @@ start() ->
             ok = test_bad_pass(),
             ok = test_bad_salt(),
             ok = test_bad_iter(),
-            ok = test_bad_keylen();
+            ok = test_bad_keylen(),
+            ok = test_pbkdf2_hmac_sha3_if_available();
         false ->
             ok
     end,
@@ -113,6 +114,16 @@ test_keylen_truncation() ->
     <<Prefix:16/binary, _/binary>> = DK32,
     DK16 = Prefix,
     ok.
+
+test_pbkdf2_hmac_sha3_if_available() ->
+    %% The PSA PBKDF2 path (mbedTLS >= 4) accepts SHA3 digests; the
+    %% legacy table (mbedTLS < 4) rejects them as unknown.
+    try crypto:pbkdf2_hmac(sha3_256, <<"password">>, <<"salt">>, 1, 32) of
+        <<_:256>> -> ok;
+        _ -> error_expected_binary_size
+    catch
+        error:{badarg, _, "Unknown digest type"} -> ok
+    end.
 
 test_bad_digest() ->
     try

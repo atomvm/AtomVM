@@ -35,7 +35,7 @@ concurrency:
 jobs:
   build-and-test-on-freebsd:
     runs-on: ubuntu-24.04
-    name: Build and test AtomVM on FreeBSD
+    name: Build and test AtomVM on FreeBSD ${{ matrix.os_release }} (${{ matrix.mbedtls }})
     env:
       ATOMVM_EXAMPLE: "atomvm-example"
 
@@ -44,6 +44,12 @@ jobs:
 
       matrix:
         os_release: ["14.3", "15.0"]
+        mbedtls: ["mbedtls@3"]
+        include:
+          # MbedTLS 4 comes from the latest package repository, so use the
+          # newest FreeBSD 14 point release to keep the userland in sync.
+          - os_release: "14"
+            mbedtls: "mbedtls@4"
 
     steps:
 
@@ -60,12 +66,29 @@ jobs:
         sync: rsync
         copyback: false
 
+    - name: "Use latest pkg repo for MbedTLS 4"
+      if: matrix.mbedtls == 'mbedtls@4'
+      shell: freebsd {0}
+      run: |
+        mkdir -p /usr/local/etc/pkg/repos
+        echo 'FreeBSD: { url: "pkg+https://pkg.FreeBSD.org/${ABI}/latest" }' > /usr/local/etc/pkg/repos/FreeBSD.conf
+        pkg update -f
+
     - name: "Install deps"
+      if: matrix.mbedtls == 'mbedtls@3'
       shell: freebsd {0}
       run: |
         # rebar3 >= 3.28 uses the CA certificates of the operating system, but
         # the FreeBSD 14 base system has no bundle that OTP can find
-        pkg install -y ca_root_nss curl cmake gperf erlang elixir rebar3 mbedtls3 ninja socat
+        pkg install -y ca_root_nss curl cmake gperf erlang elixir rebar3 ninja mbedtls3 socat
+
+    - name: "Install deps (MbedTLS 4)"
+      if: matrix.mbedtls == 'mbedtls@4'
+      shell: freebsd {0}
+      run: |
+        # rebar3 >= 3.28 uses the CA certificates of the operating system, but
+        # the FreeBSD 14 base system has no bundle that OTP can find
+        pkg install -y ca_root_nss curl cmake gperf erlang elixir rebar3 ninja mbedtls4 socat
 
     - name: "Add hostname to /etc/hosts for distribution tests"
       shell: freebsd {0}
@@ -104,6 +127,15 @@ jobs:
         mkdir build
 
     - name: "Build: run cmake"
+      if: matrix.mbedtls == 'mbedtls@3'
+      shell: freebsd {0}
+      run: |
+        cd $GITHUB_WORKSPACE;
+        cd build
+        cmake .. -DAVM_WARNINGS_ARE_ERRORS=ON
+
+    - name: "Build: run cmake (MbedTLS 4)"
+      if: matrix.mbedtls == 'mbedtls@4'
       shell: freebsd {0}
       run: |
         cd $GITHUB_WORKSPACE;
