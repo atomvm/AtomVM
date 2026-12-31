@@ -13,6 +13,32 @@ AtomVM documentation is built using the following tools:
 * Rebar3, for Erlang library documentation (requires active internet connection during build to retrieve tool dependancies)
 * Graphviz, for image generation
 
+## Unified ExDoc site
+
+Run `elixir doc/gen_unified_docs.exs --strict` from the repository root to
+build the application guides and Erlang and Elixir APIs in `doc/unified`.
+The default build needs neither Doxygen nor Graphviz. It produces HTML,
+Markdown, `AtomVM.epub` and `llms.txt`.
+
+To include the C runtime, install Doxygen and Graphviz and run
+`elixir doc/gen_unified_docs.exs --strict --with-c`. This also installs
+`doxygen_ex` through Mix. Choose **C Runtime** for
+internals, contributor guides and the libAtomVM reference, or **All** to search
+both sections. The C sidebar and search index load only when needed.
+
+The full build adds `AtomVM-C-Runtime.epub` and `c-runtime-llms.txt`. The HTML site
+links across sections. Each book keeps references to the other book as text.
+
+The unified ExDoc generator uses the unmodified `dist/mermaid.tiny.js` from
+[`@mermaid-js/tiny@12.4.1`](https://cdn.jsdelivr.net/npm/@mermaid-js/tiny@12.4.1/dist/mermaid.tiny.js)
+and its MIT license in `doc/vendor`. HTML loads the local script when you expand
+the first diagram. Drag to pan, use the zoom controls or open the diagram in
+fullscreen. Markdown keeps Mermaid fences. EPUB includes static Graphviz SVGs
+for struct collaboration diagrams and omits file dependencies. No npm installation
+or CDN access is needed to render diagrams.
+
+## CMake targets
+
 Dependencies and make files are generated via the standard CMake tooling used in AtomVM builds.  However, the documentation sets are not built by default.  Instead, issue the following make targets after a CMake
 
 * `make sphinx-html` to build the Sphinx HTML documentation (includes libAtomVM 'C' and Erlang APIs)

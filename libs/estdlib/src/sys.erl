@@ -270,7 +270,6 @@ trace(Name, Flag, Timeout) ->
 %%-----------------------------------------------------------------------------
 
 %%-----------------------------------------------------------------------------
-%% @group Process Implementation Functions
 %% @param Opt debug options.
 %% @return opaque debug options to be passed to handlers.
 %% @doc Initiates debug structure with a list of options. The only supported
@@ -284,7 +283,6 @@ debug_options([trace]) ->
     [{trace, true}].
 
 %%-----------------------------------------------------------------------------
-%% @group Process Implementation Functions
 %% @param Debug debug options.
 %% @param FormFunc formatting function.
 %% @param Extra extra parameter passed to formatting function.
@@ -303,7 +301,6 @@ handle_debug([], _FormFunc, _State, _Event) ->
     [].
 
 %%-----------------------------------------------------------------------------
-%% @group Process Implementation Functions
 %% @param Opt debug options.
 %% @return opaque debug options to be passed to handlers.
 %% @doc This function is used by a process module to take care of system
