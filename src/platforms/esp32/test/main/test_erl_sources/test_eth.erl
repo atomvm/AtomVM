@@ -31,6 +31,7 @@ start() ->
     ok.
 
 test_badarg() ->
+    false = process_flag(trap_exit, true),
     lists:foreach(fun expect_badarg/1, [
         [{phy_addr, 32}],
         [{mdc, -5}],
@@ -47,14 +48,18 @@ test_badarg() ->
         [{ipv4, {{10, 0, 2, 42}, {255, 255, 255, 0}, {0, 0, 0, 1 bsl 40}}}],
         [{ipv4, {{0, 0, 0, 0}, {255, 255, 255, 0}, {0, 0, 0, 0}}}],
         [{ipv4, {{10, 0, 2, 42}, {0, 0, 0, 0}, {0, 0, 0, 0}}}]
-    ]).
+    ]),
+    true = process_flag(trap_exit, false),
+    ok.
 
+%% The driver refuses the configuration when the server is already running, so
+%% the server may be gone before start_link/1 returns: a monitor created here
+%% could report noproc, while the link is there from the start.
 expect_badarg(EthConfig) ->
-    {ok, Pid} = network:start([{eth, EthConfig}]),
-    Monitor = monitor(process, Pid),
+    {ok, Pid} = network:start_link([{eth, EthConfig}]),
     receive
-        {'DOWN', Monitor, process, Pid, {start_port_failed, badarg}} -> ok;
-        {'DOWN', Monitor, process, Pid, Other} -> error({unexpected, EthConfig, Other})
+        {'EXIT', Pid, {start_port_failed, badarg}} -> ok;
+        {'EXIT', Pid, Other} -> error({unexpected, EthConfig, Other})
     after 5000 -> error({timeout, EthConfig})
     end.
 

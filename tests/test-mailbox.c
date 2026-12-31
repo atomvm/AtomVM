@@ -284,6 +284,59 @@ void test_send_message_from_task_order(void)
     context_destroy(ctx);
     globalcontext_destroy(glb);
 }
+
+void test_send_message_from_task_after_queued(void)
+{
+    GlobalContext *glb = globalcontext_new();
+    Context *ctx = context_new(glb);
+    term t;
+
+    // The first message finds the lock busy and it is queued. The other ones find it free: they
+    // must not be enqueued directly, or they would overtake it.
+    SMP_SPINLOCK_LOCK(&glb->processes_spinlock);
+    globalcontext_send_message_from_task(glb, ctx->process_id, NormalMessage, term_from_int(1));
+    SMP_SPINLOCK_UNLOCK(&glb->processes_spinlock);
+    globalcontext_send_message_from_task(glb, ctx->process_id, NormalMessage, term_from_int(2));
+    globalcontext_send_message_from_task(glb, ctx->process_id, NormalMessage, term_from_int(3));
+    globalcontext_process_task_driver_queues(glb);
+
+    globalcontext_send_message_from_task(glb, ctx->process_id, NormalMessage, term_from_int(4));
+#ifndef AVM_NO_SMP
+    // The queue has been processed: messages are enqueued directly again.
+    assert(glb->message_queue == NULL);
+#endif
+    globalcontext_process_task_driver_queues(glb);
+
+    assert(mailbox_process_outer_list_native(&ctx->mailbox) == NULL);
+    for (int i = 1; i <= 4; i++) {
+        assert(mailbox_peek(ctx, &t));
+        assert(i == term_to_int(t));
+        mailbox_remove_message(&ctx->mailbox, &ctx->heap);
+    }
+    assert(mailbox_len(&ctx->mailbox) == 0);
+
+    context_destroy(ctx);
+    globalcontext_destroy(glb);
+}
+
+#ifndef AVM_NO_SMP
+void test_send_message_from_task_unknown_process(void)
+{
+    GlobalContext *glb = globalcontext_new();
+    Context *ctx = context_new(glb);
+    int32_t process_id = ctx->process_id;
+    context_destroy(ctx);
+
+    globalcontext_send_message_from_task(glb, process_id, NormalMessage, term_from_int(1));
+    assert(glb->message_queue == NULL);
+
+    // This needs the write lock: it hangs if the process table has been left locked.
+    ctx = context_new(glb);
+
+    context_destroy(ctx);
+    globalcontext_destroy(glb);
+}
+#endif
 #endif
 
 int main(int argc, char **argv)
@@ -297,6 +350,10 @@ int main(int argc, char **argv)
     test_mailbox_requeue_outer_signals_after_send();
 #ifdef AVM_TASK_DRIVER_ENABLED
     test_send_message_from_task_order();
+    test_send_message_from_task_after_queued();
+#ifndef AVM_NO_SMP
+    test_send_message_from_task_unknown_process();
+#endif
 #endif
 
     return EXIT_SUCCESS;

@@ -311,7 +311,8 @@ enum SendMessageResult globalcontext_post_message(GlobalContext *glb, int32_t pr
  * context switch.
  *
  * @details Safely send a message to the process, doing nothing if the process
- * cannot be found.
+ * cannot be found. Messages that a task sends to the same process are received
+ * in the order they were sent.
  *
  * @param glb the global context (that owns the process table).
  * @param process_id the target process id.

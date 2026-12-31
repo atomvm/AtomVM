@@ -373,6 +373,8 @@ Context *globalcontext_get_process_lock(GlobalContext *glb, int32_t process_id)
 }
 
 #if !defined(AVM_NO_SMP) && defined(AVM_TASK_DRIVER_ENABLED)
+// Returns false if the lock is busy. As with globalcontext_get_process_lock, the lock is held on
+// return only if the process was found.
 static bool globalcontext_get_process_trylock(GlobalContext *glb, int32_t process_id, Context **output)
 {
     struct ListHead *item;
@@ -387,10 +389,12 @@ static bool globalcontext_get_process_trylock(GlobalContext *glb, int32_t proces
 
         if (p->process_id == process_id) {
             *output = p;
-            break;
+            return true;
         }
     }
+    synclist_unlock(&glb->processes_table);
 
+    *output = NULL;
     return true;
 }
 #endif
@@ -464,8 +468,10 @@ static inline enum SendMessageResult globalcontext_send_message_from_task_common
             if (message == NULL) {
                 message = mailbox_message_create_from_term(type, t);
             }
+            // If the queue is not empty this message must go there too, or it could overtake an
+            // older one that the same task sent.
             // Ensure we can acquire the spinlock
-            if (smp_spinlock_trylock(&glb->processes_spinlock)) {
+            if (glb->message_queue == NULL && smp_spinlock_trylock(&glb->processes_spinlock)) {
                 // We can send the message.
                 mailbox_enqueue_message(p, message);
                 scheduler_signal_message_from_task(p);
@@ -520,8 +526,11 @@ void globalcontext_send_message_from_task(GlobalContext *glb, int32_t process_id
 static inline void globalcontext_process_message_queue(GlobalContext *glb)
 {
     struct MessageQueueItem *current = glb->message_queue;
-    // Empty outer list using CAS
     if (current) {
+        // A task that holds the read lock sends directly if it finds the queue empty. Take the
+        // write lock, so that it cannot find it empty until these messages are in the mailboxes.
+        (void) synclist_wrlock(&glb->processes_table);
+        // Empty outer list using CAS
         while (!ATOMIC_COMPARE_EXCHANGE_WEAK_PTR(&glb->message_queue, &current, NULL)) {
         };
         // Tasks push onto the head of the queue: reverse it, so that the messages
@@ -534,7 +543,6 @@ static inline void globalcontext_process_message_queue(GlobalContext *glb)
             current = next;
         }
         current = reversed;
-        (void) synclist_rdlock(&glb->processes_table);
         while (current) {
             Context *context = globalcontext_get_process_nolock(glb, current->process_id);
             if (context) {
