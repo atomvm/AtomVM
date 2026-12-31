@@ -436,6 +436,7 @@ struct Test tests[] = {
     TEST_CASE(test_bs_int_any_flags),
     TEST_CASE(test_bs_int_unaligned),
     TEST_CASE_ATOMVM_ONLY(test_bs_size_limits, 0),
+    TEST_CASE(test_bs_match_literal),
     TEST_CASE(test_bs_unaligned_segments),
     TEST_CASE(test_bs_bigint_unaligned),
     TEST_CASE(test_bs_start_match_live),

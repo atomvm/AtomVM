@@ -24,6 +24,7 @@ include(BuildErlang)
 
 set(ERLANG_MODULES
     tests
+    jit_stream_inplace_mock
     jit_tests
     jit_tests_common
     jit_regs_tests

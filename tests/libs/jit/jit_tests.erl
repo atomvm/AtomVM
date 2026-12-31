@@ -25,6 +25,12 @@
 -endif.
 
 -include("jit/include/jit.hrl").
+-include("jit/src/term.hrl").
+-include("jit/src/default_atoms.hrl").
+-include("jit/src/primitives.hrl").
+
+%% Called with the name of the module, for the compiler not to know the result
+-export([opaque/1]).
 
 -define(CODE_CHUNK_0,
     <<0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 177, 0, 0, 0, 7, 0, 0, 0, 3, 1, 16, 153, 16, 2, 18, 34, 0,
@@ -184,7 +190,11 @@ check_lines_table(<<LinesCount:16, _Lines:(LinesCount * 6)/binary>>) -> ok.
 
 backend_to_arch(jit_x86_64) -> ?JIT_ARCH_X86_64;
 backend_to_arch(jit_aarch64) -> ?JIT_ARCH_AARCH64;
-backend_to_arch(jit_armv6m) -> ?JIT_ARCH_ARMV6M.
+backend_to_arch(jit_armv6m) -> ?JIT_ARCH_ARMV6M;
+backend_to_arch(jit_riscv32) -> ?JIT_ARCH_RISCV32;
+backend_to_arch(jit_riscv64) -> ?JIT_ARCH_RISCV64;
+backend_to_arch(jit_arm32) -> ?JIT_ARCH_ARM32;
+backend_to_arch(jit_xtensa) -> ?JIT_ARCH_XTENSA.
 
 compile_stream_for_backend(Backend, CodeChunk, AtomChunk, TypeChunk) ->
     compile_stream_for_backend(Backend, CodeChunk, AtomChunk, TypeChunk, fun(_) ->
@@ -589,6 +599,202 @@ byte_size_inline_binary_x86_64_test() ->
         16#65, 16#35, 16#10, 16#66>>
 ).
 
+%% Code that is compiled at run time, with a stream that changes in place, has to be
+%% the same as the one that is compiled before. Decoding an extended register, like
+%% x17 here, emits code: the compiler must not do it for the instructions that it
+%% looks at but does not fuse.
+extended_register_not_fused_in_place_test_() ->
+    IsTuple = <<57, 16#15, 16#53>>,
+    IsTupleX17 = <<57, 16#15, 16#0B, 17>>,
+    TestArity = <<58, 16#15, 16#53, 16#20>>,
+    TestArityX17 = <<58, 16#15, 16#0B, 17, 16#20>>,
+    GetElementX17 = <<66, 16#0B, 17, 16#10, 16#03>>,
+    GetElementX17X17 = <<66, 16#0B, 17, 16#10, 16#0B, 17>>,
+    GetElementX3X17 = <<66, 16#33, 16#10, 16#0B, 17>>,
+    Bodies = [
+        <<IsTuple/binary, TestArityX17/binary>>,
+        <<IsTuple/binary, TestArity/binary, GetElementX17/binary>>,
+        <<IsTuple/binary, TestArity/binary, GetElementX3X17/binary>>,
+        % Here x17 is not the same tuple after the first get_tuple_element
+        <<IsTupleX17/binary, TestArityX17/binary, GetElementX17X17/binary, GetElementX17/binary>>
+    ],
+    [
+        {atom_to_list(Backend), fun() ->
+            % label 1, the instructions, return, int_call_end
+            Opcodes = <<1, 16#10, Body/binary, 19, 3>>,
+            CodeChunk = <<16:32, 0:32, 182:32, 2:32, 1:32, Opcodes/binary>>,
+            Code = compile_with_stream(jit_stream_binary, Backend, CodeChunk),
+            Stream = compile_with_stream(jit_stream_inplace_mock, Backend, CodeChunk),
+            ?assertEqual(Code, jit_stream_inplace_mock:to_binary(Stream))
+        end}
+     || Backend <- in_place_backends(),
+        Body <- Bodies
+    ].
+
+%% The address of an extended register is in a native register until the element of
+%% the tuple is written there: these are too many for all to be computed first.
+many_extended_registers_test_() ->
+    IsTuple = <<57, 16#15, 16#53>>,
+    TestArity = <<58, 16#15, 16#53, 16#D0>>,
+    TestArityOtherLabel = <<58, 16#25, 16#53, 16#D0>>,
+    GetElements = <<
+        <<66, 16#53, (Element bsl 4), 16#0B, (15 + Element)>>
+     || Element <- lists:seq(1, 12)
+    >>,
+    [
+        {atom_to_list(Backend), fun() ->
+            % label 1, label 2, the instructions, return, int_call_end
+            Opcodes =
+                <<1, 16#10, 1, 16#20, IsTuple/binary, Test/binary, GetElements/binary, 19, 3>>,
+            CodeChunk = <<16:32, 0:32, 182:32, 3:32, 1:32, Opcodes/binary>>,
+            Code = compile_with_stream(jit_stream_binary, Backend, CodeChunk),
+            Stream = compile_with_stream(jit_stream_inplace_mock, Backend, CodeChunk),
+            ?assertEqual(Code, jit_stream_inplace_mock:to_binary(Stream))
+        end}
+     || Backend <- in_place_backends(),
+        Test <- [TestArity, TestArityOtherLabel]
+    ].
+
+%% The record is known not to have the field that is read to x17
+unknown_record_field_in_place_test_() ->
+    IsRecord = <<187, 16#15, 16#03, 16#12, 16#22>>,
+    GetField = <<191, 16#05, 16#03, 16#22, 16#42, 16#0B, 17>>,
+    % label 1, the instructions, return, int_call_end
+    Opcodes = <<1, 16#10, IsRecord/binary, GetField/binary, 19, 3>>,
+    CodeChunk = <<16:32, 0:32, 191:32, 2:32, 1:32, Opcodes/binary>>,
+    AtomResolver = fun(Index) -> element(Index, {test, pair, a, unknown}) end,
+    RecordResolver = fun(pair) -> #{fields => [a], is_exported => false} end,
+    [
+        {atom_to_list(Backend), fun() ->
+            [Code, Stream] = [
+                compile_with_stream(
+                    StreamModule, Backend, CodeChunk, AtomResolver, RecordResolver
+                )
+             || StreamModule <- [jit_stream_binary, jit_stream_inplace_mock]
+            ],
+            ?assertEqual(Code, jit_stream_inplace_mock:to_binary(Stream))
+        end}
+     || Backend <- in_place_backends()
+    ].
+
+compile_with_stream(StreamModule, Backend, CodeChunk) ->
+    Undefined = fun(_) -> undefined end,
+    compile_with_stream(StreamModule, Backend, CodeChunk, Undefined, Undefined).
+
+compile_with_stream(StreamModule, Backend, CodeChunk, AtomResolver, RecordResolver) ->
+    {ProxyModule, Stream0} = new_stream(StreamModule, Backend),
+    State0 = Backend:new(?JIT_VARIANT_PIC, ProxyModule, Stream0),
+    {_LabelsCount, State1} = jit:compile(
+        CodeChunk,
+        AtomResolver,
+        fun(_) -> undefined end,
+        fun(_) -> any end,
+        fun(_) -> undefined end,
+        fun(_) -> false end,
+        RecordResolver,
+        Backend,
+        State0
+    ),
+    proxied_stream(Backend:stream(State1)).
+
+-ifdef(JIT_DWARF).
+%% The wasm32 backend has no debug information
+in_place_backends() ->
+    [jit_aarch64, jit_arm32, jit_armv6m, jit_riscv32, jit_riscv64, jit_x86_64, jit_xtensa].
+
+new_stream(StreamModule, Backend) ->
+    {jit_dwarf, jit_dwarf:new(Backend, test_module, StreamModule, 0)}.
+
+proxied_stream(Stream) -> jit_dwarf:stream(Stream).
+-else.
+in_place_backends() ->
+    [
+        jit_aarch64,
+        jit_arm32,
+        jit_armv6m,
+        jit_riscv32,
+        jit_riscv64,
+        jit_wasm32,
+        jit_x86_64,
+        jit_xtensa
+    ].
+
+new_stream(StreamModule, _Backend) ->
+    {StreamModule, StreamModule:new(0)}.
+
+proxied_stream(Stream) -> Stream.
+-endif.
+
+%% The same with code that runs. This module is compiled at run time when AtomVM
+%% runs these tests with just in time compilation. T5, that is in x5, is already in
+%% a native register for the second test, and T17, that is in x17, is read after it.
+extended_register_not_fused_run_test_() ->
+    A = ?MODULE:opaque({a, 5}),
+    B = ?MODULE:opaque({b, 42}),
+    C = ?MODULE:opaque({c, 42, extra}),
+    [
+        ?_assertEqual(
+            42, element_of_x17(0, 1, 2, 3, 4, A, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, B)
+        ),
+        ?_assertEqual(
+            42, arity_of_x17(0, 1, 2, 3, 4, A, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, B)
+        ),
+        ?_assertEqual(
+            {other, C}, arity_of_x17(0, 1, 2, 3, 4, A, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, C)
+        )
+    ].
+
+opaque(X) -> X.
+
+%% Each element goes to the x register of its number, as the tuple stays in x0
+many_extended_registers_run_test() ->
+    Tuple = list_to_tuple(lists:seq(1, 35)),
+    ?assertEqual(Tuple, elements_to_x35(?MODULE:opaque(Tuple))).
+
+%% erlfmt-ignore
+elements_to_x35({
+    X1, X2, X3, X4, X5, X6, X7,
+    X8, X9, X10, X11, X12, X13, X14,
+    X15, X16, X17, X18, X19, X20, X21,
+    X22, X23, X24, X25, X26, X27, X28,
+    X29, X30, X31, X32, X33, X34, X35
+} = Tuple) ->
+    all_x35(
+        Tuple,
+        X1, X2, X3, X4, X5, X6, X7,
+        X8, X9, X10, X11, X12, X13, X14,
+        X15, X16, X17, X18, X19, X20, X21,
+        X22, X23, X24, X25, X26, X27, X28,
+        X29, X30, X31, X32, X33, X34, X35
+    ).
+
+%% erlfmt-ignore
+all_x35(
+    Tuple,
+    1, 2, 3, 4, 5, 6, 7,
+    8, 9, 10, 11, 12, 13, 14,
+    15, 16, 17, 18, 19, 20, 21,
+    22, 23, 24, 25, 26, 27, 28,
+    29, 30, 31, 32, 33, 34, 35
+) ->
+    Tuple.
+
+%% is_tuple and test_arity of x5, then get_tuple_element from x17
+element_of_x17(_, _, _, _, _, T5, _, _, _, _, _, _, _, _, _, _, _, {_, Y}) when T5 =/= 0 ->
+    case T5 of
+        {_, _} -> Y;
+        _ -> {other, T5}
+    end.
+
+%% is_tuple of x5, then test_arity of x17
+arity_of_x17(_, _, _, _, _, T5, _, _, _, _, _, _, _, _, _, _, _, T17) when
+    is_tuple(T17), T5 =/= 0, is_tuple(T5)
+->
+    case T17 of
+        {_, Y} -> Y;
+        _ -> {other, T17}
+    end.
+
 fuse_tuple_single_get_x86_64_test() ->
     CompiledCode = compile_stream_for_backend(
         jit_x86_64, ?FUSE_CODE_1, ?FUSE_ATU8_1, <<>>
@@ -752,3 +958,111 @@ put_record_live_x86_64_test() ->
     % mov ecx, Live
     ?assertMatch({_, _}, binary:match(Code, <<16#B9, 16:32/little>>)),
     ?assertEqual(nomatch, binary:match(Code, <<16#B9, 40:32/little>>)).
+
+%% The bits of a binary that are compared with a literal are read as an integer
+%% that, on 32 bits, is boxed from 2^27 on. The value of a boxed integer is read from
+%% memory, once it is known that the integer is boxed.
+bs_match_boxed_literal_arm32_test() ->
+    ?assertNot(checks_boxed_arm32(16#7FFFFFF)),
+    ?assert(checks_boxed_arm32(16#8000000)),
+    ?assert(checks_boxed_arm32(16#7FFFFFFF)).
+
+%% mov Mask, #3
+%% and Tag, Tag, Mask
+%% cmp Tag, #2
+checks_boxed_arm32(Literal) ->
+    Code = compile_bs_match_literals(jit_arm32, [{31, Literal}]),
+    Registers = [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, lr],
+    Checks = [
+        <<
+            (jit_arm32_asm:mov(al, Mask, 3))/binary,
+            (jit_arm32_asm:and_(al, Tag, Tag, Mask))/binary,
+            (jit_arm32_asm:cmp(al, Tag, 2))/binary
+        >>
+     || Mask <- Registers, Tag <- Registers, Mask =/= Tag
+    ],
+    binary:match(Code, Checks) =/= nomatch.
+
+%% The OTP compiler splits literals in groups of 31 bits at most: a larger one is
+%% also matched as several groups, so it needs the code of all of them.
+bs_match_large_literal_test_() ->
+    [
+        {atom_to_list(Backend), fun() ->
+            Size = fun(Literals) -> byte_size(compile_bs_match_literals(Backend, Literals)) end,
+            High = 16#7FFFFFF0,
+            Low = 16#7FFFFFF1,
+            OneGroup = Size([{31, High}]),
+            SecondGroup = Size([{31, High}, {31, Low}]) - OneGroup,
+            ?assert(Size([{62, (High bsl 31) bor Low}]) - OneGroup > SecondGroup div 2)
+        end}
+     || Backend <- [
+            jit_aarch64, jit_arm32, jit_armv6m, jit_riscv32, jit_riscv64, jit_x86_64, jit_xtensa
+        ]
+    ].
+
+%% Groups are compared in order, and the last one has the last bits
+bs_match_64_bits_literal_test() ->
+    Literal = 16#7123456789ABCDEF,
+    <<High:31, Low:31, _:2>> = <<Literal:64>>,
+    Code = compile_bs_match_literals(jit_x86_64, [{64, Literal}]),
+    LastBitFlipped = compile_bs_match_literals(jit_x86_64, [{64, Literal bxor 1}]),
+    {HighPos, 4} = binary:match(Code, <<High:32/little>>),
+    {LowPos, 4} = binary:match(Code, <<Low:32/little>>),
+    ?assert(HighPos < LowPos),
+    ?assertEqual(byte_size(Code), byte_size(LastBitFlipped)),
+    LastPos = binary:longest_common_prefix([Code, LastBitFlipped]),
+    ?assert(LowPos + 4 =< LastPos),
+    ?assertEqual({3, 2}, {binary:at(Code, LastPos), binary:at(LastBitFlipped, LastPos)}).
+
+bs_match_too_large_literal_test() ->
+    % mov ecx, badarg; jmp rax
+    Badarg = <<16#B9, ?BADARG_ATOM:32/little, 16#FF, 16#E0>>,
+    % mov r11, [rdx + primitive]
+    Extract = <<16#4C, 16#8B, 16#9A, (?PRIM_BITSTRING_EXTRACT_INTEGER * 8):32/little>>,
+    Valid = compile_bs_match_literals(jit_x86_64, [{64, 0}]),
+    TooLarge = compile_bs_match_literals(jit_x86_64, [{65, 0}]),
+    ?assertMatch({_, _}, binary:match(Valid, Extract)),
+    ?assertEqual(nomatch, binary:match(Valid, Badarg)),
+    ?assertEqual(nomatch, binary:match(TooLarge, Extract)),
+    ?assertMatch({_, _}, binary:match(TooLarge, Badarg)).
+
+-ifndef(JIT_DWARF).
+%% The number of locals does not depend on that of the literals
+bs_match_boxed_literal_wasm32_test() ->
+    Locals = fun(N) ->
+        % bs_match x0, {'=:=', nil, 31, 2^27}
+        Match = <<182, 16#15, 3, 16#17, 16#40, 16#32, 2, 8, 31, 16#58, 16#8000000:32>>,
+        Opcodes = <<1, 16, (binary:copy(Match, N))/binary, 19, 3>>,
+        CodeChunk = <<16:32, 0:32, 182:32, 2:32, 1:32, Opcodes/binary>>,
+        State0 = jit_wasm32:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+        {_LabelsCount, State1} = jit:compile(
+            CodeChunk,
+            fun(3) -> '=:=' end,
+            fun(_) -> undefined end,
+            fun(_) -> any end,
+            fun(_) -> undefined end,
+            fun(_) -> false end,
+            fun(_) -> undefined end,
+            jit_wasm32,
+            State0
+        ),
+        length(jit_wasm32:available_regs(State1))
+    end,
+    ?assertEqual(Locals(1), Locals(12)).
+-endif.
+
+%% {bs_match,{f,1},{x,0},{commands,[{'=:=',nil,Size,Literal}, ...]}}
+compile_bs_match_literals(Backend, Literals) ->
+    AtomChunk = <<-3:32/signed, 16#40, "test", 16#10, "f", 16#30, "=:=">>,
+    Commands = <<
+        case Size of
+            31 -> <<16#32, 16#02, 16#08, Size, 16#58, Literal:32>>;
+            _ -> <<16#32, 16#02, 16#08, Size, 16#D8, Literal:64>>
+        end
+     || {Size, Literal} <- Literals
+    >>,
+    % label 1, bs_match, return, int_call_end
+    Opcodes =
+        <<1, 16#10, 182, 16#15, 16#03, 16#17, (length(Literals) bsl 6), Commands/binary, 19, 3>>,
+    CodeChunk = <<16:32, 0:32, 182:32, 2:32, 1:32, Opcodes/binary>>,
+    compile_stream_for_backend(Backend, CodeChunk, AtomChunk, <<>>).

@@ -884,7 +884,7 @@ first_pass(<<?OP_IS_TUPLE, Rest0/binary>>, MMod, MSt0, State0) ->
     {Label, Rest1} = decode_label(Rest0),
     {MSt1, Arg1, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
     ?TRACE("OP_IS_TUPLE ~p, ~p\n", [Label, Arg1]),
-    case try_fuse_tuple_ops(Rest2, Arg1, Label, MMod, MSt1, State0) of
+    case try_fuse_tuple_ops(Rest2, Arg1, Label, MMod, MSt1) of
         {fused, MStFused, RestFused} ->
             first_pass(RestFused, MMod, MStFused, State0);
         not_fused ->
@@ -3495,29 +3495,54 @@ first_pass_bs_match_equal_colon_equal(
     {Size, Rest2} = decode_literal(Rest1),
     {PatternValue, Rest3} = decode_literal(Rest2),
     ?TRACE("{'=:=',[],~p,~p},", [Size, PatternValue]),
+    MSt1 = match_literal_bits(Size, PatternValue, Fail, BSBinaryReg, BSOffsetReg, MMod, MSt0),
+    {J0 - 3, Rest3, MatchState, BSOffsetReg, MSt1}.
+
+%% Match the next Size bits with an unsigned integer, and move the offset past them.
+%%
+%% The OTP compiler splits literals in groups of at most ?LITERAL_BITS bits
+%% (bs_eq_fixup_split in beam_ssa_codegen), so that each fits in a word of a 32-bit
+%% system. Do the same if a group is larger: the integer that the primitive returns
+%% is then never boxed on a 64-bit system, and has a single word on a 32-bit one.
+-define(LITERAL_BITS, 31).
+
+%% Same limit as the interpreter
+match_literal_bits(Size, _Value, _Fail, _BSBinaryReg, _BSOffsetReg, MMod, MSt0) when Size > 64 ->
+    MMod:call_primitive_last(MSt0, ?PRIM_RAISE_ERROR, [ctx, jit_state, offset, ?BADARG_ATOM]);
+match_literal_bits(Size, Value, Fail, BSBinaryReg, BSOffsetReg, MMod, MSt0) when
+    Size > ?LITERAL_BITS
+->
+    TailSize = Size - ?LITERAL_BITS,
+    MSt1 = match_literal_bits(
+        ?LITERAL_BITS, Value bsr TailSize, Fail, BSBinaryReg, BSOffsetReg, MMod, MSt0
+    ),
+    TailValue = Value band ((1 bsl TailSize) - 1),
+    match_literal_bits(TailSize, TailValue, Fail, BSBinaryReg, BSOffsetReg, MMod, MSt1);
+match_literal_bits(Size, Value, Fail, BSBinaryReg, BSOffsetReg, MMod, MSt0) ->
     {MSt1, Result} = MMod:call_primitive(MSt0, ?PRIM_BITSTRING_EXTRACT_INTEGER, [
         ctx, jit_state, BSBinaryReg, BSOffsetReg, Size, 0
     ]),
     MSt2 = handle_error_if({Result, '==', 0}, MMod, MSt1),
     MSt3 = cond_jump_to_label({Result, '==', ?FALSE_ATOM}, Fail, MMod, MSt2),
-    MSt6 =
+    MSt4 =
         case MMod:word_size() of
-            4 when PatternValue bsr 28 > 0 ->
-                % PatternValue doesn't match on immediate integer, so unbox Result for comparison
-                MMod:if_block(
-                    MSt3, {Result, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_BOXED}, fun(BSt0) ->
-                        MMod:jump_to_label(BSt0, Fail)
-                    end
+            4 when Value > (?INT32_MAX bsr 4) ->
+                %% The value is that of a boxed integer: any other one is boxed or not
+                MSt3a = cond_jump_to_label(
+                    {Result, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_BOXED}, Fail, MMod, MSt3
                 ),
-                {MSt4, Result} = MMod:and_(MSt3, {free, Result}, ?TERM_PRIMARY_CLEAR_MASK),
-                {MSt5, IntValue} = MMod:get_array_element(MSt4, {free, Result}, 1),
-                cond_jump_to_label({{free, IntValue}, '!=', PatternValue}, Fail, MMod, MSt5);
+                {MSt3b, Result} = MMod:and_(MSt3a, {free, Result}, ?TERM_PRIMARY_CLEAR_MASK),
+                MSt3c = MMod:move_array_element(MSt3b, Result, 1, Result),
+                cond_jump_to_label({{free, Result}, '!=', Value}, Fail, MMod, MSt3c);
+            4 when (1 bsl Size) - 1 > (?INT32_MAX bsr 4) ->
+                %% The result can be boxed: compare the terms, not to take the address
+                %% for a value
+                cond_jump_to_label({{free, Result}, '!=', term_from_int(Value)}, Fail, MMod, MSt3);
             _ ->
-                {MSt4, ResultInt} = MMod:shift_right(MSt3, {free, Result}, 4),
-                cond_jump_to_label({{free, ResultInt}, '!=', PatternValue}, Fail, MMod, MSt4)
+                {MSt3a, ResultInt} = MMod:shift_right(MSt3, {free, Result}, 4),
+                cond_jump_to_label({{free, ResultInt}, '!=', Value}, Fail, MMod, MSt3a)
         end,
-    MSt7 = MMod:add(MSt6, BSOffsetReg, Size),
-    {J0 - 3, Rest3, MatchState, BSOffsetReg, MSt7}.
+    MMod:add(MSt4, BSOffsetReg, Size).
 
 first_pass_bs_match_skip(MatchState, BSOffsetReg, J0, Rest0, MMod, MSt0) ->
     {Stride, Rest1} = decode_literal(Rest0),
@@ -4516,52 +4541,102 @@ verify_is_boxed(MMod, MSt0, Reg, FailLabel) ->
         {Reg, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_BOXED}, FailLabel, MMod, MSt0
     ).
 
+%% Extended registers that the get_tuple_element instructions fused with is_tuple
+%% can write to: the address of each is in a native register until its element is
+%% written, and armv6m runs out of registers with 4.
+-define(MAX_FUSED_EXTENDED_DESTS, 2).
+
 %% Fuse is_tuple + test_arity + get_tuple_element(s) on the same register.
 %% Avoids redundant register loads, tag stripping, and header loading.
-try_fuse_tuple_ops(<<?OP_TEST_ARITY, Rest0/binary>>, Arg1, IsTupleLabel, MMod, MSt0, State0) ->
+%%
+%% The next instructions are only decoded once it is known that they are fused:
+%% decoding an extended register emits code. Nothing removes this code from a
+%% stream that changes in place, like those of code that is compiled at run time,
+%% and the state from before does not know which registers it writes to.
+try_fuse_tuple_ops(<<?OP_TEST_ARITY, Rest0/binary>>, Arg1, IsTupleLabel, MMod, MSt0) ->
     {TestArityLabel, Rest1} = decode_label(Rest0),
-    {MSt1, TestArityArg, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
-    {Arity, Rest3} = decode_literal(Rest2),
-    case TestArityArg =:= Arg1 of
-        true ->
+    case peek_vm_reg(Rest1) of
+        {Arg1, Rest2} ->
+            {Arity, Rest3} = decode_literal(Rest2),
             ?TRACE("FUSE: is_tuple + test_arity ~p, ~p\n", [TestArityLabel, Arity]),
-            {GetElements, Rest4, MSt2} =
-                collect_get_tuple_elements(Rest3, Arg1, MMod, MSt1, State0),
+            {GetElements, Rest4, MSt1} = collect_get_tuple_elements(Rest3, Arg1, MMod, MSt0),
             MStFused = emit_fused_tuple_ops(
-                IsTupleLabel, TestArityLabel, Arg1, Arity, GetElements, MMod, MSt2
+                IsTupleLabel, TestArityLabel, Arg1, Arity, GetElements, MMod, MSt1
             ),
             {fused, MStFused, Rest4};
-        false ->
+        _ ->
             not_fused
     end;
-try_fuse_tuple_ops(_Rest, _Arg1, _IsTupleLabel, _MMod, _MSt, _State) ->
+try_fuse_tuple_ops(_Rest, _Arg1, _IsTupleLabel, _MMod, _MSt) ->
     not_fused.
 
+collect_get_tuple_elements(Rest, SrcArg, MMod, MSt) ->
+    collect_get_tuple_elements(Rest, SrcArg, ?MAX_FUSED_EXTENDED_DESTS, MMod, MSt).
+
 collect_get_tuple_elements(
-    <<?OP_GET_TUPLE_ELEMENT, Rest0/binary>> = FullBin, SrcArg, MMod, MSt0, State0
+    <<?OP_GET_TUPLE_ELEMENT, Rest0/binary>> = FullBin, SrcArg, ExtendedDests0, MMod, MSt0
 ) ->
-    {MSt1, Source, Rest1} = decode_compact_term(Rest0, MMod, MSt0, State0),
-    {Element, Rest2} = decode_literal(Rest1),
-    {MSt2, Dest, Rest3} = decode_dest(Rest2, MMod, MSt1),
-    case Source =:= SrcArg of
-        true ->
-            ?TRACE("FUSE: + get_tuple_element ~p, ~p, ~p\n", [Source, Element, Dest]),
+    case peek_get_tuple_element(Rest0) of
+        {SrcArg, _Element, extended, _Rest1} when ExtendedDests0 =:= 0 ->
+            {[], FullBin, MSt0};
+        {SrcArg, Element, DestType, Rest2} ->
+            {MSt1, Dest, Rest3} = decode_dest(Rest2, MMod, MSt0),
+            ?TRACE("FUSE: + get_tuple_element ~p, ~p, ~p\n", [SrcArg, Element, Dest]),
             case Dest =:= SrcArg of
                 true ->
                     %% This get_tuple_element overwrites the source register.
                     %% Include it but stop collecting: subsequent get_tuple_elements
                     %% would read from the new value, not the original tuple.
-                    {[{Element, Dest}], Rest3, MSt2};
+                    {[{Element, Dest}], Rest3, MSt1};
                 false ->
+                    ExtendedDests1 =
+                        case DestType of
+                            extended -> ExtendedDests0 - 1;
+                            direct -> ExtendedDests0
+                        end,
                     {MoreElements, RestN, MStN} =
-                        collect_get_tuple_elements(Rest3, SrcArg, MMod, MSt2, State0),
+                        collect_get_tuple_elements(Rest3, SrcArg, ExtendedDests1, MMod, MSt1),
                     {[{Element, Dest} | MoreElements], RestN, MStN}
             end;
-        false ->
+        _ ->
             {[], FullBin, MSt0}
     end;
-collect_get_tuple_elements(Rest, _SrcArg, _MMod, MSt, _State0) ->
+collect_get_tuple_elements(Rest, _SrcArg, _ExtendedDests, _MMod, MSt) ->
     {[], Rest, MSt}.
+
+%% The source and the element of get_tuple_element, whether its destination is an
+%% extended register, and what starts with the destination, without emitting code.
+%% `none' if the source is an extended register.
+peek_get_tuple_element(Bin) ->
+    case peek_vm_reg(Bin) of
+        {Source, Rest1} ->
+            {Element, Rest2} = decode_literal(Rest1),
+            case peek_vm_reg(Rest2) of
+                {_Dest, _Rest3} -> {Source, Element, direct, Rest2};
+                none -> {Source, Element, extended, Rest2}
+            end;
+        none ->
+            none
+    end.
+
+%% The x or y register that a compact term is, and what follows it, without
+%% emitting code: `none' for an extended register, or for anything else.
+peek_vm_reg(<<?COMPACT_EXTENDED_TYPED_REGISTER, Rest0/binary>>) ->
+    case peek_vm_reg(Rest0) of
+        {Reg, Rest1} ->
+            {_Type, Rest2} = decode_literal(Rest1),
+            {Reg, Rest2};
+        none ->
+            none
+    end;
+peek_vm_reg(<<RegIndex:4, ?COMPACT_XREG:4, Rest/binary>>) ->
+    {{x_reg, RegIndex}, Rest};
+peek_vm_reg(<<RegIndex:4, ?COMPACT_YREG:4, Rest/binary>>) ->
+    {{y_reg, RegIndex}, Rest};
+peek_vm_reg(<<RegIndexH:3, 0:1, ?COMPACT_LARGE_YREG:4, RegIndexL, Rest/binary>>) ->
+    {{y_reg, (RegIndexH bsl 8) bor RegIndexL}, Rest};
+peek_vm_reg(_Other) ->
+    none.
 
 emit_fused_tuple_ops(IsTupleLabel, TestArityLabel, Arg1, Arity, GetElements, MMod, MSt0) ->
     {MSt1, Reg} = MMod:move_to_native_register(MSt0, Arg1),
