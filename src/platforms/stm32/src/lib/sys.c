@@ -31,11 +31,16 @@
 #ifdef ATOMVM_HAS_MBEDTLS
 #include <mbedtls/platform_time.h>
 #include <sys_mbedtls.h>
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+#include <mbedtls/platform.h>
+#endif
 
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
 /* Minimum bytes the entropy pool collects from a hardware source before
  * it's considered seeded. mbedTLS defines this as MBEDTLS_ENTROPY_MIN_HARDWARE
  * in the private library/entropy_poll.h header; use the same value. */
 #define STM32_ENTROPY_MIN_HARDWARE 32
+#endif
 #endif
 
 // #define ENABLE_TRACE
@@ -226,12 +231,22 @@ void sys_init_platform(GlobalContext *glb)
     glb->platform_data = platform;
     list_init(&platform->locked_pins);
 #ifdef ATOMVM_HAS_MBEDTLS
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
     platform->entropy_is_initialized = false;
     platform->random_is_initialized = false;
+#endif
     if (stm32_rng_hw_init(platform) != 0) {
         AVM_LOGE(TAG, "Failed to initialize RNG peripheral");
         AVM_ABORT();
     }
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+    /* Entropy source is the TRNG, via mbedtls_platform_get_entropy()
+     * (MBEDTLS_PSA_DRIVER_GET_ENTROPY), initialized just above. */
+    psa_status_t status = psa_crypto_init();
+    if (status != PSA_SUCCESS) {
+        AVM_ABORT();
+    }
+#endif
 #endif
 }
 
@@ -239,12 +254,14 @@ void sys_free_platform(GlobalContext *glb)
 {
     struct STM32PlatformData *platform = glb->platform_data;
 #ifdef ATOMVM_HAS_MBEDTLS
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
     if (platform->random_is_initialized) {
         mbedtls_ctr_drbg_free(&platform->random_ctx);
     }
     if (platform->entropy_is_initialized) {
         mbedtls_entropy_free(&platform->entropy_ctx);
     }
+#endif
     // HAL_RNG_Init succeeded in stm32_rng_hw_init or we aborted
     HAL_RNG_DeInit(&platform->rng);
 #endif
@@ -438,6 +455,13 @@ void sys_release_native_code(ModuleNativeEntryPoint entry_point)
 /*
  * Hardware-backed entropy via STM32 TRNG.
  */
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+/* mbedtls_platform_get_entropy() takes no context argument, so keep a
+ * pointer to the (singleton) platform data for the TRNG handle. Set by
+ * stm32_rng_hw_init() before psa_crypto_init() is called. */
+static struct STM32PlatformData *stm32_entropy_platform;
+#endif
+
 static int stm32_rng_hw_init(struct STM32PlatformData *platform)
 {
 #if defined(RCC_OSCILLATORTYPE_HSI48) && defined(RCC_RNGCLKSOURCE_HSI48)
@@ -472,9 +496,13 @@ static int stm32_rng_hw_init(struct STM32PlatformData *platform)
     if (HAL_RNG_Init(&platform->rng) != HAL_OK) {
         return -1;
     }
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+    stm32_entropy_platform = platform;
+#endif
     return 0;
 }
 
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
 int mbedtls_hardware_poll(void *data, unsigned char *output, size_t len, size_t *olen)
 {
     GlobalContext *global = data;
@@ -500,12 +528,56 @@ int mbedtls_hardware_poll(void *data, unsigned char *output, size_t len, size_t 
     *olen = written;
     return 0;
 }
+#endif
 
 mbedtls_ms_time_t mbedtls_ms_time(void)
 {
     return (mbedtls_ms_time_t) HAL_GetTick();
 }
 
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+/* MBEDTLS_PLATFORM_ZEROIZE_ALT: picolibc has no memset_s(), which the
+ * built-in mbedtls_platform_zeroize() would call. */
+void mbedtls_platform_zeroize(void *buf, size_t len)
+{
+    volatile unsigned char *p = buf;
+    while (len > 0) {
+        *p++ = 0;
+        len--;
+    }
+}
+
+/* TF-PSA-Crypto entropy callback (MBEDTLS_PSA_DRIVER_GET_ENTROPY):
+ * fill the buffer with TRNG output. The entropy driver requires full
+ * entropy, i.e. estimate_bits == 8 * output_size. */
+int mbedtls_platform_get_entropy(psa_driver_get_entropy_flags_t flags, size_t *estimate_bits, unsigned char *output, size_t output_size)
+{
+    if (flags != 0) {
+        return PSA_ERROR_NOT_SUPPORTED;
+    }
+    if (IS_NULL_PTR(stm32_entropy_platform) || IS_NULL_PTR(output) || IS_NULL_PTR(estimate_bits)) {
+        return PSA_ERROR_INSUFFICIENT_ENTROPY;
+    }
+
+    size_t written = 0;
+    while (written < output_size) {
+        uint32_t r;
+        if (HAL_RNG_GenerateRandomNumber(&stm32_entropy_platform->rng, &r) != HAL_OK) {
+            return PSA_ERROR_INSUFFICIENT_ENTROPY;
+        }
+        size_t chunk = output_size - written;
+        if (chunk > sizeof(r)) {
+            chunk = sizeof(r);
+        }
+        memcpy(output + written, &r, chunk);
+        written += chunk;
+    }
+    *estimate_bits = 8 * output_size;
+    return 0;
+}
+#endif
+
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
 int sys_mbedtls_entropy_func(void *entropy, unsigned char *buf, size_t size)
 {
     return mbedtls_entropy_func(entropy, buf, size);
@@ -561,4 +633,5 @@ void sys_mbedtls_ctr_drbg_context_unlock(GlobalContext *global)
     UNUSED(global);
 }
 
+#endif
 #endif /* ATOMVM_HAS_MBEDTLS */
