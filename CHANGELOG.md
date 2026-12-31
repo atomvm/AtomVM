@@ -258,6 +258,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds non-ASCII characters
 - Fixed a memory leak in `binary_to_atom/2` and `binary_to_existing_atom/2` with `latin1`
   encoding and non-ASCII characters
+- Fixed lost wakeups on RP2 SMP builds, that could leave a ready process or port waiting until the
+  next event or timer
 
 ## [0.7.0-beta.0] - 2026-09-28
 
