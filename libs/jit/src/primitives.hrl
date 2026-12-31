@@ -104,12 +104,21 @@
 -define(PRIM_BITSTRING_SLICE_HEAP_SIZE, 81).
 -define(PRIM_BITSTRING_SLICE, 82).
 -define(PRIM_BITSTRING_IS_MULTIPLE_OF, 83).
+-define(PRIM_RECORD_DEF_ARITY, 84).
+-define(PRIM_RECORD_FIELD_POS, 85).
+-define(PRIM_PUT_RECORD, 86).
+-define(PRIM_IS_RECORD_OF, 87).
+-define(PRIM_IS_RECORD_ACCESSIBLE, 88).
+-define(PRIM_GET_RECORD_FIELD, 89).
+-define(PRIM_PUT_RECORD_RESOLVED, 90).
 
 % Parameters to ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS
 % -define(MEMORY_NO_SHRINK, 0).
 -define(MEMORY_CAN_SHRINK, 1).
 % -define(MEMORY_FORCE_SHRINK, 2).
 % -define(MEMORY_NO_GC, 3).
+% MEMORY_CAN_SHRINK, only if needed
+-define(MEMORY_GC_IF_NEEDED, 4).
 
 % n_words parameter values for ?PRIM_CALL_EXT
 % n_words >= 0 means CALL_EXT_LAST (deallocate n_words from stack)

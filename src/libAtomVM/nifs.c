@@ -279,6 +279,7 @@ static term nif_code_server_atom_resolver(Context *ctx, int argc, term argv[]);
 static term nif_code_server_literal_resolver(Context *ctx, int argc, term argv[]);
 static term nif_code_server_type_resolver(Context *ctx, int argc, term argv[]);
 static term nif_code_server_import_resolver(Context *ctx, int argc, term argv[]);
+static term nif_code_server_record_resolver(Context *ctx, int argc, term argv[]);
 static term nif_code_server_set_native_code(Context *ctx, int argc, term argv[]);
 #endif
 static term nif_erlang_loaded(Context *ctx, int argc, term argv[]);
@@ -917,6 +918,10 @@ static const struct Nif code_server_type_resolver_nif = {
 static const struct Nif code_server_import_resolver_nif = {
     .base.type = NIFFunctionType,
     .nif_ptr = nif_code_server_import_resolver
+};
+static const struct Nif code_server_record_resolver_nif = {
+    .base.type = NIFFunctionType,
+    .nif_ptr = nif_code_server_record_resolver
 };
 static const struct Nif code_server_set_native_code_nif = {
     .base.type = NIFFunctionType,
@@ -6973,6 +6978,44 @@ static term nif_code_server_import_resolver(Context *ctx, int argc, term argv[])
     term_put_tuple_element(result, 2, arity_term);
 
     return result;
+}
+
+static term nif_code_server_record_resolver(Context *ctx, int argc, term argv[])
+{
+    UNUSED(argc);
+    VALIDATE_VALUE(argv[0], term_is_atom);
+    VALIDATE_VALUE(argv[1], term_is_atom);
+
+    term module_name = argv[0];
+    term record_name = argv[1];
+    Module *mod = globalcontext_get_module(ctx->global, term_to_atom_index(module_name));
+    if (IS_NULL_PTR(mod)) {
+        RAISE_ERROR(BADARG_ATOM);
+    }
+
+    const struct RecordDef *def = module_find_record_def(mod, record_name);
+    if (def == NULL) {
+        return UNDEFINED_ATOM;
+    }
+    size_t num_fields = def->num_fields;
+
+    size_t heap_needed = TERM_MAP_SIZE(2) + CONS_SIZE * num_fields;
+    if (UNLIKELY(memory_ensure_free_opt(ctx, heap_needed, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+    }
+
+    term fields_list = term_nil();
+    for (size_t i = num_fields; i > 0; i--) {
+        fields_list = term_list_prepend(def->fields[i - 1].name, fields_list, &ctx->heap);
+    }
+
+    term fields_key = globalcontext_make_atom(ctx->global, ATOM_STR("\x6", "fields"));
+
+    // Keys must be in term order: fields < is_exported.
+    term map = term_alloc_map(2, &ctx->heap);
+    term_set_map_assoc(map, 0, fields_key, fields_list);
+    term_set_map_assoc(map, 1, IS_EXPORTED_ATOM, def->is_exported ? TRUE_ATOM : FALSE_ATOM);
+    return map;
 }
 
 static term nif_code_server_set_native_code(Context *ctx, int argc, term argv[])

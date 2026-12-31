@@ -150,6 +150,7 @@ compile_minimal_x86_64_test() ->
         fun(_) -> any end,
         fun(_) -> undefined end,
         fun(_) -> false end,
+        fun(_) -> undefined end,
         jit_x86_64,
         Stream2
     ),
@@ -198,6 +199,8 @@ compile_stream_for_backend(Backend, CodeChunk, AtomChunk, TypeChunk, ImportResol
     TypeResolver = jit_precompile:type_resolver(TypeChunk),
     DebugResolver = fun(_) -> false end,
 
+    RecordResolver = fun(_) -> undefined end,
+
     % Compile with typed register support
     {LabelsCount, Stream3} = jit:compile(
         CodeChunk,
@@ -206,6 +209,7 @@ compile_stream_for_backend(Backend, CodeChunk, AtomChunk, TypeChunk, ImportResol
         TypeResolver,
         ImportResolver,
         DebugResolver,
+        RecordResolver,
         Backend,
         Stream2
     ),
@@ -718,3 +722,33 @@ if_block_unsigned_less_than_test_() ->
         end}
      || Backend <- Backends
     ].
+
+%% update_record_id with the id in a literal: x18 = x18#Id{f = x19}
+update_record_extended_registers_test_() ->
+    AtomChunk = <<-3:32/signed, 16#40, "test", 16#10, "f", 16#50, "reuse">>,
+    Id = <<16#47, 0>>,
+    X18 = <<16#0B, 18>>,
+    X19 = <<16#0B, 19>>,
+    Update =
+        <<193, 16#05, 16#32, Id/binary, X18/binary, X18/binary, 16#08, 20, 16#17, 16#20, 16#22,
+            X19/binary>>,
+    % label 1, update_record_id, return, int_call_end
+    Opcodes = <<1, 16#10, Update/binary, 19, 3>>,
+    CodeChunk = <<16:32, 0:32, 193:32, 2:32, 1:32, Opcodes/binary>>,
+    [
+        {atom_to_list(Backend), fun() ->
+            ?assert(is_binary(compile_stream_for_backend(Backend, CodeChunk, AtomChunk, <<>>)))
+        end}
+     || Backend <- [jit_aarch64, jit_armv6m, jit_x86_64]
+    ].
+
+%% put_record with 40 live values: only those in ctx->x are roots
+put_record_live_x86_64_test() ->
+    AtomChunk = <<-2:32/signed, 16#40, "test", 16#10, "f">>,
+    % label 1, put_record #Id{}, return, int_call_end
+    Opcodes = <<1, 16#10, 189, 16#05, 16#47, 0, 16#02, 16#03, 16#08, 40, 16#17, 16#00, 19, 3>>,
+    CodeChunk = <<16:32, 0:32, 189:32, 2:32, 1:32, Opcodes/binary>>,
+    Code = compile_stream_for_backend(jit_x86_64, CodeChunk, AtomChunk, <<>>),
+    % mov ecx, Live
+    ?assertMatch({_, _}, binary:match(Code, <<16#B9, 16:32/little>>)),
+    ?assertEqual(nomatch, binary:match(Code, <<16#B9, 40:32/little>>)).
