@@ -655,17 +655,43 @@ many_extended_registers_test_() ->
         Test <- [TestArity, TestArityOtherLabel]
     ].
 
+%% The record is known not to have the field that is read to x17
+unknown_record_field_in_place_test_() ->
+    IsRecord = <<187, 16#15, 16#03, 16#12, 16#22>>,
+    GetField = <<191, 16#05, 16#03, 16#22, 16#42, 16#0B, 17>>,
+    % label 1, the instructions, return, int_call_end
+    Opcodes = <<1, 16#10, IsRecord/binary, GetField/binary, 19, 3>>,
+    CodeChunk = <<16:32, 0:32, 191:32, 2:32, 1:32, Opcodes/binary>>,
+    AtomResolver = fun(Index) -> element(Index, {test, pair, a, unknown}) end,
+    RecordResolver = fun(pair) -> #{fields => [a], is_exported => false} end,
+    [
+        {atom_to_list(Backend), fun() ->
+            [Code, Stream] = [
+                compile_with_stream(
+                    StreamModule, Backend, CodeChunk, AtomResolver, RecordResolver
+                )
+             || StreamModule <- [jit_stream_binary, jit_stream_inplace_mock]
+            ],
+            ?assertEqual(Code, jit_stream_inplace_mock:to_binary(Stream))
+        end}
+     || Backend <- in_place_backends()
+    ].
+
 compile_with_stream(StreamModule, Backend, CodeChunk) ->
+    Undefined = fun(_) -> undefined end,
+    compile_with_stream(StreamModule, Backend, CodeChunk, Undefined, Undefined).
+
+compile_with_stream(StreamModule, Backend, CodeChunk, AtomResolver, RecordResolver) ->
     {ProxyModule, Stream0} = new_stream(StreamModule, Backend),
     State0 = Backend:new(?JIT_VARIANT_PIC, ProxyModule, Stream0),
     {_LabelsCount, State1} = jit:compile(
         CodeChunk,
-        fun(_) -> undefined end,
+        AtomResolver,
         fun(_) -> undefined end,
         fun(_) -> any end,
         fun(_) -> undefined end,
         fun(_) -> false end,
-        fun(_) -> undefined end,
+        RecordResolver,
         Backend,
         State0
     ),
