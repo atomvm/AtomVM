@@ -234,7 +234,10 @@ GlobalContext *globalcontext_new(void)
     }
     glb->online_schedulers = smp_get_online_processors();
     glb->running_schedulers = 0;
+    glb->parked_schedulers = 0;
     glb->waiting_scheduler = false;
+    glb->backlog_slices = 0;
+    glb->unpolled_slices = 0;
 
     smp_spinlock_init(&glb->env_spinlock);
 #endif
@@ -387,9 +390,12 @@ static bool globalcontext_get_process_trylock(GlobalContext *glb, int32_t proces
 
         if (p->process_id == process_id) {
             *output = p;
-            break;
+            return true;
         }
     }
+
+    // There is no process to call globalcontext_get_process_unlock with
+    synclist_unlock(&glb->processes_table);
 
     return true;
 }

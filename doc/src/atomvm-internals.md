@@ -200,7 +200,9 @@ Once a scheduler thread is done executing a process, if no other thread is waiti
 >:::{doxygenfunction} sys_poll_events
 ````
 
-If there already is one thread in `sys_poll_events`, other scheduler threads pick the next ready process and if there is none, wait.  Other scheduler threads can also interrupt the wait in `sys_poll_events` if a process is made ready to run.  They do so using platform function `sys_signal`.
+If there already is one thread in `sys_poll_events`, other scheduler threads pick the next ready process and if there is none, wait.  Other scheduler threads can also interrupt the wait in `sys_poll_events` with platform function `sys_signal`, so that the thread that was waiting runs a ready process.  They only do so if several processes are ready to run and they cannot run them soon: a process that is made ready by another one, for example because it is sent a message, is usually run by the same scheduler thread, as soon as the sender waits.
+
+If the sender does not wait, because it calls a native function that blocks, the ready process is run by the thread in `sys_poll_events`, which wakes up every 10 ms while other scheduler threads are busy.  This thread also handles timers and events in the meantime.  Native functions that block nevertheless keep a scheduler thread busy, and there are only as many as there are cores.
 
 ````{only} html
 >:::{doxygenfunction} sys_signal

@@ -19,11 +19,14 @@
  */
 
 #include <assert.h>
+#include <pthread.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 #include "context.h"
 #include "globalcontext.h"
 #include "mailbox.h"
+#include "scheduler.h"
 #include "smp.h"
 
 void test_mailbox_send(void)
@@ -284,6 +287,134 @@ void test_send_message_from_task_order(void)
     context_destroy(ctx);
     globalcontext_destroy(glb);
 }
+
+// The process a task sends a message to can be dead. The lock that was acquired
+// to look for it has to be released, or this test hangs.
+void test_send_message_from_task_to_dead_process(void)
+{
+    GlobalContext *glb = globalcontext_new();
+    Context *ctx = context_new(glb);
+    int32_t process_id = ctx->process_id;
+    context_destroy(ctx);
+
+    globalcontext_send_message_from_task(glb, process_id, NormalMessage, term_from_int(1));
+
+    // Enough processes to acquire every lock that depends on the process id
+    for (int i = 0; i < 64; i++) {
+        context_destroy(context_new(glb));
+    }
+
+    globalcontext_process_task_driver_queues(glb);
+    globalcontext_destroy(glb);
+}
+
+#ifndef AVM_NO_SMP
+#define SCHEDULERS_COUNT 4
+#define TASK_MESSAGES_COUNT 2000
+#define PLAYER_MESSAGES_COUNT 5000
+#define ORDER_SMP_ROUNDS 50
+
+struct Player
+{
+    int32_t peer_id;
+    int remaining;
+};
+
+static int expected_message;
+static int misplaced_messages;
+
+static NativeHandlerResult receiver_handler(Context *ctx)
+{
+    term t;
+    while (mailbox_peek(ctx, &t)) {
+        if (term_to_int(t) != expected_message) {
+            misplaced_messages++;
+        }
+        mailbox_remove_message(&ctx->mailbox, &ctx->heap);
+        if (++expected_message == TASK_MESSAGES_COUNT) {
+            scheduler_stop_all(ctx->global);
+        }
+    }
+    return NativeContinue;
+}
+
+static NativeHandlerResult ping_pong_handler(Context *ctx)
+{
+    struct Player *player = ctx->platform_data;
+    term t;
+    while (mailbox_peek(ctx, &t)) {
+        mailbox_remove_message(&ctx->mailbox, &ctx->heap);
+        // Stop at some point: valgrind runs a single thread at a time, and the
+        // players could prevent the messages of the task from being processed.
+        if (player->remaining > 0) {
+            player->remaining--;
+            globalcontext_send_message(ctx->global, player->peer_id, term_from_int(0));
+        }
+    }
+    return NativeContinue;
+}
+
+static Context *new_native_process(GlobalContext *glb, native_handler_f handler)
+{
+    Context *ctx = context_new(glb);
+    ctx->native_handler = handler;
+    scheduler_init_ready(ctx);
+    return ctx;
+}
+
+static void *task_entry_point(void *arg)
+{
+    Context *receiver = (Context *) arg;
+    GlobalContext *glb = receiver->global;
+    for (int i = 0; i < TASK_MESSAGES_COUNT; i++) {
+        // As in send_from_task, the lock makes messages go through the queue
+        SMP_SPINLOCK_LOCK(&glb->processes_spinlock);
+        globalcontext_send_message_from_task(glb, receiver->process_id, NormalMessage, term_from_int(i));
+        SMP_SPINLOCK_UNLOCK(&glb->processes_spinlock);
+    }
+    return NULL;
+}
+
+void test_send_message_from_task_order_smp(void)
+{
+    GlobalContext *glb = globalcontext_new();
+    glb->online_schedulers = SCHEDULERS_COUNT;
+    expected_message = 0;
+    misplaced_messages = 0;
+
+    // Keep every scheduler looking for something to run, as this is when it can
+    // also process the messages sent by tasks.
+    Context *receiver = new_native_process(glb, receiver_handler);
+    Context *players[SCHEDULERS_COUNT * 2];
+    for (int i = 0; i < SCHEDULERS_COUNT * 2; i++) {
+        players[i] = new_native_process(glb, ping_pong_handler);
+    }
+    for (int i = 0; i < SCHEDULERS_COUNT * 2; i++) {
+        // Freed with the process
+        struct Player *player = malloc(sizeof(struct Player));
+        assert(player != NULL);
+        player->peer_id = players[i ^ 1]->process_id;
+        player->remaining = PLAYER_MESSAGES_COUNT;
+        players[i]->platform_data = player;
+    }
+    for (int i = 0; i < SCHEDULERS_COUNT * 2; i++) {
+        mailbox_send(players[i], term_from_int(0));
+    }
+
+    pthread_t task;
+    int err = pthread_create(&task, NULL, task_entry_point, receiver);
+    assert(err == 0);
+    glb->running_schedulers = 1;
+    scheduler_entry_point(glb);
+    err = pthread_join(task, NULL);
+    assert(err == 0);
+
+    assert(expected_message == TASK_MESSAGES_COUNT);
+    assert(misplaced_messages == 0);
+
+    globalcontext_destroy(glb);
+}
+#endif
 #endif
 
 int main(int argc, char **argv)
@@ -297,6 +428,13 @@ int main(int argc, char **argv)
     test_mailbox_requeue_outer_signals_after_send();
 #ifdef AVM_TASK_DRIVER_ENABLED
     test_send_message_from_task_order();
+    test_send_message_from_task_to_dead_process();
+#ifndef AVM_NO_SMP
+    // Which scheduler processes the messages depends on when they all start
+    for (int i = 0; i < ORDER_SMP_ROUNDS; i++) {
+        test_send_message_from_task_order_smp();
+    }
+#endif
 #endif
 
     return EXIT_SUCCESS;

@@ -37,6 +37,7 @@ test_atomvm() ->
             ok = test_posix_kill(),
             ok = test_posix_kill_badarg(),
             ok = test_posix_kill_esrch(),
+            ok = test_blocking_read(erlang:system_info(schedulers_online)),
             ok;
         _ ->
             %% atomvm:subprocess/posix_kill are only available on generic_unix
@@ -78,6 +79,67 @@ expect_badarg(Fun) ->
 test_posix_kill_esrch() ->
     {error, esrch} = atomvm:posix_kill(536870911, 0),
     ok.
+
+%% Reading from a subprocess blocks the scheduler. Meanwhile, others must run the
+%% processes the caller made ready and the ones whose timer expires.
+test_blocking_read(1) ->
+    ok;
+test_blocking_read(_SchedulersOnline) ->
+    lists:foreach(
+        fun(_) ->
+            ok = test_blocking_read_message(),
+            ok = test_blocking_read_timer()
+        end,
+        lists:seq(1, 3)
+    ).
+
+test_blocking_read_message() ->
+    Self = self(),
+    Pid = spawn_link(fun() ->
+        Self ! {self(), waiting},
+        receive
+            go -> Self ! {self(), erlang:monotonic_time(millisecond)}
+        end
+    end),
+    ok =
+        receive
+            {Pid, waiting} -> ok
+        after 5000 -> timeout
+        end,
+    {Fd, Start} = start_blocking_subprocess(),
+    Pid ! go,
+    check_ran_during_blocking_read(Pid, Fd, Start).
+
+test_blocking_read_timer() ->
+    Self = self(),
+    {Fd, Start} = start_blocking_subprocess(),
+    Pid = spawn_link(fun() ->
+        receive
+        after 100 -> Self ! {self(), erlang:monotonic_time(millisecond)}
+        end
+    end),
+    check_ran_during_blocking_read(Pid, Fd, Start).
+
+start_blocking_subprocess() ->
+    {ok, _OsPid, Fd} = atomvm:subprocess(
+        "/bin/sh", ["sh", "-c", "sleep 1; echo done"], undefined, [stdout]
+    ),
+    {Fd, erlang:monotonic_time(millisecond)}.
+
+check_ran_during_blocking_read(Pid, Fd, Start) ->
+    {ok, <<"done\n">>} = atomvm:posix_read(Fd, 5),
+    End = erlang:monotonic_time(millisecond),
+    ok = atomvm:posix_close(Fd),
+    Ran =
+        receive
+            {Pid, Date} -> Date
+        after 5000 -> timeout
+        end,
+    %% It took about 1 s if it had to wait for the end of the read
+    case Ran - Start < (End - Start) - 300 of
+        true -> ok;
+        false -> {stalled, Ran - Start, End - Start}
+    end.
 
 read_until_eof(Fd) ->
     case atomvm:posix_read(Fd, 64) of

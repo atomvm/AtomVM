@@ -150,8 +150,11 @@ struct GlobalContext
 
 #ifndef AVM_NO_SMP
     int ATOMIC online_schedulers;
-    int running_schedulers; // GUARDED_BY(schedulers_mutex)
+    int ATOMIC running_schedulers; // Written with schedulers_mutex held
+    int parked_schedulers; // Waiting on schedulers_cv, GUARDED_BY(schedulers_mutex)
     bool ATOMIC waiting_scheduler;
+    int backlog_slices; // See BACKLOG_SLICES_BEFORE_WAKE, GUARDED_BY(processes_spinlock)
+    int unpolled_slices; // See MAX_UNPOLLED_SLICES, GUARDED_BY(processes_spinlock)
     Mutex *schedulers_mutex;
     CondVar *schedulers_cv;
     bool ATOMIC scheduler_stop_all;
