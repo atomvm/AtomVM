@@ -135,6 +135,22 @@ test_format() ->
     ?ASSERT_MATCH(?FLT(io_lib:format("foo: ~s~n", [[1, 2, 3]])), "foo: \1\2\3\n"),
     ?ASSERT_MATCH(?FLT(io_lib:format("foo: ~w~n", [[1, 2, 3]])), "foo: [1,2,3]\n"),
     ?ASSERT_MATCH(?FLT(io_lib:format("foo: ~p~n", [[1, 2, [3]]])), "foo: [1,2,[3]]\n"),
+
+    ?ASSERT_MATCH(?FLT(io_lib:format("~s", [[<<"a">>, "b", [<<"c">>, $d]]])), "abcd"),
+    ?ASSERT_MATCH(?FLT(io_lib:format("~s", [["a" | <<"b">>]])), "ab"),
+    ?ASSERT_MATCH(?FLT(io_lib:format("~s", [[<<>>, [<<>>]]])), ""),
+    ?ASSERT_MATCH(?FLT(io_lib:format("~5s", [[<<"a">>, "b"]])), "   ab"),
+    ?ASSERT_MATCH(?FLT(io_lib:format("~s", [[<<"hé"/utf8>>]])), [104, 195, 169]),
+    ?ASSERT_MATCH(?FLT(io_lib:format("~ts", [[<<"hé"/utf8>>, "b"]])), [104, 233, $b]),
+
+    ?ASSERT_MATCH(
+        ?FLT(io_lib:format("~ts", [[<<"é"/utf8>>, <<"é"/utf8, 223>>]])), [233, 195, 169, 223]
+    ),
+    ?ASSERT_ERROR(io_lib:format("~s", [[<<"a">>, b]]), badarg),
+    ?ASSERT_ERROR(io_lib:format("~s", [[<<"a">>, 256]]), badarg),
+    ?ASSERT_ERROR(io_lib:format("~s", [[<<"a">>, <<1:1>>]]), badarg),
+    ?ASSERT_ERROR(io_lib:format("~s", [[<<"a">> | $b]]), badarg),
+
     % integers
     ?ASSERT_MATCH(?FLT(io_lib:format("foo: ~p~n", [123])), "foo: 123\n"),
     ?ASSERT_ERROR(io_lib:format("foo: ~s~n", [123]), badarg),

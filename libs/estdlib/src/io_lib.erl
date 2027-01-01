@@ -300,8 +300,12 @@ format_spw(#format{control = Control, mod = undefined}, T) when is_binary(T) ->
             _ -> lists:join($,, [integer_to_list(B) || B <- L])
         end,
     [$<, $<, FormattedStr, $>, $>];
-format_spw(#format{control = s, mod = Mod}, L) when is_list(L) ->
-    Flatten = lists:flatten(L),
+format_spw(#format{control = s, mod = Mod} = Format, L) when is_list(L) ->
+    Flatten =
+        case has_binary(L) of
+            true -> lists:flatten(expand_binaries(Format, L));
+            false -> lists:flatten(L)
+        end,
     case {Mod, test_string_class(Flatten)} of
         {_, not_a_string} -> error(badarg);
         {undefined, unicode} -> error(badarg);
@@ -373,6 +377,22 @@ format_spw(Format, T) ->
         false ->
             error(function_clause, [Format, T])
     end.
+
+%% @private
+has_binary([H | T]) when is_integer(H) ->
+    has_binary(T);
+has_binary([H | T]) ->
+    has_binary(H) orelse has_binary(T);
+has_binary(T) ->
+    is_binary(T).
+
+%% @private
+expand_binaries(Format, [H | T]) ->
+    [expand_binaries(Format, H) | expand_binaries(Format, T)];
+expand_binaries(Format, B) when is_binary(B) ->
+    format_spw(Format, B);
+expand_binaries(_Format, T) ->
+    T.
 
 -define(RESERVED_KEYWORDS, [
     'after',
