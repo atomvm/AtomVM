@@ -19,6 +19,9 @@
  */
 
 #include <assert.h>
+#ifndef AVM_NO_SMP
+#include <pthread.h>
+#endif
 #include <stdlib.h>
 
 #include "context.h"
@@ -284,6 +287,46 @@ void test_send_message_from_task_order(void)
     context_destroy(ctx);
     globalcontext_destroy(glb);
 }
+
+#ifndef AVM_NO_SMP
+struct TaskMessage
+{
+    GlobalContext *glb;
+    int32_t process_id;
+};
+
+static void *send_message_task(void *arg)
+{
+    struct TaskMessage *message = arg;
+    globalcontext_send_message_from_task(message->glb, message->process_id, NormalMessage, term_from_int(1));
+    return NULL;
+}
+#endif
+
+// A driver task may answer a process that has died in the meantime
+void test_send_message_from_task_to_dead_process(void)
+{
+    GlobalContext *glb = globalcontext_new();
+    Context *ctx = context_new(glb);
+    int32_t dead_process_id = ctx->process_id;
+    context_destroy(ctx);
+
+#ifdef AVM_NO_SMP
+    globalcontext_send_message_from_task(glb, dead_process_id, NormalMessage, term_from_int(1));
+#else
+    // With SMP the message is only queued while the table is locked
+    struct TaskMessage message = { .glb = glb, .process_id = dead_process_id };
+    pthread_t task;
+    (void) synclist_wrlock(&glb->processes_table);
+    assert(pthread_create(&task, NULL, send_message_task, &message) == 0);
+    assert(pthread_join(task, NULL) == 0);
+    synclist_unlock(&glb->processes_table);
+#endif
+    // Checked by valgrind and the sanitizers: the message must not leak
+    globalcontext_process_task_driver_queues(glb);
+
+    globalcontext_destroy(glb);
+}
 #endif
 
 int main(int argc, char **argv)
@@ -297,6 +340,7 @@ int main(int argc, char **argv)
     test_mailbox_requeue_outer_signals_after_send();
 #ifdef AVM_TASK_DRIVER_ENABLED
     test_send_message_from_task_order();
+    test_send_message_from_task_to_dead_process();
 #endif
 
     return EXIT_SUCCESS;

@@ -387,10 +387,12 @@ static bool globalcontext_get_process_trylock(GlobalContext *glb, int32_t proces
 
         if (p->process_id == process_id) {
             *output = p;
-            break;
+            return true;
         }
     }
 
+    synclist_unlock(&glb->processes_table);
+    *output = NULL;
     return true;
 }
 #endif
@@ -540,6 +542,13 @@ static inline void globalcontext_process_message_queue(GlobalContext *glb)
             if (context) {
                 mailbox_enqueue_message(context, current->message);
                 scheduler_signal_message(context);
+            } else {
+                // The process died before its message was delivered. Binaries
+                // are released through the refc queue (as from a task), because
+                // a resource destructor may need the processes table.
+                BEGIN_WITH_STACK_HEAP(1, heap)
+                mailbox_message_dispose(current->message, &heap);
+                END_WITH_STACK_HEAP(heap, glb)
             }
             struct MessageQueueItem *old = current;
             current = old->next;
