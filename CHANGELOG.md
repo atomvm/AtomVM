@@ -258,6 +258,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds non-ASCII characters
 - Fixed a memory leak in `binary_to_atom/2` and `binary_to_existing_atom/2` with `latin1`
   encoding and non-ASCII characters
+- Fixed a VM abort ("Cannot handle out of memory") when a monitored or linked process died with no room left on its heap
 
 ## [0.7.0-beta.0] - 2026-09-28
 
