@@ -1051,6 +1051,13 @@ static term nif_socket_close(Context *ctx, int argc, term argv[])
             rsrc_obj->socket_state = SocketStateClosed;
             LWIP_END();
         }
+
+        // Release selecting processes so the resource can be freed.
+        socket_select_disown(erl_nif_env_from_context(ctx), rsrc_obj, &rsrc_obj->read_select);
+        rsrc_obj->read_select.ref_ticks = 0;
+        socket_select_disown(erl_nif_env_from_context(ctx), rsrc_obj, &rsrc_obj->write_select);
+        rsrc_obj->write_select.ref_ticks = 0;
+
         // The resource should not go away until all callbacks are processed.
         enif_keep_resource(rsrc_obj);
         struct LWIPEvent event;
