@@ -258,6 +258,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds non-ASCII characters
 - Fixed a memory leak in `binary_to_atom/2` and `binary_to_existing_atom/2` with `latin1`
   encoding and non-ASCII characters
+- Fixed the JIT failing to compile modules with an `is_function/2` guard whose arity is not a
+  literal, such as `is_function(F, length(Args))`, or, on x86_64, is a literal from 128 to 255
 
 ## [0.7.0-beta.0] - 2026-09-28
 
