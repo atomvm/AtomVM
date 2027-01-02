@@ -656,11 +656,11 @@ receive either the final scan result or `{error, scan_canceled}`.
 ## TLS connections
 
 AtomVM provides a minimal subset of the OTP [`ssl`](./apidocs/erlang/estdlib/ssl.md)
-API for TLS client connections. On WiFi devices, establish network connectivity
-before opening a TLS connection. Start the SSL service with `ssl:start/0`, then use
-`ssl:connect/3`, `ssl:send/2`, `ssl:recv/2`, and `ssl:close/1`. Connections currently
-require `{active, false}`, and the supported certificate verification option is
-`{verify, verify_none}`.
+API, for TLS client and server connections. On WiFi devices, establish network connectivity
+before opening a TLS connection. Start the SSL service with `ssl:start/0`. For a client
+connection, use `ssl:connect/3`, `ssl:send/2`, `ssl:recv/2`, and `ssl:close/1`. Connections
+are active by default, as in OTP: pass `{active, false}` to read with `ssl:recv/2`, and the
+certificate verification option supported for a client is `{verify, verify_none}`.
 
 ```{warning}
 `verify_none` disables server certificate verification. The connection is encrypted,
@@ -679,3 +679,142 @@ verification mode. See the build instructions for
 [Generic UNIX](./build-instructions.md#enabling-tls-13-on-generic-unix) and
 [ESP32](./build-instructions.md#enabling-tls-13-on-esp32), including the ESP32 stack
 size settings.
+
+### TLS servers
+
+The server API is a subset of the OTP one: listen on a port with `ssl:listen/2`, accept an
+incoming TCP connection with `ssl:transport_accept/1,2` and perform the TLS handshake on it
+with `ssl:handshake/1,2,3`:
+
+```erlang
+ok = ssl:start(),
+{ok, ListenSocket} = ssl:listen(8443, [
+    {certfile, "myapp/priv/certs/server.pem"},
+    {keyfile, "myapp/priv/certs/server_key.pem"}
+]),
+{ok, HsSocket} = ssl:transport_accept(ListenSocket),
+{ok, SSLSocket} = ssl:handshake(HsSocket),
+ok = ssl:send(SSLSocket, <<"Hello TLS!\n">>),
+ok = ssl:close(SSLSocket).
+```
+
+The files named by the `certfile`, `keyfile` and `cacertfile` options are read by the `ssl`
+module. A relative path of the form `<app>/priv/<file>`, the name packbeam gives to the files
+of an application (e.g. `"myapp/priv/certs/server.pem"`), is read from the AVM file with
+`atomvm:read_priv/2`. Any other path names a file of the file system, which only the platforms
+that have one can read.
+
+Instead of files, the certificate, the key and the CA certificates can be parsed by the
+application and passed as opaque terms with the `cert`, `key` and `cacerts` options. The
+functions that parse them, `ssl:x509_crt_parse/1` and `ssl:pk_parse_key/2`, are an extension of
+the OTP `ssl` module: OTP parses certificates and keys with its `public_key` module, which
+AtomVM does not have.
+
+```erlang
+{ok, Cert} = ssl:x509_crt_parse(CertBin),
+{ok, Key} = ssl:pk_parse_key(KeyBin, <<>>),
+{ok, ListenSocket} = ssl:listen(8443, [{cert, Cert}, {key, Key}]).
+```
+
+### Server options
+
+`ssl:listen/2` supports the following subset of the OTP server options:
+
+| Option | Type | Description |
+|--------|------|-------------|
+| `certfile` | `string() \| binary()` | File with the certificate of the server, PEM or DER encoded |
+| `keyfile` | `string() \| binary()` | File with the private key of the server, PEM or DER encoded |
+| `password` | `iodata()` | Password of an encrypted key file |
+| `cert` | `x509cert()` | Certificate parsed with `ssl:x509_crt_parse/1` |
+| `key` | `pkcontext()` | Key parsed with `ssl:pk_parse_key/2` |
+| `cacertfile` | `string() \| binary()` | File with the CA certificates that client certificates are verified against |
+| `cacerts` | `x509cert()` | CA certificates parsed with `ssl:x509_crt_parse/1` |
+| `verify` | `verify_none \| verify_peer` | With `verify_peer`, the certificate of the client is requested and verified against `cacertfile` or `cacerts`, which is then required |
+| `fail_if_no_peer_cert` | `boolean()` | With `verify_peer`, whether a client that presents no certificate is rejected. Defaults to `true`, as in OTP |
+| `reuseaddr` | `boolean()` | Allow rebinding the port while prior connections are in `TIME_WAIT` (`SO_REUSEADDR`). Defaults to `false`, as in OTP |
+| `nodelay` | `boolean()` | Send small amounts of data immediately, disabling Nagle's algorithm (`TCP_NODELAY`) on each accepted connection. Defaults to `false`, as in OTP |
+| `active` | `true \| false \| once` | Deliver application data of accepted sockets as `{ssl, Socket, Data}` messages (see [Socket modes](#socket-modes)). Defaults to `true`, as in OTP |
+| `binary` | - | `recv/2` returns binaries |
+| `list` | - | `recv/2` returns byte lists (the default, as in OTP) |
+| `binary` | `boolean()` | `{binary, true}` selects binaries, `{binary, false}` selects byte lists |
+| `mode` | `binary \| list` | Selects whether `recv/2` returns binaries or byte lists, as the `{mode, Mode}` option of OTP |
+
+`verify` defaults to `verify_none`: the certificate of the client is not requested. An
+unsupported option makes `ssl:listen/2` and `ssl:handshake/3` return `{error, {options, Option}}`.
+
+### Socket modes
+
+TLS sockets are **active by default**, as in OTP: application data is delivered to the
+process that created the socket (the caller of `ssl:connect/3` or `ssl:handshake/1,2,3`) as
+`{ssl, Socket, Data}` messages, one per TLS record.  With the `{active, false}` option, a
+socket is passive and application data is read synchronously with `ssl:recv/2`, which
+returns `{ok, Data}` or `{error, Reason}`.
+
+Active mode is requested with the `{active, true}` and `{active, once}` options of
+`ssl:connect/3` and `ssl:listen/2` (or with `ssl:setopts/2` on active sockets), and passive
+mode with `{active, false}`:
+
+- Application data is delivered to the process that created the socket (the caller of
+  `ssl:connect/3` or `ssl:handshake/1,2,3`) as `{ssl, Socket, Data}` messages, one per TLS
+  record, in the representation of the socket mode.
+- The end of the connection is delivered as `{ssl_closed, Socket}`, and errors as
+  `{ssl_error, Socket, Reason}`.
+- As in OTP, `recv/2` requires passive mode and returns `{error, einval}` on an active
+  socket, and exactly one message is delivered per `{active, once}`.
+
+`Data` is a list of bytes by default, as in OTP, and a binary when the socket was created
+with the `binary`, `{mode, binary}` or `{binary, true}` options.
+
+Unlike OTP, `{active, N}` counts are not supported.  The owner of a socket is the process
+that created it; ownership can be transferred to another process with
+`ssl:controlling_process/2`, and when the owner dies the connection is closed.  Active
+sockets are backed by a per-connection process: on memory-constrained platforms such as
+ESP32 or RP2040, prefer passive sockets when the application can read with `ssl:recv/2`
+instead.
+
+In practice:
+
+- Passive sockets (`{active, false}`) read data with `ssl:recv/2`, not with a `receive` loop.
+- Active sockets read data in a `receive` loop matching `{ssl, Socket, Data}`,
+  `{ssl_closed, Socket}` and `{ssl_error, Socket, Reason}`.
+- Clients and servers are active by default, as in OTP; pass `{active, false}` to read with
+  `ssl:recv/2` (`ahttp_client:connect/4` also defaults to `{active, true}`).
+
+```{seealso}
+For the OTP `ssl` module documentation, see
+[Erlang/OTP `ssl`](https://www.erlang.org/doc/apps/ssl/ssl.html).
+```
+
+### Building with server-side TLS
+
+Server-side TLS is enabled by default on generic_unix. To leave it out:
+
+```bash
+cmake -DSERVER_TLS_ENABLE=OFF -B build -S .
+```
+
+On ESP32 and RP2040 it is disabled by default, and enabled with the same CMake option:
+
+```bash
+# ESP32
+idf.py -DSERVER_TLS_ENABLE=ON build
+
+# RP2040 and RP2350, from the build directory of src/platforms/rp2
+cmake .. -G Ninja -DPICO_BOARD=pico_w -DSERVER_TLS_ENABLE=ON
+```
+
+Without `SERVER_TLS_ENABLE`, the server-side NIFs are omitted and calling the server functions
+in `ssl` raises `undef`.
+
+```{note}
+Server-side TLS adds code to the AtomVM image and needs memory for the certificate and the key
+of the server. Enable it on an embedded platform only when the device serves TLS.
+```
+
+### Example
+
+The [`ssl_server`](../examples/ssl_server) example is a TLS server that greets each client.
+
+```{seealso}
+For more details on the `ssl` module API, see the [SSL API documentation](./apidocs/erlang/estdlib/ssl.md).
+```

@@ -43,8 +43,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added the `espnow` module on ESP32 (opt-in with `CONFIG_AVM_ENABLE_ESPNOW=y`): ESP-NOW frames to
   a peer or broadcast, on the WiFi radio owned by the `network` driver, so ESP-NOW keeps working
   across `network:start/1` and `network:stop/0`
+- Added server-side TLS to the `ssl` module: `ssl:listen/2`, `ssl:transport_accept/1,2` and
+  `ssl:handshake/1,2,3`, with the OTP options `certfile`, `keyfile`, `password`, `cacertfile`,
+  `cacerts`, `cert`, `key`, `verify` and `fail_if_no_peer_cert`, and the `ssl:x509_crt_parse/1` and
+  `ssl:pk_parse_key/2` extensions that parse certificates and keys from a PEM or DER binary (AtomVM
+  has no `public_key` module). Enabled by default on generic_unix; on ESP32 and RP2040, build with
+  `SERVER_TLS_ENABLE=ON`
+- Added `{reuseaddr, Boolean}` and `{nodelay, Boolean}` listen options (both defaulting to `false`,
+  matching OTP) to `ssl:listen/2`, and the `{tcp, nodelay}` option to `socket:setopt/3` and
+  `socket:getopt/2`
+- Added the socket mode options `binary`, `list`, `{binary, Boolean}` and `{mode, Mode}` to
+  `ssl:connect/3` and `ssl:listen/2` (default `list`, matching OTP), so that `ssl:recv/2` can
+  return byte lists as well as binaries
+- Added active mode to the `ssl` module: accepted server sockets are active by default, as in OTP,
+  and sockets can be switched between `{active, true}`, `{active, once}` and `{active, false}`
+  with the options of `ssl:connect/3` and `ssl:listen/2` and with the new `ssl:setopts/2` and
+  `ssl:controlling_process/2`. Application data is delivered to the owner of the socket as
+  `{ssl, Socket, Data}` messages, and the end of the connection as `{ssl_closed, Socket}` and
+  `{ssl_error, Socket, Reason}`. Unlike OTP, `{active, N}` counts are not supported; active
+  sockets are backed by a per-connection process, while passive sockets keep the direct,
+  single-process access of the ssl module
 
 ### Changed
+- `ssl:connect/3` now defaults to active mode, as in OTP: applications that read from a client
+  socket with `ssl:recv/2` must pass `{active, false}`
 - With BSD sockets (generic_unix, ESP32), `socket:connect/2` returns the reason a connect failed,
   as OTP does (`{error, econnrefused}`, `{error, etimedout}`, `{error, ehostunreach}`...), instead
   of `{error, closed}`. On ESP32, Wi-Fi down gives `{error, ehostunreach}`, and a refused port gives

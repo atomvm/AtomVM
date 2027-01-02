@@ -85,6 +85,27 @@ if (MbedTLS_FOUND)
 endif()
 
 pack_archive(test_estdlib_lib DEPENDS_ON eavmlib MODULES ${ERLANG_MODULES} ERLC_FLAGS ${test_ssl_erlc_flags})
+
+# Self-signed TLS test certificate and keys (tests/certs/).  They are packed
+# into the test AVM under test_ssl/priv/certs/, so the ssl tests can read them
+# with atomvm:read_priv/2, and copied under the same relative path in the
+# build directory, from where the BEAM run of the suite reads them with
+# file:read_file/1.
+set(TLS_TEST_CERTS server.pem server_key.pem server_key_encrypted.pem)
+
+set(TLS_TEST_CERTS_DIR ${CMAKE_CURRENT_BINARY_DIR}/test_ssl/priv/certs)
+file(MAKE_DIRECTORY ${TLS_TEST_CERTS_DIR} ${CMAKE_BINARY_DIR}/test_ssl/priv/certs)
+
+# Relative paths are resolved by packbeam from the build directory of this
+# CMakeLists, so the entries end up named test_ssl/priv/certs/<file> in the
+# AVM, as atomvm:read_priv/2 expects.
+set(pack_test_test_estdlib_extra_files "")
+foreach(TLS_TEST_CERT IN LISTS TLS_TEST_CERTS)
+    configure_file(${CMAKE_SOURCE_DIR}/tests/certs/${TLS_TEST_CERT} ${TLS_TEST_CERTS_DIR}/${TLS_TEST_CERT} COPYONLY)
+    configure_file(${CMAKE_SOURCE_DIR}/tests/certs/${TLS_TEST_CERT} ${CMAKE_BINARY_DIR}/test_ssl/priv/certs/${TLS_TEST_CERT} COPYONLY)
+    list(APPEND pack_test_test_estdlib_extra_files test_ssl/priv/certs/${TLS_TEST_CERT})
+endforeach()
+
 pack_test(test_estdlib estdlib eavmlib avm_network avm_unix etest)
 
 # Build .beam files for the BEAM peer used in BEAM<->AtomVM serial

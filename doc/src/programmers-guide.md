@@ -2681,6 +2681,33 @@ Narrowing results via the service parameter is not supported on all platforms.  
 supported, AtomVM will resort to retrying the request without the service parameter.
 ```
 
+## Server-Side TLS
+
+The `ssl` module implements a subset of the OTP `ssl` module server API, on top of mbedTLS:
+listen on a port with `ssl:listen/2`, accept an incoming TCP connection with
+`ssl:transport_accept/1,2` and perform the TLS handshake on it with `ssl:handshake/1,2,3`:
+
+```erlang
+ok = ssl:start(),
+{ok, ListenSocket} = ssl:listen(8443, [
+    {certfile, "my_application/priv/certs/server.pem"},
+    {keyfile, "my_application/priv/certs/server_key.pem"}
+]),
+spawn(fun() -> accept_loop(ListenSocket) end).
+
+accept_loop(ListenSocket) ->
+    {ok, HsSocket} = ssl:transport_accept(ListenSocket),
+    {ok, SSLSocket} = ssl:handshake(HsSocket),
+    spawn(fun() -> handle_client(SSLSocket) end),
+    accept_loop(ListenSocket).
+```
+
+Server-side TLS is enabled by default on generic_unix. On ESP32 and RP2040 it is disabled by
+default, and enabled with the `SERVER_TLS_ENABLE` CMake option. The supported options, the way
+the certificate files are read and the build instructions of each platform are described in
+[TLS connections](./network-programming-guide.md#tls-connections) in the Network Programming
+Guide.
+
 ## Where to go from here
 
 For more examples of how to use the AtomVM APIs check out the AtomVM [Example Programs](https://github.com/atomvm/atomvm_examples).

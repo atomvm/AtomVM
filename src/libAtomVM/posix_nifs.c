@@ -198,6 +198,9 @@ term posix_errno_to_term(int err, GlobalContext *glb)
         case ENETDOWN:
             result = globalcontext_make_atom(glb, ATOM_STR("\x8", "enetdown"));
             break;
+        case EADDRINUSE:
+            result = globalcontext_make_atom(glb, ATOM_STR("\xA", "eaddrinuse"));
+            break;
         case EADDRNOTAVAIL:
             result = globalcontext_make_atom(glb, ATOM_STR("\xD", "eaddrnotavail"));
             break;

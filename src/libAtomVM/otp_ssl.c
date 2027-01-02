@@ -30,14 +30,18 @@
 #include <otp_ssl.h>
 #include <port.h>
 #include <refc_binary.h>
+#include <smp.h>
 #include <term.h>
 #include <term_typedef.h>
 
+#include <errno.h>
 #include <string.h>
 
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
+#include <mbedtls/platform_util.h>
 #include <mbedtls/ssl.h>
+#include <mbedtls/version.h>
 
 #if defined(HAVE_PSA_CRYPTO)
 #include <psa/crypto.h>
@@ -81,6 +85,9 @@ struct EntropyContextResource
 struct CtrDrbgResource
 {
     mbedtls_ctr_drbg_context context;
+#ifndef AVM_NO_SMP
+    Mutex *mutex;
+#endif
 };
 
 struct SSLContextResource
@@ -91,7 +98,54 @@ struct SSLContextResource
 struct SSLConfigResource
 {
     mbedtls_ssl_config config;
+#ifdef ATOMVM_SERVER_TLS
+    // Certificate/key pairs that were set with mbedtls_ssl_conf_own_cert and
+    // held alive for the lifetime of this config (mbedTLS stores plain
+    // pointers to them).  Freed with the config.
+    struct SSLConfigHeldCertPk *held_cert_pk;
+    // CA chain set with mbedtls_ssl_conf_ca_chain, held alive likewise.
+    struct X509CertResource *ca_cert;
+#endif
 };
+
+#ifdef ATOMVM_SERVER_TLS
+struct SSLConfigHeldCertPk
+{
+    struct X509CertResource *cert;
+    struct PKContextResource *pk;
+    struct SSLConfigHeldCertPk *next;
+};
+#endif // ATOMVM_SERVER_TLS
+
+#ifdef ATOMVM_SERVER_TLS
+struct X509CertResource
+{
+    mbedtls_x509_crt cert;
+};
+
+struct PKContextResource
+{
+    mbedtls_pk_context pk;
+};
+
+static void x509cert_dtor(ErlNifEnv *caller_env, void *obj)
+{
+    TRACE("%s\n", __func__);
+    UNUSED(caller_env);
+
+    struct X509CertResource *rsrc_obj = (struct X509CertResource *) obj;
+    mbedtls_x509_crt_free(&rsrc_obj->cert);
+}
+
+static void pkcontext_dtor(ErlNifEnv *caller_env, void *obj)
+{
+    TRACE("%s\n", __func__);
+    UNUSED(caller_env);
+
+    struct PKContextResource *rsrc_obj = (struct PKContextResource *) obj;
+    mbedtls_pk_free(&rsrc_obj->pk);
+}
+#endif // ATOMVM_SERVER_TLS
 
 static void entropycontext_dtor(ErlNifEnv *caller_env, void *obj)
 {
@@ -110,6 +164,11 @@ static void ctrdrbg_dtor(ErlNifEnv *caller_env, void *obj)
     mbedtls_entropy_context *entropy_context = rsrc_obj->context.MBEDTLS_PRIVATE(p_entropy);
     // Release the drbg first
     mbedtls_ctr_drbg_free(&rsrc_obj->context);
+#ifndef AVM_NO_SMP
+    if (rsrc_obj->mutex) {
+        smp_mutex_destroy(rsrc_obj->mutex);
+    }
+#endif
     // Eventually release the entropy
     if (entropy_context) {
         struct EntropyContextResource *entropy_obj = CONTAINER_OF(entropy_context, struct EntropyContextResource, context);
@@ -150,6 +209,21 @@ static void sslconfig_dtor(ErlNifEnv *caller_env, void *obj)
         struct RefcBinary *config_refc = refc_binary_from_data(rng_obj);
         refc_binary_decrement_refcount(config_refc, caller_env->global);
     }
+#ifdef ATOMVM_SERVER_TLS
+    // Eventually release the certificate/key pairs and the CA chain that
+    // mbedTLS keeps referenced through raw pointers.
+    struct SSLConfigHeldCertPk *held = rsrc_obj->held_cert_pk;
+    while (held) {
+        struct SSLConfigHeldCertPk *next = held->next;
+        refc_binary_decrement_refcount(refc_binary_from_data(held->cert), caller_env->global);
+        refc_binary_decrement_refcount(refc_binary_from_data(held->pk), caller_env->global);
+        free(held);
+        held = next;
+    }
+    if (rsrc_obj->ca_cert) {
+        refc_binary_decrement_refcount(refc_binary_from_data(rsrc_obj->ca_cert), caller_env->global);
+    }
+#endif // ATOMVM_SERVER_TLS
 }
 
 static const ErlNifResourceTypeInit EntropyContextResourceTypeInit = {
@@ -169,10 +243,26 @@ static const ErlNifResourceTypeInit SSLConfigResourceTypeInit = {
     .dtor = sslconfig_dtor,
 };
 
+#ifdef ATOMVM_SERVER_TLS
+static const ErlNifResourceTypeInit X509CertResourceTypeInit = {
+    .members = 1,
+    .dtor = x509cert_dtor,
+};
+
+static const ErlNifResourceTypeInit PKContextResourceTypeInit = {
+    .members = 1,
+    .dtor = pkcontext_dtor,
+};
+#endif // ATOMVM_SERVER_TLS
+
 static ErlNifResourceType *entropycontext_resource_type;
 static ErlNifResourceType *ctrdrbg_resource_type;
 static ErlNifResourceType *sslcontext_resource_type;
 static ErlNifResourceType *sslconfig_resource_type;
+#ifdef ATOMVM_SERVER_TLS
+static ErlNifResourceType *x509cert_resource_type;
+static ErlNifResourceType *pkcontext_resource_type;
+#endif // ATOMVM_SERVER_TLS
 
 //
 // Interface with sockets
@@ -193,6 +283,15 @@ int mbedtls_ssl_recv_cb(void *ctx, unsigned char *buf, size_t len)
     ssize_t res = socket_recv((struct SocketResource *) ctx, buf, len, 0, NULL, NULL);
     if (res == SocketWouldBlock) {
         return MBEDTLS_ERR_SSL_WANT_READ;
+    }
+    if (res == SocketOtherError) {
+#if OTP_SOCKET_BSD
+        if (errno == ECONNRESET) {
+            // The peer reset the connection: report it as a closed
+            // connection, like a clean EOF.
+            return MBEDTLS_ERR_SSL_CONN_EOF;
+        }
+#endif
     }
     return res;
 }
@@ -254,14 +353,20 @@ static term nif_ssl_ctr_drbg_init(Context *ctx, int argc, term argv[])
         AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.\n", __FILE__, __LINE__);
         RAISE_ERROR(OUT_OF_MEMORY_ATOM);
     }
+    mbedtls_ctr_drbg_init(&rsrc_obj->context);
+#ifndef AVM_NO_SMP
+    rsrc_obj->mutex = smp_mutex_create();
+    if (IS_NULL_PTR(rsrc_obj->mutex)) {
+        enif_release_resource(rsrc_obj);
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+    }
+#endif
     if (UNLIKELY(memory_ensure_free(ctx, TERM_BOXED_REFERENCE_RESOURCE_SIZE) != MEMORY_GC_OK)) {
         enif_release_resource(rsrc_obj);
         RAISE_ERROR(OUT_OF_MEMORY_ATOM);
     }
     term obj = term_from_resource(rsrc_obj, &ctx->heap);
     enif_release_resource(rsrc_obj); // decrement refcount after enif_alloc_resource
-
-    mbedtls_ctr_drbg_init(&rsrc_obj->context);
 
     return obj;
 }
@@ -368,6 +473,13 @@ static term nif_ssl_config_init(Context *ctx, int argc, term argv[])
 
     mbedtls_ssl_config_init(&rsrc_obj->config);
 
+#ifdef ATOMVM_SERVER_TLS
+    // enif_alloc_resource does not zero the resource, so the certificate
+    // and key references must be initialized to NULL.
+    rsrc_obj->held_cert_pk = NULL;
+    rsrc_obj->ca_cert = NULL;
+#endif
+
 #if defined(MBEDTLS_DEBUG_C) && defined(ENABLE_TRACE)
     mbedtls_ssl_conf_dbg(&rsrc_obj->config, mbedtls_debug_cb, NULL);
 #endif
@@ -437,6 +549,21 @@ static term nif_ssl_set_hostname(Context *ctx, int argc, term argv[])
     return OK_ATOM;
 }
 
+#if defined(ATOMVM_SERVER_TLS) && defined(MBEDTLS_X509_CRT_PARSE_C)
+static int ssl_verify_peer(void *data, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
+{
+    UNUSED(data);
+    UNUSED(crt);
+    UNUSED(depth);
+
+    // With MBEDTLS_SSL_VERIFY_OPTIONAL, mbedTLS only records that a
+    // certificate failed to verify instead of failing the handshake.  Fail it
+    // like the OTP ssl module does: optional mode ignores two error codes, so
+    // return another one when the certificate does not verify.
+    return *flags != 0 ? MBEDTLS_ERR_X509_FATAL_ERROR : 0;
+}
+#endif
+
 static term nif_ssl_conf_authmode(Context *ctx, int argc, term argv[])
 {
     TRACE("%s\n", __func__);
@@ -454,6 +581,9 @@ static term nif_ssl_conf_authmode(Context *ctx, int argc, term argv[])
     }
 
     mbedtls_ssl_conf_authmode(&rsrc_obj->config, authmode);
+#if defined(ATOMVM_SERVER_TLS) && defined(MBEDTLS_X509_CRT_PARSE_C)
+    mbedtls_ssl_conf_verify(&rsrc_obj->config, authmode == MBEDTLS_SSL_VERIFY_OPTIONAL ? ssl_verify_peer : NULL, NULL);
+#endif
 
     // MBEDTLS_SSL_VERIFY_NONE and MBEDTLS_SSL_VERIFY_OPTIONAL do not work with TLS 1.3
     // https://github.com/Mbed-TLS/mbedtls/issues/7075
@@ -468,6 +598,19 @@ static term nif_ssl_conf_authmode(Context *ctx, int argc, term argv[])
     }
 
     return OK_ATOM;
+}
+
+static int ssl_ctr_drbg_random(void *p_rng, unsigned char *output, size_t output_len)
+{
+#ifndef AVM_NO_SMP
+    struct CtrDrbgResource *rsrc_obj = CONTAINER_OF(p_rng, struct CtrDrbgResource, context);
+    smp_mutex_lock(rsrc_obj->mutex);
+    int res = mbedtls_ctr_drbg_random(p_rng, output, output_len);
+    smp_mutex_unlock(rsrc_obj->mutex);
+    return res;
+#else
+    return mbedtls_ctr_drbg_random(p_rng, output, output_len);
+#endif
 }
 
 static term nif_ssl_conf_rng(Context *ctx, int argc, term argv[])
@@ -489,7 +632,7 @@ static term nif_ssl_conf_rng(Context *ctx, int argc, term argv[])
     struct RefcBinary *ctr_drbg_refc = refc_binary_from_data(ctr_drbg_obj);
     refc_binary_increment_refcount(ctr_drbg_refc);
 
-    mbedtls_ssl_conf_rng(&conf_obj->config, mbedtls_ctr_drbg_random, &ctr_drbg_obj->context);
+    mbedtls_ssl_conf_rng(&conf_obj->config, ssl_ctr_drbg_random, &ctr_drbg_obj->context);
 
     return OK_ATOM;
 }
@@ -533,6 +676,17 @@ static term make_err_result(int err, Context *ctx)
             return globalcontext_make_atom(ctx->global, ATOM_STR("\x9", "want_read"));
         case MBEDTLS_ERR_SSL_WANT_WRITE:
             return globalcontext_make_atom(ctx->global, ATOM_STR("\xA", "want_write"));
+        case MBEDTLS_ERR_SSL_CONN_EOF:
+            // The peer closed the TCP connection without a close_notify;
+            // report it as 'closed', like a clean close.
+            return globalcontext_make_atom(ctx->global, ATOM_STR("\x6", "closed"));
+#ifdef MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY
+        case MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY:
+            // mbedTLS 3.6+ reports a clean close (close_notify received)
+            // with this error code; report it as 'closed' so ssl:recv/2
+            // ends instead of surfacing a raw mbedTLS error.
+            return globalcontext_make_atom(ctx->global, ATOM_STR("\x6", "closed"));
+#endif
 #if MBEDTLS_VERSION_NUMBER >= 0x020B0000
         case MBEDTLS_ERR_SSL_ASYNC_IN_PROGRESS:
             return globalcontext_make_atom(ctx->global, ATOM_STR("\x11", "async_in_progress"));
@@ -668,6 +822,13 @@ static term nif_ssl_read(Context *ctx, int argc, term argv[])
 
     int res = mbedtls_ssl_read(&context_rsrc->context, buffer, len);
 
+    if (res == 0) {
+        // mbedTLS reports a clean close (close_notify received) as 0 bytes.
+        // Surface it as 'closed' so ssl:recv/2 ends instead of looping on an
+        // empty binary.
+        return globalcontext_make_atom(ctx->global, ATOM_STR("\x6", "closed"));
+    }
+
     if (res == len) {
         return port_create_tuple2(ctx, OK_ATOM, data);
     }
@@ -685,6 +846,264 @@ static term nif_ssl_read(Context *ctx, int argc, term argv[])
 
     return make_err_result(res, ctx);
 }
+
+#ifdef ATOMVM_SERVER_TLS
+/**
+ * @brief Create an error tuple {error, Reason} instead of raising an exception.
+ */
+static term make_error_tuple(Context *ctx, term reason)
+{
+    if (UNLIKELY(memory_ensure_free(ctx, TUPLE_SIZE(2)) != MEMORY_GC_OK)) {
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+    }
+    term error_tuple = term_alloc_tuple(2, &ctx->heap);
+    term_put_tuple_element(error_tuple, 0, ERROR_ATOM);
+    term_put_tuple_element(error_tuple, 1, reason);
+    return error_tuple;
+}
+
+static term nif_ssl_x509_crt_init(Context *ctx, int argc, term argv[])
+{
+    TRACE("%s\n", __func__);
+    UNUSED(argc);
+    UNUSED(argv);
+
+    struct X509CertResource *rsrc_obj = enif_alloc_resource(x509cert_resource_type, sizeof(struct X509CertResource));
+    if (IS_NULL_PTR(rsrc_obj)) {
+        AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.\n", __FILE__, __LINE__);
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+    }
+    // The destructor frees the certificate: initialize it before the
+    // resource can be released.
+    mbedtls_x509_crt_init(&rsrc_obj->cert);
+
+    if (UNLIKELY(memory_ensure_free(ctx, TERM_BOXED_REFERENCE_RESOURCE_SIZE) != MEMORY_GC_OK)) {
+        enif_release_resource(rsrc_obj);
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+    }
+    term obj = term_from_resource(rsrc_obj, &ctx->heap);
+    enif_release_resource(rsrc_obj);
+
+    return obj;
+}
+
+/**
+ * @brief Parse a (chain of) X.509 certificate(s) from a PEM or DER binary.
+ *
+ * The file contents must be read by the Erlang side (atomvm:posix_read/2 or
+ * atomvm:read_priv/2) and passed as a binary; files are never read from C.
+ * Per the mbedTLS documentation, PEM-encoded input must be terminated by a
+ * NUL byte, so a copy with the terminator is passed in that case.
+ */
+static term nif_ssl_x509_crt_parse(Context *ctx, int argc, term argv[])
+{
+    TRACE("%s\n", __func__);
+    UNUSED(argc);
+    VALIDATE_VALUE(argv[1], term_is_binary);
+
+    void *rsrc_obj_ptr;
+    if (UNLIKELY(!enif_get_resource(erl_nif_env_from_context(ctx), argv[0], x509cert_resource_type, &rsrc_obj_ptr))) {
+        return make_error_tuple(ctx, BADARG_ATOM);
+    }
+    struct X509CertResource *cert_obj = (struct X509CertResource *) rsrc_obj_ptr;
+
+    const unsigned char *data = (const unsigned char *) term_binary_data(argv[1]);
+    size_t len = term_binary_size(argv[1]);
+
+    int err;
+    if (len >= 11 && memcmp(data, "-----BEGIN ", 11) == 0) {
+        unsigned char *nul_terminated = malloc(len + 1);
+        if (IS_NULL_PTR(nul_terminated)) {
+            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+        }
+        memcpy(nul_terminated, data, len);
+        nul_terminated[len] = 0;
+        err = mbedtls_x509_crt_parse(&cert_obj->cert, nul_terminated, len + 1);
+        free(nul_terminated);
+    } else {
+        err = mbedtls_x509_crt_parse(&cert_obj->cert, data, len);
+    }
+    if (UNLIKELY(err)) {
+        return make_error_tuple(ctx, term_from_int(err));
+    }
+
+    return OK_ATOM;
+}
+
+static term nif_ssl_pk_init(Context *ctx, int argc, term argv[])
+{
+    TRACE("%s\n", __func__);
+    UNUSED(argc);
+    UNUSED(argv);
+
+    struct PKContextResource *rsrc_obj = enif_alloc_resource(pkcontext_resource_type, sizeof(struct PKContextResource));
+    if (IS_NULL_PTR(rsrc_obj)) {
+        AVM_LOGW(TAG, "Failed to allocate memory: %s:%i.\n", __FILE__, __LINE__);
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+    }
+    // The destructor frees the key: initialize the context before the
+    // resource can be released.
+    mbedtls_pk_init(&rsrc_obj->pk);
+
+    if (UNLIKELY(memory_ensure_free(ctx, TERM_BOXED_REFERENCE_RESOURCE_SIZE) != MEMORY_GC_OK)) {
+        enif_release_resource(rsrc_obj);
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+    }
+    term obj = term_from_resource(rsrc_obj, &ctx->heap);
+    enif_release_resource(rsrc_obj);
+
+    return obj;
+}
+
+// mbedtls_pk_parse_key takes the RNG callbacks only since mbedTLS 3.0.
+static int ssl_pk_parse_key(
+    mbedtls_pk_context *pk,
+    const unsigned char *key,
+    size_t keylen,
+    const unsigned char *pwd,
+    size_t pwdlen)
+{
+#if MBEDTLS_VERSION_NUMBER >= 0x03000000
+    return mbedtls_pk_parse_key(pk, key, keylen, pwd, pwdlen, NULL, NULL);
+#else
+    return mbedtls_pk_parse_key(pk, key, keylen, pwd, pwdlen);
+#endif
+}
+
+/**
+ * @brief Parse a private key from a PEM or DER binary, with an optional password.
+ *
+ * The file contents must be read by the Erlang side (atomvm:posix_read/2 or
+ * atomvm:read_priv/2) and passed as a binary; files are never read from C.
+ * Per the mbedTLS documentation, PEM-encoded input must be terminated by a
+ * NUL byte, so a copy with the terminator is passed in that case.
+ */
+static term nif_ssl_pk_parse_key(Context *ctx, int argc, term argv[])
+{
+    TRACE("%s\n", __func__);
+    UNUSED(argc);
+    VALIDATE_VALUE(argv[1], term_is_binary);
+    VALIDATE_VALUE(argv[2], term_is_binary);
+
+    void *rsrc_obj_ptr;
+    if (UNLIKELY(!enif_get_resource(erl_nif_env_from_context(ctx), argv[0], pkcontext_resource_type, &rsrc_obj_ptr))) {
+        return make_error_tuple(ctx, BADARG_ATOM);
+    }
+    struct PKContextResource *pk_obj = (struct PKContextResource *) rsrc_obj_ptr;
+
+    const unsigned char *data = (const unsigned char *) term_binary_data(argv[1]);
+    size_t len = term_binary_size(argv[1]);
+    const unsigned char *password = (const unsigned char *) term_binary_data(argv[2]);
+    size_t password_len = term_binary_size(argv[2]);
+
+    int err;
+    if (len >= 11 && memcmp(data, "-----BEGIN ", 11) == 0) {
+        unsigned char *nul_terminated = malloc(len + 1);
+        if (IS_NULL_PTR(nul_terminated)) {
+            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+        }
+        memcpy(nul_terminated, data, len);
+        nul_terminated[len] = 0;
+        err = ssl_pk_parse_key(&pk_obj->pk, nul_terminated, len + 1, password, password_len);
+        // Do not leave a copy of the private key in memory.
+        mbedtls_platform_zeroize(nul_terminated, len + 1);
+        free(nul_terminated);
+    } else {
+        err = ssl_pk_parse_key(&pk_obj->pk, data, len, password, password_len);
+    }
+    if (UNLIKELY(err)) {
+        return make_error_tuple(ctx, term_from_int(err));
+    }
+
+    return OK_ATOM;
+}
+
+/**
+ * @brief Set the certificate and private key of the server config.
+ *
+ * mbedTLS keeps raw pointers to the certificate and key, so the resources
+ * are retained (refcount incremented) until the config is freed.
+ */
+static term nif_ssl_conf_own_cert(Context *ctx, int argc, term argv[])
+{
+    TRACE("%s\n", __func__);
+    UNUSED(argc);
+
+    void *rsrc_obj_ptr;
+    if (UNLIKELY(!enif_get_resource(erl_nif_env_from_context(ctx), argv[0], sslconfig_resource_type, &rsrc_obj_ptr))) {
+        return make_error_tuple(ctx, BADARG_ATOM);
+    }
+    struct SSLConfigResource *conf_obj = (struct SSLConfigResource *) rsrc_obj_ptr;
+
+    if (UNLIKELY(!enif_get_resource(erl_nif_env_from_context(ctx), argv[1], x509cert_resource_type, &rsrc_obj_ptr))) {
+        return make_error_tuple(ctx, BADARG_ATOM);
+    }
+    struct X509CertResource *cert_obj = (struct X509CertResource *) rsrc_obj_ptr;
+
+    if (UNLIKELY(!enif_get_resource(erl_nif_env_from_context(ctx), argv[2], pkcontext_resource_type, &rsrc_obj_ptr))) {
+        return make_error_tuple(ctx, BADARG_ATOM);
+    }
+    struct PKContextResource *pk_obj = (struct PKContextResource *) rsrc_obj_ptr;
+
+    // mbedTLS holds raw pointers to the certificate and key, so the record
+    // that keeps them alive for the lifetime of the config is allocated
+    // before the config starts referencing them.
+    struct SSLConfigHeldCertPk *held = malloc(sizeof(struct SSLConfigHeldCertPk));
+    if (IS_NULL_PTR(held)) {
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+    }
+
+    int err = mbedtls_ssl_conf_own_cert(&conf_obj->config, &cert_obj->cert, &pk_obj->pk);
+    if (UNLIKELY(err)) {
+        free(held);
+        return make_error_tuple(ctx, term_from_int(err));
+    }
+
+    held->cert = cert_obj;
+    held->pk = pk_obj;
+    held->next = conf_obj->held_cert_pk;
+    conf_obj->held_cert_pk = held;
+    refc_binary_increment_refcount(refc_binary_from_data(cert_obj));
+    refc_binary_increment_refcount(refc_binary_from_data(pk_obj));
+
+    return OK_ATOM;
+}
+
+/**
+ * @brief Set the CA certificate chain used to verify client certificates.
+ *
+ * The certificate resource is retained until the config is freed, as mbedTLS
+ * stores a raw pointer to it.  Only the last configured chain is kept.
+ */
+static term nif_ssl_conf_ca_chain(Context *ctx, int argc, term argv[])
+{
+    TRACE("%s\n", __func__);
+    UNUSED(argc);
+
+    void *rsrc_obj_ptr;
+    if (UNLIKELY(!enif_get_resource(erl_nif_env_from_context(ctx), argv[0], sslconfig_resource_type, &rsrc_obj_ptr))) {
+        return make_error_tuple(ctx, BADARG_ATOM);
+    }
+    struct SSLConfigResource *conf_obj = (struct SSLConfigResource *) rsrc_obj_ptr;
+
+    if (UNLIKELY(!enif_get_resource(erl_nif_env_from_context(ctx), argv[1], x509cert_resource_type, &rsrc_obj_ptr))) {
+        return make_error_tuple(ctx, BADARG_ATOM);
+    }
+    struct X509CertResource *ca_obj = (struct X509CertResource *) rsrc_obj_ptr;
+
+    mbedtls_ssl_conf_ca_chain(&conf_obj->config, &ca_obj->cert, NULL);
+
+    // Keep the CA chain alive for the lifetime of the config, replacing any
+    // previously configured chain.
+    if (conf_obj->ca_cert) {
+        refc_binary_decrement_refcount(refc_binary_from_data(conf_obj->ca_cert), ctx->global);
+    }
+    refc_binary_increment_refcount(refc_binary_from_data(ca_obj));
+    conf_obj->ca_cert = ca_obj;
+
+    return OK_ATOM;
+}
+#endif // ATOMVM_SERVER_TLS
 
 static const struct Nif ssl_entropy_init_nif = {
     .base.type = NIFFunctionType,
@@ -751,6 +1170,33 @@ static const struct Nif ssl_read_nif = {
 // Entrypoints
 //
 
+#ifdef ATOMVM_SERVER_TLS
+static const struct Nif ssl_x509_crt_init_nif = {
+    .base.type = NIFFunctionType,
+    .nif_ptr = nif_ssl_x509_crt_init
+};
+static const struct Nif ssl_x509_crt_parse_nif = {
+    .base.type = NIFFunctionType,
+    .nif_ptr = nif_ssl_x509_crt_parse
+};
+static const struct Nif ssl_pk_init_nif = {
+    .base.type = NIFFunctionType,
+    .nif_ptr = nif_ssl_pk_init
+};
+static const struct Nif ssl_pk_parse_key_nif = {
+    .base.type = NIFFunctionType,
+    .nif_ptr = nif_ssl_pk_parse_key
+};
+static const struct Nif ssl_conf_own_cert_nif = {
+    .base.type = NIFFunctionType,
+    .nif_ptr = nif_ssl_conf_own_cert
+};
+static const struct Nif ssl_conf_ca_chain_nif = {
+    .base.type = NIFFunctionType,
+    .nif_ptr = nif_ssl_conf_ca_chain
+};
+#endif // ATOMVM_SERVER_TLS
+
 const struct Nif *otp_ssl_nif_get_nif(const char *nifname)
 {
     if (strncmp("ssl:", nifname, 4) == 0) {
@@ -815,6 +1261,32 @@ const struct Nif *otp_ssl_nif_get_nif(const char *nifname)
             TRACE("Resolved platform nif %s ...\n", nifname);
             return &ssl_read_nif;
         }
+#ifdef ATOMVM_SERVER_TLS
+        if (strcmp("nif_x509_crt_init/0", rest) == 0) {
+            TRACE("Resolved platform nif %s ...\n", nifname);
+            return &ssl_x509_crt_init_nif;
+        }
+        if (strcmp("nif_x509_crt_parse/2", rest) == 0) {
+            TRACE("Resolved platform nif %s ...\n", nifname);
+            return &ssl_x509_crt_parse_nif;
+        }
+        if (strcmp("nif_pk_init/0", rest) == 0) {
+            TRACE("Resolved platform nif %s ...\n", nifname);
+            return &ssl_pk_init_nif;
+        }
+        if (strcmp("nif_pk_parse_key/3", rest) == 0) {
+            TRACE("Resolved platform nif %s ...\n", nifname);
+            return &ssl_pk_parse_key_nif;
+        }
+        if (strcmp("nif_conf_own_cert/3", rest) == 0) {
+            TRACE("Resolved platform nif %s ...\n", nifname);
+            return &ssl_conf_own_cert_nif;
+        }
+        if (strcmp("nif_conf_ca_chain/2", rest) == 0) {
+            TRACE("Resolved platform nif %s ...\n", nifname);
+            return &ssl_conf_ca_chain_nif;
+        }
+#endif // ATOMVM_SERVER_TLS
     }
     return NULL;
 }
@@ -827,6 +1299,10 @@ void otp_ssl_init(GlobalContext *global)
     ctrdrbg_resource_type = enif_init_resource_type(&env, "ctr_drbg", &CtrDrbgResourceTypeInit, ERL_NIF_RT_CREATE, NULL);
     sslcontext_resource_type = enif_init_resource_type(&env, "sslcontext", &SSLContextResourceTypeInit, ERL_NIF_RT_CREATE, NULL);
     sslconfig_resource_type = enif_init_resource_type(&env, "sslconfig", &SSLConfigResourceTypeInit, ERL_NIF_RT_CREATE, NULL);
+#ifdef ATOMVM_SERVER_TLS
+    x509cert_resource_type = enif_init_resource_type(&env, "x509cert", &X509CertResourceTypeInit, ERL_NIF_RT_CREATE, NULL);
+    pkcontext_resource_type = enif_init_resource_type(&env, "pkcontext", &PKContextResourceTypeInit, ERL_NIF_RT_CREATE, NULL);
+#endif // ATOMVM_SERVER_TLS
 
 #if defined(MBEDTLS_DEBUG_C) && defined(ENABLE_TRACE)
     mbedtls_debug_set_threshold(5);

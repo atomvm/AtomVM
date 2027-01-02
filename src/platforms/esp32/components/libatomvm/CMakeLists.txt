@@ -51,6 +51,15 @@ avm_get_system_architecture_string(AVM_SYSTEM_ARCHITECTURE_STRING PLATFORM_OS es
 
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../../../libAtomVM" "libAtomVM")
 
+# Server-side TLS uses the certificate and key parsing of mbedTLS.  It is
+# disabled by default to save flash and memory.  The libAtomVM target created
+# above compiles otp_ssl.c, so the define is set on it.
+option(SERVER_TLS_ENABLE "Enable server-side TLS (certificate/key management)" OFF)
+
+if (SERVER_TLS_ENABLE)
+    target_compile_definitions(libAtomVM PUBLIC ATOMVM_SERVER_TLS)
+endif()
+
 # Add directory with platform_atomic.h if we mean to use it
 if (HAVE_PLATFORM_ATOMIC_H)
     target_include_directories(libAtomVM PUBLIC ../avm_sys/)
